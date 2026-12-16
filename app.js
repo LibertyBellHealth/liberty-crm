@@ -536,12 +536,15 @@ function _apiOk(r){
     // generic failure — they need different handling, not just a different message.
     err.status=r.status;
     if(body&&body.current_version)err.currentVersion=body.current_version;
+    if(body&&body.duplicate_of)err.duplicateOf=body.duplicate_of;
+    if(body&&Array.isArray(body.duplicates))err.duplicates=body.duplicates;
     throw err;
   });
 }
-function saveClientAPI(data,id){
+function saveClientAPI(data,id,allowDuplicate){
   var body=clientToDbRow(data);
   if(id)body.id=id;
+  if(allowDuplicate)body.allow_duplicate=true;
   // Only on an update, and only when we actually read a version — otherwise omit it and the
   // server writes unconditionally, which is the correct behaviour for a new record.
   if(id&&_rowVersion)body.expected_version=_rowVersion;
@@ -1355,7 +1358,7 @@ function renderClientAudit(clientName,rows){
   if(rows.length>=100)h+='<p style="font-size:10px;color:#999;margin-top:4px;">Showing the 100 most recent entries.</p>';
   sec.innerHTML=h;
 }
-function saveClient(onSuccess){
+function saveClient(onSuccess,allowDuplicate){
   var data=getFormData();
   if(!data.f_firstName&&!data.f_lastName){toast('Please enter at least a first or last name.','error');return;}
   // If the full record never loaded, the sensitive fields on screen are blank rather
@@ -1365,7 +1368,7 @@ function saveClient(onSuccess){
   var isNew=!editingId;
   // Pin the record this save is for: editingId can change while the request is in flight.
   var savedId=editingId, savedRef=recordRef();
-  saveClientAPI(data,savedId).then(function(res){
+  saveClientAPI(data,savedId,allowDuplicate).then(function(res){
     var still=stillOnRef(savedRef);
     // Keep the token current for a second save, but only while this is still the open record; otherwise
     // it becomes another patient's expected_version and their save gets a 409.
@@ -1387,6 +1390,16 @@ function saveClient(onSuccess){
     // looking at somebody else, and "Client saved!" would be about the wrong person.
     toast(still?'Client saved!':('Saved '+(_auditName(data)||'that client')+'.'),'success');
   }).catch(function(e){
+    if(e&&e.status===409&&e.duplicateOf){
+      // Same name and DOB can be two people, so the operator decides. The form is left as it is.
+      if(!stillOnRef(savedRef)){toast('Not saved: '+e.message,'error',15000);return;}
+      var dupId=e.duplicateOf;
+      showConfirm(e.message+'\n\nIf this is a different person, save anyway. If it is the same person, open the existing record instead.',
+        function(){saveClient(onSuccess,true);},
+        {title:'Possible duplicate patient',danger:false,okText:'Save anyway',
+         extraText:'Open existing record',extraClass:'btn-blue',onExtra:function(){editClient(dupId);}});
+      return;
+    }
     if(e&&e.status===409){
       // Someone else saved first. Do NOT clear the dirty flag, reload or navigate: the user's edit is still
       // on screen. Long toast because this needs a decision.
@@ -2391,11 +2404,12 @@ function handleCSV(event){
 var IMPORT_BATCH_SIZE=500;      // the server's documented per-batch limit
 var _importFailedRows=[];       // rows from batches that rolled back, so they can be retried
 var _importFailedMapping=null;  // the mapping those rows were confirmed under
+var _importFailedAllowDup=false; // whether they were confirmed with "Import anyway"
 // One batch is one server-side transaction through the bulk endpoint, so it lands whole or not at all
 // instead of throttled rows being silently skipped.
-function _importBatch(rows,mapping){
+function _importBatch(rows,mapping,allowDuplicates){
   var payload=rows.map(function(r){return clientToDbRow(_importRowToData(r,mapping));});
-  return fetch(API_BASE+'/health-clients/bulk',{method:'POST',headers:apiHeaders(),body:JSON.stringify(payload)})
+  return fetch(API_BASE+'/health-clients/bulk'+(allowDuplicates?'?allow_duplicates=1':''),{method:'POST',headers:apiHeaders(),body:JSON.stringify(payload)})
     .then(_apiOk).then(function(r){return r.json();});
 }
 // File line of each row (header is line 1), kept on the row itself so skipped duplicates and retries
@@ -2471,7 +2485,7 @@ function importClients(){
       okText:isNew.length?('Import '+isNew.length):'Import nothing',
       extraText:dupes?('Import all '+rows.length+' anyway'):'',
       extraClass:'btn-red',
-      onExtra:function(){_doImportClients(rows,mapping);}
+      onExtra:function(){_doImportClients(rows,mapping,true);}
     });
   },function(e){
     say('Nothing was imported: could not check for patients already in the CRM ('+((e&&e.message)||'network error')+'). Try again.');
@@ -2481,12 +2495,12 @@ function retryFailedImportRows(){
   if(!_importFailedRows.length)return;
   var rows=_importFailedRows.slice(),mapping=_importFailedMapping;
   _importFailedRows=[];
-  _doImportClients(rows,mapping);   // the mapping that was confirmed, not whatever is on screen now
+  _doImportClients(rows,mapping,_importFailedAllowDup);   // as confirmed, not whatever is on screen now
 }
-function _doImportClients(rows,mapping){
+function _doImportClients(rows,mapping,allowDuplicates){
   var el=document.getElementById('importStatus');
   var total=rows.length,imported=0,failures=[];
-  _importFailedRows=[];_importFailedMapping=mapping;
+  _importFailedRows=[];_importFailedMapping=mapping;_importFailedAllowDup=!!allowDuplicates;
   var batches=[];
   for(var i=0;i<total;i+=IMPORT_BATCH_SIZE)batches.push({start:i,rows:rows.slice(i,i+IMPORT_BATCH_SIZE)});
   // Sequential, not Promise.all: batches share one connection pool, and a failure part-way
@@ -2494,11 +2508,14 @@ function _doImportClients(rows,mapping){
   batches.reduce(function(chain,b){
     return chain.then(function(){
       if(el)el.textContent='Importing '+(b.start+1)+'\u2013'+(b.start+b.rows.length)+' of '+total+'\u2026';
-      return _importBatch(b.rows,mapping).then(function(res){
+      return _importBatch(b.rows,mapping,allowDuplicates).then(function(res){
         imported+=(res&&typeof res.inserted==='number')?res.inserted:b.rows.length;
       },function(e){
         // The batch rolled back: report its rows by file line.
-        failures.push({lines:b.rows.map(function(r,k){return _rowLine(r)||(b.start+k+2);}),error:String((e&&e.message)||e)});
+        var msg=String((e&&e.message)||e);
+        if(e&&e.duplicates&&e.duplicates.length)msg+=' Duplicates: '+_lineList(e.duplicates.map(function(d){return _rowLine(b.rows[d.index])||(b.start+d.index+2);}))+
+          '. Remove them from the file, or re-import choosing "Import all anyway".';
+        failures.push({lines:b.rows.map(function(r,k){return _rowLine(r)||(b.start+k+2);}),error:msg});
         _importFailedRows=_importFailedRows.concat(b.rows);
       });
     });
