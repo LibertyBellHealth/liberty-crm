@@ -10,13 +10,53 @@ function toast(msg, type, duration){
   setTimeout(function(){ t.classList.remove('show'); setTimeout(function(){ if(t.parentNode)t.parentNode.removeChild(t); }, 300); }, duration);
 }
 
-// Served from localhost, talk to the DEV backend (fake data) so the app can be tested without
-// touching production. Every deployed host — the live site and PR previews — stays on production.
-// Run on port 4280: that is the origin allowed by dev's CORS and registered for sign-in.
+// Only the production site talks to the production backend. Localhost and PR previews (and any other
+// host) get the Health dev backend, so an untested build can never reach real patients.
+// Run localhost on port 4280: that is the origin allowed by dev's CORS and registered for sign-in.
 var _IS_LOCAL   = (location.hostname === 'localhost' || location.hostname === '127.0.0.1');
-var API_BASE    = _IS_LOCAL
-  ? 'https://liberty-crm-api-dev.azurewebsites.net/api'
-  : 'https://liberty-crm-api-cyb3dkhnd2e7a3cy.centralus-01.azurewebsites.net/api';
+var _PROD_HOST  = 'polite-pebble-039f4a010.7.azurestaticapps.net';
+var PROD_API    = 'https://liberty-crm-api-cyb3dkhnd2e7a3cy.centralus-01.azurewebsites.net/api';
+// Shared dev backend until Health dev exists (separation Phase 2), then Health dev's address.
+var HEALTH_DEV_API = 'https://liberty-crm-api-dev.azurewebsites.net/api';
+var API_BASE    = location.hostname === _PROD_HOST ? PROD_API : HEALTH_DEV_API;
+
+// ── Read-only mode (migration freeze) ──
+// Set to true for the freeze: every write to the API is refused here, whichever button sent it.
+// Reads and the access log keep working.
+var READ_ONLY = false;
+var READ_ONLY_MSG = 'The CRM is read-only while patient records are being moved. Nothing was saved.';
+var _READ_ONLY_ALLOWED = ['/audit', '/audit/search'];  // access logging, and the history read (a POST)
+function _isBlockedWrite(url, opts){
+  var m = String((opts && opts.method) || 'GET').toUpperCase();
+  if(m === 'GET' || m === 'HEAD' || m === 'OPTIONS') return false;
+  var u = String((url && url.url) || url);
+  if(u.indexOf(API_BASE + '/') !== 0) return false;   // sign-in, Graph, ZIP lookups: not our data
+  return _READ_ONLY_ALLOWED.indexOf(u.slice(API_BASE.length).split('?')[0]) === -1;
+}
+// An accessor rather than a wrapper taken once, so a fetch assigned later is still guarded.
+(function(){
+  var inner = window.fetch;
+  Object.defineProperty(window, 'fetch', { configurable: true,
+    get: function(){ return function(url, opts){
+      if(READ_ONLY && _isBlockedWrite(url, opts)){
+        try{ toast(READ_ONLY_MSG, 'error', 8000); }catch(e){}
+        return Promise.reject(new Error(READ_ONLY_MSG));
+      }
+      return inner.apply(window, arguments);
+    }; },
+    set: function(f){ inner = f; } });
+})();
+function _renderReadOnlyBanner(){
+  if(!READ_ONLY || document.getElementById('readOnlyBanner')) return;
+  var b = document.createElement('div');
+  b.id = 'readOnlyBanner';
+  b.setAttribute('role', 'status');
+  b.style.cssText = 'position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffecb5;padding:8px 14px;font-size:13px;text-align:center;';
+  b.textContent = 'Read-only: patient records are being moved. You can look things up, but changes can\'t be saved right now.';
+  document.body.insertBefore(b, document.body.firstChild);
+}
+if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', _renderReadOnlyBanner);
+else _renderReadOnlyBanner();
 var API_APP_ID  = '0c1627c1-c186-4e46-b919-e4a12f2f3952'; // Easy Auth app registration
 var _apiToken   = null; // cached Bearer token, refreshed automatically
 var SP_CLIENT_ID = '63828fd5-e676-4dd7-bfaa-0055fdb9b3c7';

@@ -4,8 +4,8 @@
 // import. Served from localhost it now talks to the DEV backend (fake data) and redirects sign-in
 // back to localhost, mirroring the switch Home Care has had for months.
 //
-// The property that matters most is the negative one: every deployed host must still talk to
-// production, and localhost must never talk to production. A switch that got either wrong would be
+// The property that matters most is the negative one: only the production site talks to production;
+// localhost and PR previews never do. A switch that got either wrong would be
 // the worst bug this file could have, so each direction is asserted against the real app.js.
 const { test } = require('node:test');
 const assert = require('node:assert');
@@ -43,7 +43,14 @@ test('the production site still talks to production, unchanged', () => {
   assert.strictEqual(c.redirect, PROD_SITE);
 });
 
-test('any other deployed host (a PR preview) also stays on production', () => {
+test('a PR preview talks to the dev backend, never production', () => {
   const c = configAt('https://polite-pebble-039f4a010-25.centralus.7.azurestaticapps.net/');
-  assert.strictEqual(c.api, PROD_API, 'only localhost may switch to dev — never a deployed host');
+  assert.strictEqual(c.api, DEV_API, 'only the production site may use the production backend');
+});
+
+test('a lookalike host does not count as production', () => {
+  for (const url of ['https://polite-pebble-039f4a010.7.azurestaticapps.net.example.com/',
+                     'https://xpolite-pebble-039f4a010.7.azurestaticapps.net/']) {
+    assert.strictEqual(configAt(url).api, DEV_API, url);
+  }
 });
