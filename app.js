@@ -1097,8 +1097,21 @@ var FIELDS=['firstName','mi','lastName','relation','marital','gender','tobacco',
   'otherIncome1','otherIncomeAmt1','otherIncome2','otherIncomeAmt2','otherIncome3','otherIncomeAmt3','totalIncome',
   'agent','submittedBy','date','leadSource','leadDate','renewed','notes'];
 
+// A stored value missing from a dropdown (an old plan type, "Male", a former agent, a status like
+// "Lapsed") used to display blank and be saved blank. Add it as a marked option so it survives.
+function _setSelectValue(el,v){
+  v=v==null?'':String(v);
+  if(v&&!Array.prototype.some.call(el.options,function(o){return o.value===v;})){
+    var o=document.createElement('option');o.value=v;o.textContent=v+' (not on list)';o.setAttribute('data-offlist','1');el.appendChild(o);
+  }
+  el.value=v;
+}
+function _clearOffListOptions(){
+  document.querySelectorAll('select[id^="f_"] option[data-offlist]').forEach(function(o){o.parentNode.removeChild(o);});
+}
 function clearForm(){
   clearFormDirty();
+  _clearOffListOptions();
   FIELDS.forEach(function(f){
     var el=document.getElementById('f_'+f);if(!el)return;
     if(el.type==='checkbox')el.checked=false;else el.value='';
@@ -1180,7 +1193,7 @@ function getFormData(){
   return data;
 }
 function setFormData(data){
-  FIELDS.forEach(function(f){var el=document.getElementById('f_'+f);if(!el||data['f_'+f]===undefined)return;if(el.type==='checkbox')el.checked=data['f_'+f]===true||data['f_'+f]==='true';else if(el.type==='date')el.value=_isoDate(data['f_'+f])||data['f_'+f]||'';else el.value=data['f_'+f]||'';});
+  FIELDS.forEach(function(f){var el=document.getElementById('f_'+f);if(!el||data['f_'+f]===undefined)return;if(el.type==='checkbox')el.checked=data['f_'+f]===true||data['f_'+f]==='true';else if(el.tagName==='SELECT'&&f!=='resCounty'&&f!=='billCounty')_setSelectValue(el,data['f_'+f]);else if(el.type==='date')el.value=_isoDate(data['f_'+f])||data['f_'+f]||'';else el.value=data['f_'+f]||'';});
   syncExtVisibility(); // reveal the Ext box only when this client actually has one
   document.getElementById('membersContainer').innerHTML='';
   if(data.members&&data.members.length)data.members.forEach(function(m){addMemberRow(m);});
@@ -1219,7 +1232,7 @@ function setFormData(data){
   // Old clients without a prefix default to Active.
   var stEl=document.getElementById('f_status');
   if(stEl){
-    stEl.value=clientStatus(data);
+    _setSelectValue(stEl,clientStatus(data));
     // Keep the marker out of the visible notes field.
     var notesInput=document.getElementById('f_notes');
     if(notesInput)notesInput.value=clientNotesText(data);
@@ -3550,7 +3563,7 @@ function saveSettings(){
 }
 loadSettings();
 function applySettingsToDropdowns(){
-  function repopSel(id,items,blank){var sel=document.getElementById(id);if(!sel||sel.tagName!=='SELECT')return;var cur=sel.value;sel.innerHTML=blank||'';items.forEach(function(v){var o=document.createElement('option');o.value=v;o.textContent=v;sel.appendChild(o);});sel.value=cur;}
+  function repopSel(id,items,blank){var sel=document.getElementById(id);if(!sel||sel.tagName!=='SELECT')return;var cur=sel.value;sel.innerHTML=blank||'';items.forEach(function(v){var o=document.createElement('option');o.value=v;o.textContent=v;sel.appendChild(o);});if(/^f_/.test(id))_setSelectValue(sel,cur);else sel.value=cur;}
   function repopDatalist(id,items){var dl=document.getElementById(id);if(!dl)return;dl.innerHTML='';items.forEach(function(v){var o=document.createElement('option');o.value=v;dl.appendChild(o);});}
   repopSel('f_agent',_settingsAgents,'');
   repopDatalist('leadSourceOptions',_settingsLeadSources);
