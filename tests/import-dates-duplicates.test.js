@@ -27,7 +27,7 @@ function app(roster) {
     toast: () => {},
     _fetchImportRoster: () => { rosterCalls++; return roster instanceof Error ? Promise.reject(roster) : Promise.resolve(roster || []); },
     fetch: (url, opt) => {
-      if (String(url).endsWith('/health-clients/bulk')) {
+      if (/\/health-clients\/bulk(\?|$)/.test(String(url))) {
         const rows = JSON.parse(opt.body);
         sent.push(rows);
         return Promise.resolve({ ok: true, json: () => Promise.resolve({ inserted: rows.length, ids: [] }) });
