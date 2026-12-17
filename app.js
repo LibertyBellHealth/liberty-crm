@@ -15,7 +15,7 @@ function toast(msg, type, duration){
 // Run localhost on port 4280: that is the origin allowed by dev's CORS and registered for sign-in.
 var _IS_LOCAL   = (location.hostname === 'localhost' || location.hostname === '127.0.0.1');
 var _PROD_HOST  = 'polite-pebble-039f4a010.7.azurestaticapps.net';
-var PROD_API    = 'https://liberty-crm-api-cyb3dkhnd2e7a3cy.centralus-01.azurewebsites.net/api';
+var PROD_API    = 'https://liberty-health-api.azurewebsites.net/api';   // Health's own backend (separated 2026-12-17)
 // Health's own dev backend: fake data, its own key, sign-in on.
 var HEALTH_DEV_API = 'https://liberty-health-api-dev.azurewebsites.net/api';
 var _ON_PROD    = location.hostname === _PROD_HOST;
@@ -24,7 +24,7 @@ var API_BASE    = _ON_PROD ? PROD_API : HEALTH_DEV_API;
 // ── Read-only mode (migration freeze) ──
 // Set to true for the freeze: every write to the API is refused here, whichever button sent it.
 // Reads and the access log keep working.
-var READ_ONLY = true;
+var READ_ONLY = false;
 var READ_ONLY_MSG = 'The CRM is read-only while patient records are being moved. Nothing was saved.';
 var _READ_ONLY_ALLOWED = ['/audit', '/audit/search'];  // access logging, and the history read (a POST)
 function _isBlockedWrite(url, opts){
@@ -59,7 +59,7 @@ function _renderReadOnlyBanner(){
 if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', _renderReadOnlyBanner);
 else _renderReadOnlyBanner();
 // Each backend accepts only tokens issued for its own app registration.
-var API_APP_ID  = _ON_PROD ? '0c1627c1-c186-4e46-b919-e4a12f2f3952' : '28359e78-563f-48fd-a2a9-8af7939b98b2';
+var API_APP_ID  = _ON_PROD ? 'cd91282b-ecf9-42f7-b6eb-37d81e48456d' : '28359e78-563f-48fd-a2a9-8af7939b98b2';
 var _apiToken   = null; // cached Bearer token, refreshed automatically
 var SP_CLIENT_ID = '63828fd5-e676-4dd7-bfaa-0055fdb9b3c7';
 var SP_TENANT_ID = '12be0d3c-3e63-429f-bf46-1a2f746aa25f';

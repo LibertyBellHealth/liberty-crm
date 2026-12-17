@@ -13,9 +13,9 @@ const fs = require('fs');
 const path = require('path');
 const { JSDOM } = require('jsdom');
 
-const PROD_API = 'https://liberty-crm-api-cyb3dkhnd2e7a3cy.centralus-01.azurewebsites.net/api';
+const PROD_API = 'https://liberty-health-api.azurewebsites.net/api';
 const DEV_API = 'https://liberty-health-api-dev.azurewebsites.net/api';
-const PROD_APP = '0c1627c1-c186-4e46-b919-e4a12f2f3952';
+const PROD_APP = 'cd91282b-ecf9-42f7-b6eb-37d81e48456d';
 const DEV_APP = '28359e78-563f-48fd-a2a9-8af7939b98b2';
 const PROD_SITE = 'https://polite-pebble-039f4a010.7.azurestaticapps.net';
 
