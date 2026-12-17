@@ -14,7 +14,9 @@ const path = require('path');
 const { JSDOM } = require('jsdom');
 
 const PROD_API = 'https://liberty-crm-api-cyb3dkhnd2e7a3cy.centralus-01.azurewebsites.net/api';
-const DEV_API = 'https://liberty-crm-api-dev.azurewebsites.net/api';
+const DEV_API = 'https://liberty-health-api-dev.azurewebsites.net/api';
+const PROD_APP = '0c1627c1-c186-4e46-b919-e4a12f2f3952';
+const DEV_APP = '28359e78-563f-48fd-a2a9-8af7939b98b2';
 const PROD_SITE = 'https://polite-pebble-039f4a010.7.azurestaticapps.net';
 
 // Load the real app.js at a given address and read what it chose. The choice is made in the first
@@ -26,7 +28,7 @@ function configAt(url) {
   const w = dom.window;
   w.fetch = () => new Promise(() => {});
   try { w.eval(src); } catch (e) { /* startup may throw without the real page; config is already set */ }
-  const out = { api: w.API_BASE, redirect: w.REDIRECT_URI };
+  const out = { api: w.API_BASE, redirect: w.REDIRECT_URI, appId: w.API_APP_ID };
   w.close();
   return out;
 }
@@ -35,17 +37,20 @@ test('served from localhost, it talks to the dev backend and signs in back to lo
   const c = configAt('http://localhost:4280/');
   assert.strictEqual(c.api, DEV_API, 'localhost must use the dev backend, got ' + c.api);
   assert.strictEqual(c.redirect, 'http://localhost:4280', 'sign-in must return to localhost, got ' + c.redirect);
+  assert.strictEqual(c.appId, DEV_APP, 'localhost must ask for a dev-backend token');
 });
 
 test('the production site still talks to production, unchanged', () => {
   const c = configAt(PROD_SITE + '/');
   assert.strictEqual(c.api, PROD_API, 'production must never use the dev backend');
   assert.strictEqual(c.redirect, PROD_SITE);
+  assert.strictEqual(c.appId, PROD_APP, 'production must keep its own sign-in registration');
 });
 
 test('a PR preview talks to the dev backend, never production', () => {
   const c = configAt('https://polite-pebble-039f4a010-25.centralus.7.azurestaticapps.net/');
   assert.strictEqual(c.api, DEV_API, 'only the production site may use the production backend');
+  assert.strictEqual(c.appId, DEV_APP);
 });
 
 test('a lookalike host does not count as production', () => {
