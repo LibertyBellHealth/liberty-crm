@@ -24,7 +24,7 @@ var API_BASE    = _ON_PROD ? PROD_API : HEALTH_DEV_API;
 // ── Read-only mode (migration freeze) ──
 // Set to true for the freeze: every write to the API is refused here, whichever button sent it.
 // Reads and the access log keep working.
-var READ_ONLY = false;
+var READ_ONLY = true;
 var READ_ONLY_MSG = 'The CRM is read-only while patient records are being moved. Nothing was saved.';
 var _READ_ONLY_ALLOWED = ['/audit', '/audit/search'];  // access logging, and the history read (a POST)
 function _isBlockedWrite(url, opts){
