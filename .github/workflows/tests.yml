@@ -1,0 +1,26 @@
+name: Tests
+
+# Runs the jsdom tests (tests/) on every pull request and on main, so a change can't merge with a
+# failing test unnoticed. Separate from the deploy workflow: a red test doesn't block a deploy on
+# its own, it shows on the PR.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tests
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tests/package-lock.json
+      - run: npm ci
+      - run: npm test

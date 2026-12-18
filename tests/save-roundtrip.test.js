@@ -38,7 +38,8 @@ test('opening a fully populated client and saving it changes nothing', () => {
   // Total Monthly is DERIVED — setFormData recomputes it from the premium and the ancillary rows,
   // so it is expected not to echo an arbitrary input back. Asserted separately below rather than
   // quietly skipped. (It did not move on any of the four real production records.)
-  const COMPUTED = ['f_totalMonthly'];
+  // Age is derived from the DOB on every open (phase-0 fix), so it is not echoed back either.
+  const COMPUTED = ['f_totalMonthly', 'f_age'];
   Object.keys(before).forEach((k) => {
     if (k === 'f_notes') return;           // deliberately re-packed with the status marker
     if (COMPUTED.indexOf(k) !== -1) return;
