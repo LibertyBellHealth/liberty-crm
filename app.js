@@ -535,10 +535,13 @@ function dbRowToClient(row){
     f_mothersMaiden:row.mothers_maiden, f_notes:row.notes,
     f_homecareClientId:row.homecare_client_id||'',
   };
-  try{c.members=JSON.parse(row.members_json||'[]');}catch(e){c.members=[];}
-  try{c.doctors=JSON.parse(row.doctors_json||'[]');}catch(e){c.doctors=[];}
-  try{c.meds=JSON.parse(row.medications_json||'[]');}catch(e){c.meds=[];}
-  try{c.ancilPlans=JSON.parse(row.ancil_plans_json||'[]');}catch(e){c.ancilPlans=[];}
+  // A list that can't be read shows as empty but is named in _unreadable, so the open blocks saving.
+  c._unreadable=[];
+  [['members','members_json','household members'],['doctors','doctors_json','doctors'],
+   ['meds','medications_json','medications'],['ancilPlans','ancil_plans_json','ancillary plans']].forEach(function(x){
+    var v;try{v=JSON.parse(row[x[1]]||'[]');}catch(e){v=null;}
+    if(Array.isArray(v))c[x[0]]=v;else{c[x[0]]=[];c._unreadable.push(x[2]);}
+  });
   return c;
 }
 
@@ -680,7 +683,7 @@ function parseDiscoveryText(text){
     if(!line){collecting=null;continue;} // blank line ends multi-line mode
     // Section headers first (bare labels, not "field-value" lines)
     if(/^spouse\s*[-:]?\s*$/i.test(line)){section='spouse';collecting=null;continue;}
-    var childMatch=line.match(/^child\s*(\d)\s*[-:]?\s*$/i);
+    var childMatch=line.match(/^child\s*(\d+)\s*[-:]?\s*$/i);
     if(childMatch){section='child'+childMatch[1];collecting=null;continue;}
     // Parse "Label- value" or "Label: value"
     var m=line.match(/^([^\-:]+?)\s*[-:]\s*(.*)$/);
@@ -746,6 +749,13 @@ function parseDiscoveryText(text){
       if(label==='household income'){setPrimary('primaryIncome',val.replace(/[^\d.]/g,''));continue;}
     }
 
+    // A household member's name: "First [Middle] Last", same split as the primary.
+    if(section!=='primary'&&label==='name'){
+      var np=val.split(/\s+/),rel=section==='spouse'?'Spouse':'Child';
+      setMember(section,rel,'firstName',np.shift()||'');
+      if(np.length){setMember(section,rel,'lastName',np.pop());if(np.length)setMember(section,rel,'mi',np.join(' ').charAt(0));}
+      continue;
+    }
     // Shared "person" fields — always apply to whichever section we're in
     var normLabel=label.replace(/[^\w]/g,''); // "m/f" → "mf"
     var isPrimaryScope=(section==='primary');
@@ -769,7 +779,9 @@ function parseDiscoveryText(text){
 
   // Build members array in order, filtering out any that ended up empty
   var memberList=[];
-  ['spouse','child1','child2','child3','child4'].forEach(function(sec){
+  var childSecs=Object.keys(members).filter(function(k){return /^child\d+$/.test(k);})
+    .sort(function(a,b){return parseInt(a.slice(5),10)-parseInt(b.slice(5),10);});
+  ['spouse'].concat(childSecs).forEach(function(sec){
     var mem=members[sec];if(!mem)return;
     var hasData=Object.keys(mem).some(function(k){return k!=='relation'&&(mem[k]||'').toString().trim();});
     if(hasData)memberList.push(mem);
@@ -848,6 +860,7 @@ function importDiscoveryPaste(){
 
 function startNewApp(type){
   if(type==='life'){toast('Life App coming soon!','info');return;}
+  _lockFormWhileLoading(false);
   try{clearForm();}catch(e){console.log('clearForm error:',e);}
   editingId=null;
   _recordGen++;
@@ -1019,8 +1032,9 @@ function renderClientTable(data){
   var totalMatched=data.length;
   var totalPages=Math.max(1,Math.ceil(totalMatched/_clientPageSize));
   if(_clientPage>totalPages)_clientPage=totalPages;
-  var startIdx=(_clientPage-1)*_clientPageSize;
-  var endIdx=Math.min(startIdx+_clientPageSize,totalMatched);
+  // Infinity ("All") would make (1-1)*Infinity = NaN and an empty slice.
+  var startIdx=_clientPageSize===Infinity?0:(_clientPage-1)*_clientPageSize;
+  var endIdx=_clientPageSize===Infinity?totalMatched:Math.min(startIdx+_clientPageSize,totalMatched);
   var visible=data.slice(startIdx,endIdx);
 
   // Count + page controls in the footer
@@ -1148,6 +1162,12 @@ function _clearOffListOptions(){
 function clearForm(){
   clearFormDirty();
   _clearOffListOptions();
+  // Documents, access history and tasks belong to the record that was open; a new application must
+  // never inherit them (an upload there would be filed under the previous patient).
+  ['clientDocsSection','clientAuditSection','clientTodoSection'].forEach(function(id){
+    var el=document.getElementById(id);if(el)el.remove();
+  });
+  document.querySelectorAll('[data-autofilled]').forEach(function(el){delete el.dataset.autofilled;});
   FIELDS.forEach(function(f){
     var el=document.getElementById('f_'+f);if(!el)return;
     if(el.type==='checkbox')el.checked=false;else el.value='';
@@ -1216,6 +1236,12 @@ function getFormData(){
   var stEl=document.getElementById('f_status');
   var status=stEl?(stEl.value||'Active'):'Active';
   data.f_notes='[STATUS:'+status+']\n'+clientNotesText(data);
+  // The checkbox is the switch: unchecked means no separate mailing/billing address.
+  var diffEl=document.getElementById('f_diffMailing');
+  if(diffEl){
+    data.f_sameAddress=!diffEl.checked;
+    if(!diffEl.checked)['billAddress','billZip','billCity','billSt','billCounty'].forEach(function(f){data['f_'+f]='';});
+  }
   // Prefix bill_address with [BILL] or [BOTH] when the extra address is billing or both; mailing gets
   // no prefix. Only when an address is present.
   var atEl=document.getElementById('f_addressType');
@@ -1282,9 +1308,17 @@ function setFormData(data){
     else{rbEl.value='';_referrerPicked=false;rbEl.style.borderColor='';}
     toggleReferredBy();
   }
+  // Show the saved county even when its ZIP can't be looked up, or the next save blanks it.
+  ['res','bill'].forEach(function(p){
+    var cs=document.getElementById('f_'+p+'County'),cv=data['f_'+p+'County'];
+    if(cs&&cv)_setSelectValue(cs,cv);
+  });
   if(data.f_resZip)restoreCounty(data.f_resZip,'res',data.f_resCounty,recordRef());
   if(data.f_billZip)restoreCounty(data.f_billZip,'bill',data.f_billCounty,recordRef());
-  updateMemberCount();checkWaiveDental();calcTotalMonthly();
+  updateMemberCount();checkWaiveDental();
+  // A stored total (e.g. imported) stands until a premium is edited; recompute only when there is none.
+  if(String(data.f_totalMonthly||'').trim())_showTotalMonthly(moneyNum(data.f_totalMonthly));
+  else calcTotalMonthly();
   // Age goes stale after each birthday; recompute it from the DOB on every open.
   try{calcAge();}catch(e){}
   if(editingId)renderClientTodos(editingId);
@@ -1297,6 +1331,17 @@ function editClient(id){
     // Back/Forward has already changed the URL; put it back without firing hashchange.
     try{history.replaceState(null,'',fromId?'#/client/'+encodeURIComponent(fromId):location.pathname+location.search);}catch(e){}
   });
+}
+// Disable the form's fields while a record loads. Only fields this disabled are re-enabled.
+function _lockFormWhileLoading(on){
+  var card=document.querySelector('#viewForm .form-card');if(!card)return;
+  if(on){
+    card.querySelectorAll('input,select,textarea').forEach(function(el){
+      if(!el.disabled){el.disabled=true;el.setAttribute('data-load-lock','1');}
+    });
+  } else {
+    card.querySelectorAll('[data-load-lock]').forEach(function(el){el.disabled=false;el.removeAttribute('data-load-lock');});
+  }
 }
 function _openClient(id){
   var c=clients.find(function(x){return String(x._id)===String(id);});
@@ -1319,20 +1364,31 @@ function _openClient(id){
   // omits SSN/card/bank, so the real values must load before any save.
   try{setFormData(c);}catch(e){console.log('setFormData err:',e);}
   clearFormDirty();
+  // Typing before the full record lands would be overwritten by it, so the form is locked until then.
+  _lockFormWhileLoading(true);
+  var openRef=recordRef(); // id alone can't tell this open from a later re-open of the same client
   fetch(API_BASE+'/health-clients/'+encodeURIComponent(id),{headers:apiHeaders()})
     .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
     .then(function(row){
-      // Ignore if the user navigated to a different record while this was loading
-      if(!stillOnRecord(id))return;
+      if(!stillOnRef(openRef))return;
       _fullRecordLoading=false;
+      _lockFormWhileLoading(false);
       _rowVersion=row.row_version_hex||null;
-      try{setFormData(dbRowToClient(row));clearFormDirty();}catch(e){console.log('setFormData(full) err:',e);}
+      var full=dbRowToClient(row);
+      try{setFormData(full);clearFormDirty();}
+      catch(e){console.log('setFormData(full) err:',e);full._unreadable=(full._unreadable||[]).concat(['form']);}
+      if(full._unreadable&&full._unreadable.length){
+        // A half-filled form saved back would erase what didn't display.
+        _fullRecordFailed=true;
+        toast('Part of this record could not be read ('+full._unreadable.join(', ')+'). Saving is turned off for this client so nothing gets erased.','error',15000);
+      }
     })
     .catch(function(){
-      if(!stillOnRecord(id))return;
+      if(!stillOnRef(openRef))return;
       // The load failed: block saving rather than write blanks over real SSN/card/bank values, and stop the
       // loading flag claiming a fetch is still in flight.
       _fullRecordLoading=false;
+      _lockFormWhileLoading(false);
       _fullRecordFailed=true;
       toast('Could not load the full record. Sensitive fields are hidden — saving is disabled until you reload.','error');
     });
@@ -1417,11 +1473,16 @@ function saveClient(onSuccess,allowDuplicate){
   // than real. Saving would write those blanks over the stored SSN / card / bank values.
   if(_fullRecordFailed){toast('This record did not fully load. Reload the page before saving to avoid overwriting sensitive fields.','error');return;}
   if(_fullRecordLoading){toast('Still loading this record — give it a moment before saving.','info');return;}
+  if(_saveInFlight){toast('Still saving — one moment.','info');return;}
   var isNew=!editingId;
   // Pin the record this save is for: editingId can change while the request is in flight.
-  var savedId=editingId, savedRef=recordRef();
+  var savedId=editingId, savedRef=recordRef(), savedEdits=_formEditSeq;
+  _saveInFlight=true;
   saveClientAPI(data,savedId,allowDuplicate).then(function(res){
+    _saveInFlight=false;
     var still=stillOnRef(savedRef);
+    // Edits made after Save was clicked weren't in this request: keep them on screen and dirty.
+    var editedSince=still&&_formEditSeq!==savedEdits;
     // Keep the token current for a second save, but only while this is still the open record; otherwise
     // it becomes another patient's expected_version and their save gets a 409.
     if(res&&res.row_version&&still)_rowVersion=res.row_version;
@@ -1430,6 +1491,13 @@ function saveClient(onSuccess,allowDuplicate){
     addAuditEntry(_auditName(data),isNew?'Client record created':'Profile information updated',savedId||(res&&res.id));
     // _formDirty is global: clearing it after the operator moved to another patient would drop that
     // patient's unsaved-changes warning.
+    if(editedSince){
+      // A new client now has an id; without it the next Save would create a second copy.
+      if(isNew&&res&&res.id!=null){editingId=res.id;try{history.replaceState(null,'','#/client/'+encodeURIComponent(res.id));}catch(e){}}
+      loadClients();
+      toast('Saved — but you changed something while it was saving. Click Save again to keep those changes.','info',15000);
+      return;
+    }
     if(still)clearFormDirty();
     loadClients();
     // Navigating is also a write of sorts: yanking the operator off a record they have since
@@ -1442,6 +1510,7 @@ function saveClient(onSuccess,allowDuplicate){
     // looking at somebody else, and "Client saved!" would be about the wrong person.
     toast(still?'Client saved!':('Saved '+(_auditName(data)||'that client')+'.'),'success');
   }).catch(function(e){
+    _saveInFlight=false;
     if(e&&e.status===409&&e.duplicateOf){
       // Same name and DOB can be two people, so the operator decides. The form is left as it is.
       if(!stillOnRef(savedRef)){toast('Not saved: '+e.message,'error',15000);return;}
@@ -1473,10 +1542,9 @@ function deleteClient(){
   var c=clients.find(function(x){return String(x._id)===String(id);});
   var name=c?((c.f_firstName||'')+' '+(c.f_lastName||'')).trim():'this client';
   showConfirm('Delete '+(name||'this client')+'? This cannot be undone.',function(){
-    // Logged BEFORE the delete: afterwards the record is gone and the name no longer resolves,
-    // so the row would be filed under an id nobody can search for.
-    addAuditEntry(name,'CLIENT RECORD DELETED by '+currentUserEmail(),id);
+    // The name was resolved above, while the record still exists; logged only once the delete succeeds.
     deleteClientAPI(id).then(function(){
+      addAuditEntry(name,'CLIENT RECORD DELETED by '+currentUserEmail(),id);
       aiTrack('ClientDeleted',{clientId:id}); // no PHI in telemetry
       loadClients();showView('clients');
     }).catch(function(e){
@@ -1532,8 +1600,8 @@ function formatPhone(el){var v=el.value.replace(/\D/g,'');if(v.length>=10)el.val
 function formatDate(el){var v=el.value.replace(/\D/g,'');if(v.length>4)v=v.substr(0,2)+'/'+v.substr(2,2)+'/'+v.substr(4,4);else if(v.length>2)v=v.substr(0,2)+'/'+v.substr(2);el.value=v;}
 function formatSSN(el){var v=el.value.replace(/\D/g,'').substr(0,9);if(v.length>5)el.value=v.substr(0,3)+'-'+v.substr(3,2)+'-'+v.substr(5,4);else if(v.length>3)el.value=v.substr(0,3)+'-'+v.substr(3);else el.value=v;}
 function formatMedicare(el){var v=el.value.toUpperCase().replace(/[^A-Z0-9]/g,'').substr(0,11);if(v.length>7)el.value=v.substr(0,4)+'-'+v.substr(4,3)+'-'+v.substr(7,4);else if(v.length>4)el.value=v.substr(0,4)+'-'+v.substr(4);else el.value=v;}
-function calcAge(){var v=document.getElementById('f_dob').value;if(!v)return;var a=ageFromDob(v);if(a!==null)document.getElementById('f_age').value=a;}
-function calcMemberAge(dobEl,ageId){var v=dobEl.value;if(!v)return;var a=ageFromDob(v);var el=document.getElementById(ageId);if(el&&a!==null)el.value=a;}
+function calcAge(){var v=document.getElementById('f_dob').value;if(!v){document.getElementById('f_age').value='';return;}var a=ageFromDob(v);if(a!==null)document.getElementById('f_age').value=a;}
+function calcMemberAge(dobEl,ageId){var v=dobEl.value;if(!v){var a0=document.getElementById(ageId);if(a0)a0.value='';return;}var a=ageFromDob(v);var el=document.getElementById(ageId);if(el&&a!==null)el.value=a;}
 function toggleReveal(id,btn){var el=document.getElementById(id);if(el.type==='password'){el.type='text';btn.textContent='Hide';}else{el.type='password';btn.textContent='Show';}}
 function focusReveal(el){el.type='text';}
 function blurReveal(el){el.type='password';}
@@ -1560,7 +1628,17 @@ function toggleMedicaid(){document.getElementById('medicaidFields').style.displa
 function toggleMailingAddress(){
   var cb=document.getElementById('f_diffMailing');
   var sec=document.getElementById('mailingAddressSection');
-  if(sec&&cb)sec.style.display=cb.checked?'block':'none';
+  if(!sec||!cb)return;
+  var has=['billAddress','billZip','billCity'].some(function(f){var el=document.getElementById('f_'+f);return el&&el.value.trim();});
+  if(!cb.checked&&has){
+    // Unchecking now removes the address on save, so ask first.
+    cb.checked=true;
+    showConfirm('Remove the mailing/billing address? It will be deleted when you save.',function(){
+      cb.checked=false;sec.style.display='none';markFormDirty();
+    },{title:'Remove address',okText:'Remove'});
+    return;
+  }
+  sec.style.display=cb.checked?'block':'none';
 }
 function updateMailingTitle(){
   var t=(document.getElementById('f_addressType')||{}).value||'Mailing';
@@ -1635,7 +1713,9 @@ function _removeByValue(arr,value){
   arr.splice(i,1);
   return true;
 }
-function markFormDirty(){_formDirty=true;}
+// _formEditSeq counts edits, so a save can tell whether anything changed after it was sent.
+var _formEditSeq=0, _saveInFlight=false;
+function markFormDirty(){_formDirty=true;_formEditSeq++;}
 function clearFormDirty(){_formDirty=false;}
 document.addEventListener('DOMContentLoaded',function(){
   var f=document.getElementById('viewForm');if(!f)return;
@@ -1675,6 +1755,7 @@ function confirmRemoveRow(el,message,after){
   showConfirm(message||'Remove this row?',function(){
     var row=el.closest('.member-row-data')||el.closest('.doctor-row-data')||el.closest('.med-row-data')||el.closest('.ancil-row-wrap')||el.parentNode;
     if(row&&row.remove)row.remove();
+    markFormDirty();
     if(typeof after==='function')after();
   },{title:'Remove',okText:'Remove'});
 }
@@ -1729,6 +1810,7 @@ function importPastedMeds(){
     });
   });
   closeMedsPasteModal();
+  if(added)markFormDirty();
   toast('Imported '+added+' medication'+(added===1?'':'s'),'success');
 }
 function openDocsPasteModal(){var m=document.getElementById('docsPasteModal');if(m){document.getElementById('docsPasteInput').value='';m.style.display='flex';setTimeout(function(){document.getElementById('docsPasteInput').focus();},50);}}
@@ -1753,6 +1835,7 @@ function importPastedDoctors(){
   var added=0;
   lines.forEach(function(line){var d=parseDoctorLine(line);if(d&&d.name){addDoctorRow(d);added++;}});
   closeDocsPasteModal();
+  if(added)markFormDirty();
   toast('Imported '+added+' doctor'+(added===1?'':'s'),'success');
 }
 function copyAllDoctors(btn){
@@ -1791,7 +1874,9 @@ function calcTotalMonthly(){
   var pEl=document.getElementById('f_premium');
   var h=pEl?parseFloat((pEl.value||'').replace(/[^0-9.]/g,''))||0:0;
   var a=0;document.querySelectorAll('.ancil-row-data').forEach(function(row){var p=row.querySelector('[data-field="premium"]');a+=parseFloat((p&&p.value||'').replace(/[^0-9.]/g,''))||0;});
-  var totalMonthly=h+a;
+  _showTotalMonthly(h+a);
+}
+function _showTotalMonthly(totalMonthly){
   var disp=document.getElementById('totalMonthlyDisplay');if(disp)disp.textContent='$'+totalMonthly.toFixed(2);
   var hid=document.getElementById('f_totalMonthly');if(hid)hid.value=totalMonthly>0?'$'+totalMonthly.toFixed(2):'';
 }
@@ -1992,9 +2077,10 @@ function getReferrerCounts(){
 function updateMemberCount(){document.getElementById('memberCount').textContent=document.querySelectorAll('.member-row-data').length+1;}
 function populateCountySel(sel,counties,savedVal){
   sel.innerHTML='';
-  if(!counties||!counties.length){var o=document.createElement('option');o.value='';o.textContent='';sel.appendChild(o);return;}
+  if(!counties||!counties.length){var o=document.createElement('option');o.value='';o.textContent='';sel.appendChild(o);if(savedVal)_setSelectValue(sel,savedVal);return;}
   if(counties.length>1){var b=document.createElement('option');b.value='';b.textContent='';sel.appendChild(b);}
   counties.forEach(function(cn){var o=document.createElement('option');o.value=cn;o.textContent=cn;if(savedVal&&cn===savedVal)o.selected=true;sel.appendChild(o);});
+  if(savedVal&&counties.indexOf(savedVal)===-1)_setSelectValue(sel,savedVal); // never drop a saved county
   if(counties.length===1&&!savedVal)sel.options[0].selected=true;
 }
 // ZIP to county list: the bundled ZIP_COUNTIES dataset first, FCC lat/lon lookup for zips it lacks.
@@ -2003,10 +2089,13 @@ function bundledCounties(zip){
   var v=ZIP_COUNTIES[zip];if(!v)return null;
   return v.split('|').map(function(s){return s.trim();}).filter(Boolean);
 }
+function _zip5(v){var d=String(v||'').replace(/\D/g,'');return (d.length===5||d.length===9)?d.slice(0,5):'';}
 function lookupZip(el,prefix,forRef){
-  var zip=el.value.replace(/\D/g,'');if(zip.length!==5)return;
+  var zip=_zip5(el.value);if(!zip)return;
   fetch('https://api.zippopotam.us/us/'+zip).then(function(r){return r.json();}).then(function(data){
     if(!data.places||!data.places.length)return;
+    // The ZIP may have been changed again while this was in flight; the older answer must not win.
+    if(_zip5(el.value)!==zip)return;
     // The address fields are shared by every patient and saved by getFormData, so a lookup landing after
     // the operator moved on would save one patient's address onto another.
     if(!stillOnRef(forRef))return;
@@ -2019,7 +2108,7 @@ function lookupZip(el,prefix,forRef){
   }).catch(function(){});
 }
 function restoreCounty(zip,prefix,saved,forRef){
-  var z=(zip||'').replace(/\D/g,'');if(z.length!==5)return;
+  var z=_zip5(zip);if(!z)return;
   var sel=document.getElementById('f_'+prefix+'County');
   var bundled=bundledCounties(z);
   // The bundled path is synchronous — no gap, so no guard needed and none added.
@@ -2080,11 +2169,11 @@ function mkSmall(lbl,field,data){
   return '<div class="field"><label>'+lbl+'</label><input data-field="'+field+'" value="'+escHtml(data&&data[field]||'')+'"'+extra+'></div>';
 }
 function mkC(lbl,field,data){return '<div class="field"><label>'+lbl+'</label><input data-field="'+field+'" value="'+escHtml(data&&data[field]||'')+'"></div>';}
-function mkSelC(lbl,field,opts,data){var val=data&&data[field]||'';if(val&&opts.indexOf(val)===-1)opts=opts.concat([val]);var options=opts.map(function(o){return '<option'+(o===val?' selected':'')+'>'+o+'</option>';}).join('');return '<div class="field"><label>'+lbl+'</label><select data-field="'+field+'">'+options+'</select></div>';}
+function mkSelC(lbl,field,opts,data){var val=data&&data[field]||'';if(val&&opts.indexOf(val)===-1)opts=opts.concat([val]);var options=opts.map(function(o){return '<option value="'+escHtml(o)+'"'+(o===val?' selected':'')+'>'+escHtml(o)+'</option>';}).join('');return '<div class="field"><label>'+lbl+'</label><select data-field="'+field+'">'+options+'</select></div>';}
 function mkSel(lbl,field,opts,data){
   var val=data&&data[field]||'';
   if(val&&opts.indexOf(val)===-1)opts=opts.concat([val]);   // keep values from imports or older lists
-  var options=opts.map(function(o){return '<option'+(o===val?' selected':'')+'>'+o+'</option>';}).join('');
+  var options=opts.map(function(o){return '<option value="'+escHtml(o)+'"'+(o===val?' selected':'')+'>'+escHtml(o)+'</option>';}).join('');
   return '<div class="field"><label>'+lbl+'</label><select data-field="'+field+'">'+options+'</select></div>';
 }
 function addDoctorRow(data){
@@ -2152,6 +2241,7 @@ function emailAC(el){
 }
 
 function addAncilRow(data){
+  var byUser=!data;
   var type=data?data.type:document.getElementById('ancilTypeSelect').value;
   if(!type){toast('Please select a plan type first.','error');return;}
   document.getElementById('ancilTypeSelect').value='';
@@ -2160,7 +2250,7 @@ function addAncilRow(data){
   wrap.style.cssText='padding:8px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface-alt);margin-bottom:8px;';
   var main=document.createElement('div');main.className='ancil-row-data';
   main.style.cssText='display:grid;grid-template-columns:0.7fr 1.4fr 0.7fr 1fr 1fr 30px;gap:6px;align-items:end;';
-  main.innerHTML='<div class="field"><label>Type</label><input data-field="type" value="'+type+'" readonly style="background:var(--surface);"></div>'+
+  main.innerHTML='<div class="field"><label>Type</label><input data-field="type" value="'+escHtml(type)+'" readonly style="background:var(--surface);"></div>'+
     '<div class="field"><label>Plan Name</label><input data-field="planName" value="'+escHtml(data.planName||'')+'"></div>'+
     '<div class="field"><label>Premium</label><input data-field="premium" placeholder="$" value="'+escHtml(data.premium||'')+'" oninput="fmtMoney(this);calcTotalMonthly()" onblur="fmtMoneyBlur(this);calcTotalMonthly()"></div>'+
     '<div class="field"><label>Pay Date</label><input type="date" data-field="payDate" value="'+escHtml(data.payDate||'')+'"></div>'+
@@ -2184,6 +2274,7 @@ function addAncilRow(data){
   }
   document.getElementById('ancilContainer').appendChild(wrap);
   calcTotalMonthly();
+  if(byUser)markFormDirty();
 }
 function toggleWaiveDentalFields(cb){
   var extras=cb.closest('.ancil-dental-extras');if(!extras)return;
@@ -2196,13 +2287,21 @@ function bulkDelete(){
   var ids=Array.from(document.querySelectorAll('.row-cb:checked')).map(function(cb){return cb.dataset.id;});
   if(!ids.length)return;
   showConfirm('Delete '+ids.length+' client'+(ids.length===1?'':'s')+'? This cannot be undone.',function(){
-    // Per-client rows before the deletes, for the same reason as the single delete.
-    ids.forEach(function(id){
-      var c=clients.find(function(x){return String(x._id)===String(id);});
-      addAuditEntry(_auditName(c),'CLIENT RECORD DELETED by '+currentUserEmail()+' (bulk action)',id);
+    // Names are resolved now, while the records are still in the list; each is logged only once its
+    // delete has actually succeeded.
+    var names={};ids.forEach(function(id){names[id]=_auditName(clients.find(function(x){return String(x._id)===String(id);}));});
+    Promise.allSettled(ids.map(function(id){return deleteClientAPI(id);})).then(function(results){
+      var done=0,failed=0;
+      results.forEach(function(r,i){
+        if(r.status==='fulfilled'){done++;addAuditEntry(names[ids[i]],'CLIENT RECORD DELETED by '+currentUserEmail()+' (bulk action)',ids[i]);}
+        else failed++;
+      });
+      if(done)logActivity('delete',done+' client records deleted in one bulk action by '+currentUserEmail());
+      loadClients();
+      var b=document.getElementById('bulkDeleteBtn');if(b)b.style.display='none';
+      if(failed)toast('Deleted '+done+' of '+ids.length+'. '+failed+' could NOT be deleted — they are still in the list.','error',15000);
+      else toast('Deleted '+done+' client'+(done===1?'':'s')+'.','success');
     });
-    logActivity('delete',ids.length+' client records deleted in one bulk action by '+currentUserEmail());
-    Promise.all(ids.map(function(id){return deleteClientAPI(id);})).then(function(){loadClients();document.getElementById('bulkDeleteBtn').style.display='none';});
   },{title:'Delete Clients',okText:'Delete '+ids.length});
 }
 
@@ -2213,7 +2312,7 @@ function renderReportCards(){
     {num:clients.filter(function(c){return turnsThisYear(c.f_dob,26);}).length,label:'Turning 26 This Year',filter:'turning26'},
     {num:clients.filter(function(c){return c.f_planType==='ACA/Marketplace';}).length,label:'ACA/Marketplace',filter:'aca'},
     {num:clients.filter(function(c){return c.f_planType==='Medicare';}).length,label:'Medicare',filter:'medicare'},
-    {num:'$'+Math.round(clients.reduce(function(s,c){return s+moneyNum(c.f_premium);},0)).toLocaleString(),label:'Total Monthly Premium',filter:'all'}
+    {num:'$'+Math.round(clients.reduce(function(s,c){return s+(moneyNum(c.f_totalMonthly)||moneyNum(c.f_premium));},0)).toLocaleString(),label:'Total Monthly Premium',filter:'all'}
   ];
   var container=document.getElementById('reportCards');container.innerHTML='';
   cards.forEach(function(card){var div=document.createElement('div');div.className='report-card';div.innerHTML='<div class="num">'+card.num+'</div><div class="lbl">'+card.label+'</div>';div.addEventListener('click',function(){runReport(card.filter,card.label);});container.appendChild(div);});
@@ -3158,8 +3257,9 @@ function loadClientDocs(clientId){
   if(!sec)return;
   sec.innerHTML='<div class="form-section-title">&#128196; Client Documents</div><p style="font-size:11px;color:#999;">Loading...</p>';
   fetch(API_BASE+'/documents?clientType=health&clientId='+clientId,{headers:apiHeaders()})
-  .then(function(r){return r.json();})
+  .then(_apiOk).then(function(r){return r.json();})
   .then(function(docs){
+    if(!Array.isArray(docs))throw new Error('bad document list');
     // #clientDocsSection is shared and rebuilt per record, so drop a response for a client no longer on
     // screen (document names often contain a patient's name).
     if(!stillOnRecord(clientId))return;
@@ -3208,10 +3308,15 @@ function renderClientDocs(clientId,docs){
   }
   var upRow=document.createElement('div');upRow.style.cssText='display:flex;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap;';
   upRow.innerHTML='<input type="file" id="docFileInput" accept=".pdf,.jpg,.jpeg,.png,.doc,.docx" style="font-size:11px;flex:1;min-width:0;" onchange="uploadClientDoc(\''+clientId+'\')" multiple>'+
-    '<span id="docUploadStatus" style="font-size:11px;color:#666;"></span>';
+    '<span id="docUploadStatus" style="font-size:11px;color:#b00;"></span>';
   sec.appendChild(upRow);
+  // Survives the list refresh after a partly failed upload, so the agent knows what to re-send.
+  if(_docUploadFailed[clientId]){document.getElementById('docUploadStatus').textContent=_docUploadFailed[clientId];delete _docUploadFailed[clientId];}
 }
+var _docUploadFailed={};
 function uploadClientDoc(clientId){
+  // The upload box must belong to the record on screen, never one left over from before.
+  if(!editingId||!stillOnRecord(clientId)){toast('Open the client first, then upload.','error');return;}
   var input=document.getElementById('docFileInput');
   if(!input||!input.files||!input.files.length)return;
   var status=document.getElementById('docUploadStatus');
@@ -3246,7 +3351,8 @@ function uploadClientDoc(clientId){
     if(failed.length){
       // Leave the file input populated. Clearing it is the app's only "done" signal, and the agent
       // needs to see which files still have to go up.
-      if(stillOpen)status.textContent=failed.length+' of '+results.length+' upload(s) FAILED — not saved.';
+      var msg='NOT saved: '+failed.map(function(f){return f.name;}).join(', ')+' — please upload again.';
+      if(stillOpen){status.textContent=msg;if(okCount)_docUploadFailed[clientId]=msg;}
       toast('Upload failed: '+failed.map(function(f){return f.name;}).join(', ')+
         ' ('+failed[0].msg+'). '+(failed.length===results.length?'Nothing was saved.':'The rest were saved.'),'error',15000);
     } else if(stillOpen){
@@ -3401,7 +3507,15 @@ function _taskToBody(t){
     source:'health'
   };
 }
+// Saves of one task run one after another: a toggle sent before the create returned its id would insert
+// a second copy, and out-of-order toggles could leave the wrong state.
 function saveTaskAPI(t){
+  var run=function(){return _saveTaskNow(t);};
+  var p=(t._saveQ||Promise.resolve()).then(run,run);
+  t._saveQ=p.catch(function(){});
+  return p;
+}
+function _saveTaskNow(t){
   return fetch(API_BASE+'/tasks',{method:'POST',headers:apiHeaders(),body:JSON.stringify(_taskToBody(t))})
     .then(_apiOk).then(function(r){return r.json();})
     .then(function(res){
@@ -3474,12 +3588,14 @@ function openAddTodo(){
 function toggleTodo(id){
   var t=_todos.find(function(x){return x.id===id;});
   if(!t)return;
+  var before=t.done;
   t.done=!t.done;
+  var mine=t.done;
   renderTodos();
   saveTaskAPI(t).catch(function(e){
     // Put the tick back. A checkbox that stays ticked after a failed save is a lie the agent
     // acts on — the task reappears as outstanding at the next load with no explanation.
-    t.done=!t.done;renderTodos();
+    if(t.done===mine)t.done=before;renderTodos();
     toast('Could not update that task: '+((e&&e.message)||e),'error',10000);
   });
 }
