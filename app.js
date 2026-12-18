@@ -889,7 +889,7 @@ function _clientSortCompare(a,b){
     if(k==='email')return (c.f_email||'').toLowerCase();
     if(k==='planType')return (c.f_planType||'').toLowerCase();
     if(k==='planName')return (c.f_planName||'').toLowerCase();
-    if(k==='premium')return parseFloat(c.f_premium||0)||0;
+    if(k==='premium')return moneyNum(c.f_premium);
     if(k==='agent')return (c.f_agent||'').toLowerCase();
     if(k==='renewed')return (c.f_renewed||'').toLowerCase();
     if(k==='homeCare')return (c.homecare_client_id||c.f_homecareClientId)?1:0;
@@ -969,12 +969,8 @@ function renderReminderBanner(){
   var renewingSoon=0,turning65=0,turning26=0;
   clients.forEach(function(c){
     if(c.f_renewed==='Not Renewed')renewingSoon++;
-    if(c.f_dob){
-      var by=parseInt((c.f_dob.split('-')[0]||c.f_dob.split('/')[2]||'0'));
-      var age=yr-by;
-      if(age===64||age===65)turning65++;
-      if(age===25||age===26)turning26++;
-    }
+    if(turnsThisYear(c.f_dob,65))turning65++;
+    if(turnsThisYear(c.f_dob,26))turning26++;
   });
   var items=[];
   if(renewingSoon)items.push('<span class="rb-item"><a onclick="quickFilterRenewed(\'Not Renewed\')">'+renewingSoon+' client'+(renewingSoon===1?'':'s')+' not renewed</a></span>');
@@ -1068,7 +1064,7 @@ function renderClientTable(data){
       '<td>'+escHtml(email)+(email?'<a href="mailto:'+escHtml(email)+'" class="icon-btn" title="Email">'+SVG_MAIL+'</a><button class="icon-btn" onclick="copyText(\''+escJsAttr(email)+'\',this)" title="Copy">'+SVG_COPY+'</button>':'')+'</td>'+
       '<td>'+badge+'</td>'+
       '<td>'+escHtml(c.f_planName)+'</td>'+
-      '<td>'+(c.f_premium?'$'+escHtml(c.f_premium):'')+'</td>'+
+      '<td>'+escHtml(moneyShow(c.f_premium))+'</td>'+
       '<td>'+escHtml(c.f_agent)+'</td>'+
       '<td>'+renewedCell+'</td>'+
 '';
@@ -1089,7 +1085,7 @@ function filterClients(){
   var leadSource=document.getElementById('filterLeadSource').value;
   var yr=new Date().getFullYear();
   var filtered=clients.filter(function(c){
-    if(q){var nm=((c.f_firstName||'')+' '+(c.f_lastName||'')).toLowerCase();var ph=(c.f_phone||'').toLowerCase();var em=(c.f_email||'').toLowerCase();if(!nm.includes(q)&&!ph.includes(q)&&!em.includes(q))return false;}
+    if(q){var nm=((c.f_firstName||'')+' '+(c.f_lastName||'')).toLowerCase();var em=(c.f_email||'').toLowerCase();if(!nm.includes(q)&&!phoneMatches(c,q)&&!em.includes(q))return false;}
     if(ssn4){var l4=(c.f_ssnLast4||c.f_ssn||'').replace(/\D/g,'').slice(-4);if(l4!==ssn4)return false;}
     var norm=function(v){return (v||'').toString().trim().toLowerCase();};
     if(agent&&norm(c.f_agent)!==norm(agent))return false;
@@ -1101,12 +1097,10 @@ function filterClients(){
       var match=cls===fls||(fls==='referral'&&cls.indexOf('referral')===0);
       if(!match)return false;
     }
-    if(special&&c.f_dob){
-      var by=c.f_dob.split('/')[2]||c.f_dob.split('-')[0];var age=yr-parseInt(by);
-      if(special==='turning65'&&age!==64&&age!==65)return false;
-      if(special==='turning64'&&age!==63&&age!==64)return false;
-      if(special==='turning26'&&age!==25&&age!==26)return false;
-    } else if(special){return false;}
+    if(special){
+      var n={turning65:65,turning64:64,turning26:26}[special];
+      if(n&&!turnsThisYear(c.f_dob,n))return false;
+    }
     return true;
   });
   // Cache the filtered set so sort/pagination don't have to re-run all filter predicates
@@ -1198,7 +1192,7 @@ function getFormData(){
   });
   data.doctors=[];document.querySelectorAll('.doctor-row-data').forEach(function(row){var d={};row.querySelectorAll('[data-field]').forEach(function(el){d[el.dataset.field]=el.value;});data.doctors.push(d);});
   data.meds=[];document.querySelectorAll('.med-row-data').forEach(function(row){var m={};row.querySelectorAll('[data-field]').forEach(function(el){m[el.dataset.field]=el.value;});data.meds.push(m);});
-  data.ancilPlans=[];document.querySelectorAll('.ancil-row-data').forEach(function(row){var a={};row.querySelectorAll('[data-field]').forEach(function(el){a[el.dataset.field]=el.value;});data.ancilPlans.push(a);});
+  data.ancilPlans=[];document.querySelectorAll('.ancil-row-wrap').forEach(function(row){var a={};row.querySelectorAll('[data-field]').forEach(function(el){a[el.dataset.field]=el.type==='checkbox'?el.checked:el.value;});data.ancilPlans.push(a);});
   // Dynamic other-income rows → pack into the 3 legacy DB columns (max 3 enforced in UI)
   var oiRows=document.querySelectorAll('#otherIncomeContainer .oi-row');
   for(var i=0;i<3;i++){
@@ -1247,8 +1241,9 @@ function setFormData(data){
   if(data.ancilPlans&&data.ancilPlans.length)data.ancilPlans.forEach(function(a){addAncilRow(a);});
   var oiC=document.getElementById('otherIncomeContainer');
   if(oiC){oiC.innerHTML='';for(var i=1;i<=3;i++){var s=data['f_otherIncome'+i],a=data['f_otherIncomeAmt'+i];if(s||a)addOtherIncomeRow({source:s||'',amount:a||''});}updateOtherIncomeAddBtn();}
-  var mcChecked=data.f_hasMedicare===true||data.f_hasMedicare==='true'||data.f_hasMedicare==='1';
-  var mcdChecked=data.f_hasMedicaid===true||data.f_hasMedicaid==='true'||data.f_hasMedicaid==='1';
+  // A number on file ticks the box, so it can't sit hidden and be reported as "No".
+  var mcChecked=data.f_hasMedicare===true||data.f_hasMedicare==='true'||data.f_hasMedicare==='1'||!!String(data.f_medicareNum||'').trim();
+  var mcdChecked=data.f_hasMedicaid===true||data.f_hasMedicaid==='true'||data.f_hasMedicaid==='1'||!!String(data.f_medicaid||'').trim();
   document.getElementById('f_hasMedicare').checked=mcChecked;
   document.getElementById('f_hasMedicaid').checked=mcdChecked;
   document.getElementById('medicareFields').style.display=mcChecked?'block':'none';
@@ -1290,6 +1285,8 @@ function setFormData(data){
   if(data.f_resZip)restoreCounty(data.f_resZip,'res',data.f_resCounty,recordRef());
   if(data.f_billZip)restoreCounty(data.f_billZip,'bill',data.f_billCounty,recordRef());
   updateMemberCount();checkWaiveDental();calcTotalMonthly();
+  // Age goes stale after each birthday; recompute it from the DOB on every open.
+  try{calcAge();}catch(e){}
   if(editingId)renderClientTodos(editingId);
 }
 // Every way of opening a record comes through here (search bars, Recent, task links, Back/Forward),
@@ -1535,8 +1532,8 @@ function formatPhone(el){var v=el.value.replace(/\D/g,'');if(v.length>=10)el.val
 function formatDate(el){var v=el.value.replace(/\D/g,'');if(v.length>4)v=v.substr(0,2)+'/'+v.substr(2,2)+'/'+v.substr(4,4);else if(v.length>2)v=v.substr(0,2)+'/'+v.substr(2);el.value=v;}
 function formatSSN(el){var v=el.value.replace(/\D/g,'').substr(0,9);if(v.length>5)el.value=v.substr(0,3)+'-'+v.substr(3,2)+'-'+v.substr(5,4);else if(v.length>3)el.value=v.substr(0,3)+'-'+v.substr(3);else el.value=v;}
 function formatMedicare(el){var v=el.value.toUpperCase().replace(/[^A-Z0-9]/g,'').substr(0,11);if(v.length>7)el.value=v.substr(0,4)+'-'+v.substr(4,3)+'-'+v.substr(7,4);else if(v.length>4)el.value=v.substr(0,4)+'-'+v.substr(4);else el.value=v;}
-function calcAge(){var v=document.getElementById('f_dob').value;if(!v)return;var d=new Date(v);var a=Math.floor((new Date()-d)/31557600000);if(!isNaN(a)&&a>=0&&a<120)document.getElementById('f_age').value=a;}
-function calcMemberAge(dobEl,ageId){var v=dobEl.value;if(!v)return;var d=new Date(v);var a=Math.floor((new Date()-d)/31557600000);var el=document.getElementById(ageId);if(el&&!isNaN(a)&&a>=0&&a<120)el.value=a;}
+function calcAge(){var v=document.getElementById('f_dob').value;if(!v)return;var a=ageFromDob(v);if(a!==null)document.getElementById('f_age').value=a;}
+function calcMemberAge(dobEl,ageId){var v=dobEl.value;if(!v)return;var a=ageFromDob(v);var el=document.getElementById(ageId);if(el&&a!==null)el.value=a;}
 function toggleReveal(id,btn){var el=document.getElementById(id);if(el.type==='password'){el.type='text';btn.textContent='Hide';}else{el.type='password';btn.textContent='Show';}}
 function focusReveal(el){el.type='text';}
 function blurReveal(el){el.type='password';}
@@ -2068,7 +2065,7 @@ function addMemberRow(data){
     '<div class="field"><label>Height</label><input data-field="height" value="'+escHtml(data&&data.height||'')+'" placeholder="5\'10&quot;" oninput="fmtHeight(this)"></div>'+
     '<div class="field"><label>Weight</label><input data-field="weight" value="'+escHtml(data&&data.weight||'')+'" placeholder="lbs"></div>'+
     '<div class="field"><label>DOB</label><input type="date" data-field="dob" id="'+uid+'_dob" value="'+escHtml(data&&data.dob||'')+'" onchange="calcMemberAge(this,\''+uid+'_age\')"></div>'+
-    '<div class="field"><label>Age</label><input data-field="age" id="'+uid+'_age" readonly style="background:#f9f9f9;" value="'+escHtml(data&&data.age||'')+'"></div>'+
+    '<div class="field"><label>Age</label><input data-field="age" id="'+uid+'_age" readonly style="background:#f9f9f9;" value="'+escHtml(data&&(ageFromDob(data.dob)!==null?ageFromDob(data.dob):data.age)||'')+'"></div>'+
     '<div class="field"><label>SSN</label><input data-field="ssn" id="'+uid+'_ssn" type="password" placeholder="XXX-XX-XXXX" value="'+escHtml(data&&data.ssn||'')+'" oninput="formatSSN(this)" onfocus="focusReveal(this)" onblur="blurReveal(this)" maxlength="11"></div>'+
     mkSel('Insured','insured',['','Yes','No'],data)+
     '<button type="button" class="icon-btn" onclick="confirmRemoveRow(this,\'Remove this household member?\',updateMemberCount)" title="Remove"><svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>';
@@ -2083,9 +2080,10 @@ function mkSmall(lbl,field,data){
   return '<div class="field"><label>'+lbl+'</label><input data-field="'+field+'" value="'+escHtml(data&&data[field]||'')+'"'+extra+'></div>';
 }
 function mkC(lbl,field,data){return '<div class="field"><label>'+lbl+'</label><input data-field="'+field+'" value="'+escHtml(data&&data[field]||'')+'"></div>';}
-function mkSelC(lbl,field,opts,data){var val=data&&data[field]||'';var options=opts.map(function(o){return '<option'+(o===val?' selected':'')+'>'+o+'</option>';}).join('');return '<div class="field"><label>'+lbl+'</label><select data-field="'+field+'">'+options+'</select></div>';}
+function mkSelC(lbl,field,opts,data){var val=data&&data[field]||'';if(val&&opts.indexOf(val)===-1)opts=opts.concat([val]);var options=opts.map(function(o){return '<option'+(o===val?' selected':'')+'>'+o+'</option>';}).join('');return '<div class="field"><label>'+lbl+'</label><select data-field="'+field+'">'+options+'</select></div>';}
 function mkSel(lbl,field,opts,data){
   var val=data&&data[field]||'';
+  if(val&&opts.indexOf(val)===-1)opts=opts.concat([val]);   // keep values from imports or older lists
   var options=opts.map(function(o){return '<option'+(o===val?' selected':'')+'>'+o+'</option>';}).join('');
   return '<div class="field"><label>'+lbl+'</label><select data-field="'+field+'">'+options+'</select></div>';
 }
@@ -2209,15 +2207,13 @@ function bulkDelete(){
 }
 
 function renderReportCards(){
-  var yr=new Date().getFullYear();
-  function age(c){if(!c.f_dob)return null;var y=c.f_dob.split('/')[2]||c.f_dob.split('-')[0];return yr-parseInt(y);}
   var cards=[
     {num:clients.length,label:'Total Clients',filter:'all'},
-    {num:clients.filter(function(c){var a=age(c);return a===64||a===65;}).length,label:'Turning 65 This Year',filter:'turning65'},
-    {num:clients.filter(function(c){var a=age(c);return a===25||a===26;}).length,label:'Turning 26 This Year',filter:'turning26'},
+    {num:clients.filter(function(c){return turnsThisYear(c.f_dob,65);}).length,label:'Turning 65 This Year',filter:'turning65'},
+    {num:clients.filter(function(c){return turnsThisYear(c.f_dob,26);}).length,label:'Turning 26 This Year',filter:'turning26'},
     {num:clients.filter(function(c){return c.f_planType==='ACA/Marketplace';}).length,label:'ACA/Marketplace',filter:'aca'},
     {num:clients.filter(function(c){return c.f_planType==='Medicare';}).length,label:'Medicare',filter:'medicare'},
-    {num:'$'+Math.round(clients.reduce(function(s,c){return s+(parseFloat((c.f_premium||'').replace(/[^0-9.]/g,''))||0);},0)).toLocaleString(),label:'Total Monthly Premium',filter:'all'}
+    {num:'$'+Math.round(clients.reduce(function(s,c){return s+moneyNum(c.f_premium);},0)).toLocaleString(),label:'Total Monthly Premium',filter:'all'}
   ];
   var container=document.getElementById('reportCards');container.innerHTML='';
   cards.forEach(function(card){var div=document.createElement('div');div.className='report-card';div.innerHTML='<div class="num">'+card.num+'</div><div class="lbl">'+card.label+'</div>';div.addEventListener('click',function(){runReport(card.filter,card.label);});container.appendChild(div);});
@@ -2241,17 +2237,16 @@ function renderTopReferrersCard(){
   container.appendChild(div);
 }
 function runReport(filter,title){
-  var yr=new Date().getFullYear();function age(c){if(!c.f_dob)return null;var y=c.f_dob.split('/')[2]||c.f_dob.split('-')[0];return yr-parseInt(y);}
   var data=clients;
-  if(filter==='turning65')data=clients.filter(function(c){var a=age(c);return a===64||a===65;});
-  else if(filter==='turning26')data=clients.filter(function(c){var a=age(c);return a===25||a===26;});
+  if(filter==='turning65')data=clients.filter(function(c){return turnsThisYear(c.f_dob,65);});
+  else if(filter==='turning26')data=clients.filter(function(c){return turnsThisYear(c.f_dob,26);});
   else if(filter==='aca')data=clients.filter(function(c){return c.f_planType==='ACA/Marketplace';});
   else if(filter==='medicare')data=clients.filter(function(c){return c.f_planType==='Medicare';});
   currentReportData=data;
   document.getElementById('reportTitle').textContent=title+' ('+data.length+')';
   document.getElementById('reportTableHead').innerHTML='<tr><th>Name</th><th>DOB</th><th>Phone</th><th>Email</th><th>Plan</th><th>Premium</th><th>Agent</th></tr>';
   var tbody=document.getElementById('reportTableBody');tbody.innerHTML='';
-  data.forEach(function(c){var tr=document.createElement('tr');tr.innerHTML='<td>'+escHtml(((c.f_firstName||'')+' '+(c.f_lastName||'')).trim())+'</td><td>'+escHtml(c.f_dob)+'</td><td>'+escHtml(c.f_phone)+'</td><td>'+escHtml(c.f_email)+'</td><td>'+escHtml(c.f_planType)+'</td><td>'+(c.f_premium?'$'+escHtml(c.f_premium):'')+'</td><td>'+escHtml(c.f_agent)+'</td>';tbody.appendChild(tr);});
+  data.forEach(function(c){var tr=document.createElement('tr');tr.innerHTML='<td>'+escHtml(((c.f_firstName||'')+' '+(c.f_lastName||'')).trim())+'</td><td>'+escHtml(c.f_dob)+'</td><td>'+escHtml(c.f_phone)+'</td><td>'+escHtml(c.f_email)+'</td><td>'+escHtml(c.f_planType)+'</td><td>'+escHtml(moneyShow(c.f_premium))+'</td><td>'+escHtml(c.f_agent)+'</td>';tbody.appendChild(tr);});
   document.getElementById('reportResult').style.display='block';
 }
 function exportReportExcel(){
@@ -2621,11 +2616,22 @@ function addCarrier(){
 var _quickSearchIdx=0;
 var _topSearchIdx=0;
 
+// Phone search ignores formatting: "5550101234" finds "(555) 010-1234". Needs 3+ digits and nothing but
+// phone punctuation, so a name or date search never turns into a digit search.
+function phoneMatches(c,q){
+  var raw=String(q||'').trim();
+  var qd=raw.replace(/\D/g,'');
+  if(qd.length>=3&&/^[\d\s().+\-]+$/.test(raw)){
+    return [c.f_phone,c.f_altPhone].some(function(p){var d=String(p||'').replace(/\D/g,'');return d&&(d.indexOf(qd)!==-1||(qd.length===11&&qd[0]==='1'&&d.indexOf(qd.slice(1))!==-1));});
+  }
+  return String(c.f_phone||'').toLowerCase().indexOf(raw.toLowerCase())!==-1;
+}
 // Shared matcher for both search surfaces (modal + permanent top bar).
 function _searchClients(q){
   q=(q||'').trim().toLowerCase();
   return (clients||[]).filter(function(c){
     if(!q)return true;
+    if(phoneMatches(c,q))return true;
     var hay=[
       (c.f_firstName||'')+' '+(c.f_lastName||''),
       c.f_phone||'',c.f_email||'',c.f_dob||'',
@@ -3038,10 +3044,10 @@ function runAdvSearch(){
     if(leadSource&&c.f_leadSource!==leadSource)return false;
     if(renewed&&c.f_renewed!==renewed)return false;
     if(submittedBy&&!(c.f_submittedBy||'').toLowerCase().includes(submittedBy))return false;
-    if(medicare==='yes'&&!c.f_hasMedicare)return false;
-    if(medicare==='no'&&c.f_hasMedicare)return false;
-    if(medicaid==='yes'&&!c.f_hasMedicaid)return false;
-    if(medicaid==='no'&&c.f_hasMedicaid)return false;
+    if(medicare==='yes'&&!hasMedicare(c))return false;
+    if(medicare==='no'&&hasMedicare(c))return false;
+    if(medicaid==='yes'&&!hasMedicaid(c))return false;
+    if(medicaid==='no'&&hasMedicaid(c))return false;
     if(premMin>0||premMax<Infinity){var prem=parseFloat((c.f_premium||'').replace(/[^0-9.]/g,''))||0;if(prem<premMin||prem>premMax)return false;}
     if(dobStart&&c.f_dob&&c.f_dob<dobStart)return false;
     if(dobEnd&&c.f_dob&&c.f_dob>dobEnd)return false;
@@ -3053,9 +3059,9 @@ function runAdvSearch(){
     if(createEnd&&c.f_date&&c.f_date>createEnd)return false;
     if(ageGroup){
       var age=calcClientAge(c);if(age===null)return false;
-      if(ageGroup==='turning65'&&!(age===64||age===65))return false;
-      if(ageGroup==='turning64'&&age!==63&&age!==64)return false;
-      if(ageGroup==='turning26'&&!(age===25||age===26))return false;
+      if(ageGroup==='turning65'&&!turnsThisYear(c.f_dob,65))return false;
+      if(ageGroup==='turning64'&&!turnsThisYear(c.f_dob,64))return false;
+      if(ageGroup==='turning26'&&!turnsThisYear(c.f_dob,26))return false;
       if(ageGroup==='under18'&&age>=18)return false;
       if(ageGroup==='18to26'&&(age<18||age>26))return false;
       if(ageGroup==='26to64'&&(age<26||age>64))return false;
@@ -3076,7 +3082,7 @@ function runAdvSearch(){
     var age=calcClientAge(c);
     tr.innerHTML='<td><span class="client-name-link" onclick="editClient(\''+escJsAttr(c._id)+'\')">'+escHtml(((c.f_firstName||'')+' '+(c.f_lastName||'')).trim())+'</span></td>'+
       '<td>'+escHtml(c.f_dob)+'</td><td>'+(age!==null?age:'')+'</td><td>'+escHtml(c.f_phone)+'</td><td>'+escHtml(c.f_email)+'</td>'+
-      '<td>'+escHtml(c.f_planType)+'</td><td>'+escHtml(c.f_planCarrier)+'</td><td>'+escHtml(c.f_premium)+'</td>'+
+      '<td>'+escHtml(c.f_planType)+'</td><td>'+escHtml(c.f_planCarrier)+'</td><td>'+escHtml(moneyShow(c.f_premium))+'</td>'+
       '<td>'+escHtml(c.f_agent)+'</td><td>'+escHtml(c.f_resSt)+'</td><td>'+escHtml(c.f_renewed)+'</td>';
     tbody.appendChild(tr);
   });
@@ -3132,7 +3138,7 @@ function exportFullBackup(){
   if(!clients.length){toast('No clients to export.','error');return;}
   var rows=[['First Name','Last Name','DOB','Phone','Email','Plan Type','Plan Name','Carrier','Premium','Subsidy','Total Monthly','App Fee','Agent','Lead Source','Renewed','State','City','ZIP','County','Medicare','Medicaid','Notes','App Date']];
   clients.forEach(function(c){
-    rows.push([c.f_firstName||'',c.f_lastName||'',c.f_dob||'',c.f_phone||'',c.f_email||'',c.f_planType||'',c.f_planName||'',c.f_planCarrier||'',c.f_premium||'',c.f_subsidy||'',c.f_totalMonthly||'',c.f_appFee||'',c.f_agent||'',c.f_leadSource||'',c.f_renewed||'',c.f_resSt||'',c.f_resCity||'',c.f_resZip||'',c.f_resCounty||'',c.f_hasMedicare?'Yes':'No',c.f_hasMedicaid?'Yes':'No',clientNotesText(c),c.f_date||'']);
+    rows.push([c.f_firstName||'',c.f_lastName||'',c.f_dob||'',c.f_phone||'',c.f_email||'',c.f_planType||'',c.f_planName||'',c.f_planCarrier||'',c.f_premium||'',c.f_subsidy||'',c.f_totalMonthly||'',c.f_appFee||'',c.f_agent||'',c.f_leadSource||'',c.f_renewed||'',c.f_resSt||'',c.f_resCity||'',c.f_resZip||'',c.f_resCounty||'',hasMedicare(c)?'Yes':'No',hasMedicaid(c)?'Yes':'No',clientNotesText(c),c.f_date||'']);
   });
   // fmtToday(), not toISOString(): the latter is UTC, so a backup taken after 8pm in Michigan
   // was filed under tomorrow's date — a disclosure record dated to the wrong day.
@@ -3274,13 +3280,33 @@ function populateAdvSearchCarriers(){
   sel.innerHTML='<option value="">All</option>';
   carriers.forEach(function(c){var o=document.createElement('option');o.value=c.name;o.textContent=c.name;sel.appendChild(o);});
 }
-function calcClientAge(c){
-  if(!c.f_dob)return null;
-  var y=c.f_dob.split(/[-/]/);
-  var yr=y[0].length===4?parseInt(y[0]):parseInt(y[2]);
-  if(isNaN(yr))return null;
-  return new Date().getFullYear()-yr;
+// DOBs are stored as YYYY-MM-DD, older ones as MM/DD/YYYY.
+function dobParts(s){
+  s=String(s||'').trim();var m;
+  if((m=s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/)))return {y:+m[1],m:+m[2],d:+m[3]};
+  if((m=s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/)))return {y:+m[3],m:+m[1],d:+m[2]};
+  return null;
 }
+// Calendar age: years since birth, minus one if this year's birthday hasn't come yet.
+function ageFromDob(s,today){
+  var p=dobParts(s);if(!p)return null;
+  var t=today||new Date();
+  var a=t.getFullYear()-p.y;
+  if(t.getMonth()+1<p.m||(t.getMonth()+1===p.m&&t.getDate()<p.d))a--;
+  return a>=0&&a<130?a:null;
+}
+// "Turning N this year": born exactly N years before this calendar year.
+function turnsThisYear(s,n,today){
+  var p=dobParts(s);if(!p)return false;
+  return (today||new Date()).getFullYear()-p.y===n;
+}
+function moneyNum(v){return parseFloat(String(v==null?'':v).replace(/[^0-9.\-]/g,''))||0;}
+// Premiums are stored as "$12.00" (older ones without the $); show exactly one $.
+function moneyShow(v){v=String(v==null?'':v).trim();return v?'$'+v.replace(/^\$+/,''):'';}
+// A number on file counts as having the program, even if the box was never ticked.
+function hasMedicare(c){return !!(c.f_hasMedicare||String(c.f_medicareNum||'').trim());}
+function hasMedicaid(c){return !!(c.f_hasMedicaid||String(c.f_medicaid||'').trim());}
+function calcClientAge(c){return ageFromDob(c.f_dob);}
 function clearAdvSearch(){
   ['as_firstName','as_lastName','as_dobStart','as_dobEnd','as_effStart','as_effEnd','as_leadStart','as_leadEnd','as_createStart','as_createEnd','as_premMin','as_premMax','as_state','as_zip','as_city','as_county','as_email','as_medication','as_submittedBy'].forEach(function(id){var el=document.getElementById(id);if(el)el.value='';});
   ['as_agent','as_gender','as_tobacco','as_marital','as_planType','as_carrier','as_level','as_type','as_leadSource','as_renewed','as_ageGroup','as_medicare','as_medicaid'].forEach(function(id){var el=document.getElementById(id);if(el)el.value='';});
@@ -3315,8 +3341,8 @@ function reportFieldValue(c,f){
     case 'zip':return c.f_resZip||'';
     case 'county':return c.f_resCounty||'';
     case 'carrier':return c.f_planCarrier||'';
-    case 'medicare':return c.f_hasMedicare?'Yes':'No';
-    case 'medicaid':return c.f_hasMedicaid?'Yes':'No';
+    case 'medicare':return hasMedicare(c)?'Yes':'No';
+    case 'medicaid':return hasMedicaid(c)?'Yes':'No';
     case 'notes':return clientNotesText(c);
     default:return c['f_'+f]||'';
   }
