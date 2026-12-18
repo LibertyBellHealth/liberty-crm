@@ -355,6 +355,10 @@ var _SYNCED_SETTINGS=[
 var _settingsPushTimer=null,_settingsPushInFlight=0;
 // Write locally FIRST so the UI never waits on the network, then push. Debounced because the
 // settings screens fire several writes in a row (add an agent -> re-render -> save again).
+// _settingsBase: each setting as last read from / saved to the server (JSON text). A push sends only
+// keys that differ from it, each with that base as _expected, so a list changed by the other agent
+// since is refused rather than overwritten.
+var _settingsBase={};
 function _syncedSetItem(k,v){
   try{localStorage.setItem(k,v);}catch(e){}
   clearTimeout(_settingsPushTimer);
@@ -369,21 +373,44 @@ function _pushSettings(){
     toast('Settings are not syncing — the saved list could not be loaded. This change stays on this device only. Reload to try again.','error',15000);
     return;
   }
-  var body={scope:'health'};
+  var body={scope:'health'},expected={},changed=0;
   _SYNCED_SETTINGS.forEach(function(e){
     var raw=localStorage.getItem(e[0]);
     if(raw===null)return;
-    if(e[2]){body[e[1]]=raw;return;}
-    try{body[e[1]]=JSON.parse(raw);}catch(err){body[e[1]]=raw;}
+    var v;
+    if(e[2])v=raw;else{try{v=JSON.parse(raw);}catch(err){v=raw;}}
+    var base=Object.prototype.hasOwnProperty.call(_settingsBase,e[1])?_settingsBase[e[1]]:'null';
+    if(JSON.stringify(v)===base)return;
+    body[e[1]]=v;expected[e[1]]=JSON.parse(base);changed++;
   });
+  if(!changed)return;
+  body._expected=expected;
   _settingsPushInFlight++;
   fetch(API_BASE+'/settings',{method:'POST',headers:apiHeaders(),body:JSON.stringify(body),keepalive:true})
     .then(_apiOk)
+    .then(function(){Object.keys(expected).forEach(function(k){_settingsBase[k]=JSON.stringify(body[k]);});})
     .catch(function(e){
+      if(e&&e.status===409&&e.conflicts){_takeServerSettings(e.conflicts);return;}
       // Loud, because the local value LOOKS saved. Silence here is how two machines drift apart.
       toast('Settings saved on this device but did NOT sync: '+((e&&e.message)||e),'error',10000);
     })
     .then(function(){_settingsPushInFlight=Math.max(0,_settingsPushInFlight-1);});
+}
+// The other agent changed these lists first: show their version and ask for the change again.
+function _takeServerSettings(conflicts){
+  var labels=[];
+  _SYNCED_SETTINGS.forEach(function(e){
+    if(!Object.prototype.hasOwnProperty.call(conflicts,e[1]))return;
+    var v=conflicts[e[1]];
+    _settingsBase[e[1]]=JSON.stringify(v);
+    try{if(v===null)localStorage.removeItem(e[0]);else localStorage.setItem(e[0],e[2]?String(v):JSON.stringify(v));}catch(err){}
+    labels.push(e[1].replace(/_/g,' '));
+  });
+  try{loadSettings();}catch(err){}
+  try{loadCarriers();}catch(err){}
+  try{loadCustomMeds();}catch(err){}
+  try{if(typeof renderSettings==='function')renderSettings();}catch(err){}
+  toast('Someone else changed the '+labels.join(', ')+' list just now. Their version is showing — please make your change again.','error',15000);
 }
 function loadSettingsAPI(){
   if(!_apiToken)return Promise.resolve();
@@ -401,6 +428,7 @@ function loadSettingsAPI(){
       _SYNCED_SETTINGS.forEach(function(e){
         if(!Object.prototype.hasOwnProperty.call(remote,e[1]))return;
         var v=remote[e[1]];
+        _settingsBase[e[1]]=JSON.stringify(v);
         try{localStorage.setItem(e[0],e[2]?String(v):JSON.stringify(v));changed=true;}catch(err){}
       });
       if(!changed)return;
@@ -534,6 +562,7 @@ function dbRowToClient(row){
     f_leadSource:row.lead_source, f_leadDate:row.lead_date, f_renewed:row.renewed,
     f_mothersMaiden:row.mothers_maiden, f_notes:row.notes,
     f_homecareClientId:row.homecare_client_id||'',
+    f_rowVersion:row.row_version_hex||'',
   };
   // A list that can't be read shows as empty but is named in _unreadable, so the open blocks saving.
   c._unreadable=[];
@@ -583,6 +612,8 @@ function _apiOk(r){
     if(body&&body.current_version)err.currentVersion=body.current_version;
     if(body&&body.duplicate_of)err.duplicateOf=body.duplicate_of;
     if(body&&Array.isArray(body.duplicates))err.duplicates=body.duplicates;
+    if(body&&Array.isArray(body.row_errors))err.rowErrors=body.row_errors;
+    if(body&&body.conflicts&&typeof body.conflicts==='object')err.conflicts=body.conflicts;
     throw err;
   });
 }
@@ -590,14 +621,15 @@ function saveClientAPI(data,id,allowDuplicate){
   var body=clientToDbRow(data);
   if(id)body.id=id;
   if(allowDuplicate)body.allow_duplicate=true;
-  // Only on an update, and only when we actually read a version — otherwise omit it and the
-  // server writes unconditionally, which is the correct behaviour for a new record.
+  // Every update carries the version it was edited from; the server refuses one without it.
   if(id&&_rowVersion)body.expected_version=_rowVersion;
   return fetch(API_BASE+'/health-clients',{method:'POST',headers:apiHeaders(),body:JSON.stringify(body)})
     .then(_apiOk).then(function(r){return r.json();});
 }
-function deleteClientAPI(id){
-  return fetch(API_BASE+'/health-clients/'+id,{method:'DELETE',headers:apiHeaders()})
+// The server refuses a delete that doesn't name the version it was decided on, so a stale screen
+// can't delete the other agent's newer edit.
+function deleteClientAPI(id,version){
+  return fetch(API_BASE+'/health-clients/'+encodeURIComponent(id)+'?expected_version='+encodeURIComponent(version||''),{method:'DELETE',headers:apiHeaders()})
     .then(_apiOk);
 }
 
@@ -1375,6 +1407,11 @@ function _openClient(id){
       _lockFormWhileLoading(false);
       _rowVersion=row.row_version_hex||null;
       var full=dbRowToClient(row);
+      if(Array.isArray(row.unreadable_fields)&&row.unreadable_fields.length){
+        var nm={ssn:'SSN',card_number:'card number',routing:'routing number',account_num:'account number'};
+        // Blank on screen but NOT empty on file. Saving keeps the stored value (blanks never overwrite).
+        toast('The '+row.unreadable_fields.map(function(f){return nm[f]||f;}).join(', ')+' on file for this client could not be read, so it shows blank. It is still stored — do not assume it is missing.','error',20000);
+      }
       try{setFormData(full);clearFormDirty();}
       catch(e){console.log('setFormData(full) err:',e);full._unreadable=(full._unreadable||[]).concat(['form']);}
       if(full._unreadable&&full._unreadable.length){
@@ -1541,9 +1578,11 @@ function deleteClient(){
   var id=editingId;
   var c=clients.find(function(x){return String(x._id)===String(id);});
   var name=c?((c.f_firstName||'')+' '+(c.f_lastName||'')).trim():'this client';
+  // The version on screen now, before the dialog: anything saved since makes the delete a 409.
+  var ver=_rowVersion||(c&&c.f_rowVersion);
   showConfirm('Delete '+(name||'this client')+'? This cannot be undone.',function(){
     // The name was resolved above, while the record still exists; logged only once the delete succeeds.
-    deleteClientAPI(id).then(function(){
+    deleteClientAPI(id,ver).then(function(){
       addAuditEntry(name,'CLIENT RECORD DELETED by '+currentUserEmail(),id);
       aiTrack('ClientDeleted',{clientId:id}); // no PHI in telemetry
       loadClients();showView('clients');
@@ -2289,8 +2328,8 @@ function bulkDelete(){
   showConfirm('Delete '+ids.length+' client'+(ids.length===1?'':'s')+'? This cannot be undone.',function(){
     // Names are resolved now, while the records are still in the list; each is logged only once its
     // delete has actually succeeded.
-    var names={};ids.forEach(function(id){names[id]=_auditName(clients.find(function(x){return String(x._id)===String(id);}));});
-    Promise.allSettled(ids.map(function(id){return deleteClientAPI(id);})).then(function(results){
+    var names={},versions={};ids.forEach(function(id){var c=clients.find(function(x){return String(x._id)===String(id);});names[id]=_auditName(c);versions[id]=c&&c.f_rowVersion;});
+    Promise.allSettled(ids.map(function(id){return deleteClientAPI(id,versions[id]);})).then(function(results){
       var done=0,failed=0;
       results.forEach(function(r,i){
         if(r.status==='fulfilled'){done++;addAuditEntry(names[ids[i]],'CLIENT RECORD DELETED by '+currentUserEmail()+' (bulk action)',ids[i]);}
@@ -2299,7 +2338,9 @@ function bulkDelete(){
       if(done)logActivity('delete',done+' client records deleted in one bulk action by '+currentUserEmail());
       loadClients();
       var b=document.getElementById('bulkDeleteBtn');if(b)b.style.display='none';
-      if(failed)toast('Deleted '+done+' of '+ids.length+'. '+failed+' could NOT be deleted — they are still in the list.','error',15000);
+      var why=results.filter(function(r){return r.status==='rejected';}).map(function(r){return r.reason&&r.reason.status===409?'changed by someone else':'error';});
+      var reason=why.indexOf('changed by someone else')>=0?' Some were changed by someone else since the list loaded — check them first.':'';
+      if(failed)toast('Deleted '+done+' of '+ids.length+'. '+failed+' could NOT be deleted — they are still in the list.'+reason,'error',15000);
       else toast('Deleted '+done+' client'+(done===1?'':'s')+'.','success');
     });
   },{title:'Delete Clients',okText:'Delete '+ids.length});
@@ -2662,6 +2703,8 @@ function _doImportClients(rows,mapping,allowDuplicates){
       },function(e){
         // The batch rolled back: report its rows by file line.
         var msg=String((e&&e.message)||e);
+        if(e&&e.rowErrors&&e.rowErrors.length)msg+=' '+e.rowErrors.slice(0,10).map(function(x){
+          return 'Line '+(_rowLine(b.rows[x.index])||(b.start+x.index+2))+': '+(x.field?x.field+' ':'')+x.msg;}).join('; ')+(e.rowErrors.length>10?'; …':'')+'.';
         if(e&&e.duplicates&&e.duplicates.length)msg+=' Duplicates: '+_lineList(e.duplicates.map(function(d){return _rowLine(b.rows[d.index])||(b.start+d.index+2);}))+
           '. Remove them from the file, or re-import choosing "Import all anyway".';
         failures.push({lines:b.rows.map(function(r,k){return _rowLine(r)||(b.start+k+2);}),error:msg});
@@ -3499,6 +3542,7 @@ var _todoFilter='all';
 function _taskToBody(t){
   return {
     id:t.dbId||undefined,
+    expected_version:t.dbId&&t.version?t.version:undefined,
     text:t.task||'',
     done:t.done?1:0,
     due:t.due||null,
@@ -3520,6 +3564,7 @@ function _saveTaskNow(t){
     .then(_apiOk).then(function(r){return r.json();})
     .then(function(res){
       if(!t.dbId&&res&&res.id)t.dbId=res.id;
+      if(res&&res.version)t.version=res.version;
       t._unsaved=false;
       return res;
     });
@@ -3541,7 +3586,8 @@ function loadTasksAPI(){
           due:t.due_date?String(t.due_date).split('T')[0]:'',
           priority:t.priority||'normal',
           clientId:t.client_name||'',
-          created:t.created_at||''
+          created:t.created_at||'',
+          version:t.version||''
         };
       });
       // Newest first, matching the order the unshift-based local list produced.
@@ -3593,6 +3639,12 @@ function toggleTodo(id){
   var mine=t.done;
   renderTodos();
   saveTaskAPI(t).catch(function(e){
+    if(e&&e.status===409){
+      // The other agent changed this task first; show theirs rather than overwrite it.
+      toast('That task was changed by someone else just now. The list has been reloaded — check it and tick again if needed.','error',12000);
+      try{loadTasksAPI();}catch(_){}
+      return;
+    }
     // Put the tick back. A checkbox that stays ticked after a failed save is a lie the agent
     // acts on — the task reappears as outstanding at the next load with no explanation.
     if(t.done===mine)t.done=before;renderTodos();

@@ -70,5 +70,12 @@ test('a load that returns real settings restores them and allows pushes', async 
   assert.deepStrictEqual(JSON.parse(w.localStorage.getItem('crm_agents')), ['Ada', 'Bo', 'Cal']);
   w._pushSettings();
   await tick(); await tick();
+  assert.strictEqual(posts.length, 0, 'nothing changed, so nothing is sent');
+  w.localStorage.setItem('crm_agents', JSON.stringify(['Ada', 'Bo', 'Cal', 'Dee']));
+  w._pushSettings();
+  await tick(); await tick();
   assert.strictEqual(posts.length, 1);
+  assert.deepStrictEqual(posts[0].agents, ['Ada', 'Bo', 'Cal', 'Dee']);
+  assert.deepStrictEqual(posts[0]._expected, { agents: ['Ada', 'Bo', 'Cal'] }, 'sent with what this device last read');
+  assert.ok(!('carriers' in posts[0]), 'an unchanged list is not re-sent over the other agent\'s copy');
 });
