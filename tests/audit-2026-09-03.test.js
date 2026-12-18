@@ -49,6 +49,7 @@ test('a document filename cannot execute as JavaScript from the delete button', 
 test('a failed document upload is reported as a failure', async () => {
   const w = loadApp();
   resetStorage(w);
+  w.eval('editingId="42";'); // uploads are refused unless that client is the one open
   w.renderClientDocs('42', []);
   const input = w.document.getElementById('docFileInput');
   Object.defineProperty(input, 'files', { value: [new w.File(['x'], 'card.pdf')], configurable: true });
@@ -137,7 +138,7 @@ test('legacy audit entries already in localStorage are purged on load', () => {
 // no click on the page at all, and routeFromHash → editClient reassigns editingId behind the
 // open dialog. Anything that reads app state INSIDE the callback is reading it at OK-press time,
 // not at the moment the user was shown what they were agreeing to.
-test('deleting a client deletes the record the dialog named', () => {
+test('deleting a client deletes the record the dialog named', async () => {
   const w = loadApp();
   resetStorage(w);
   const deleted = [], audited = [];
@@ -152,6 +153,7 @@ test('deleting a client deletes the record the dialog named', () => {
   w.deleteClient();                 // dialog says "Delete Bo Mira?"
   w.eval('editingId="A";');         // Back button re-routes the hash to the other client
   confirmOk(w);
+  await tick(); // the audit row is written once the delete succeeds
 
   assert.deepStrictEqual(deleted, ['B'], 'deleted a different client than the dialog named');
   assert.deepStrictEqual(audited, ['Bo Mira'], 'the audit row named a different client than was deleted');
