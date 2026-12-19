@@ -42,6 +42,14 @@ function loadApp() {
   };
   window.ZIP_COUNTIES = window.ZIP_COUNTIES || {};
   window.ROUTING_LOOKUP = window.ROUTING_LOOKUP || {};
+  // The 45-minute idle sign-out and token refresh timers would keep every test process alive after
+  // its last test (a test that sets a fake token and clicks arms them). No test waits that long, so
+  // timers of 10 minutes or more are not scheduled at all.
+  const _setTimeout = window.setTimeout.bind(window);
+  window.setTimeout = function (fn, ms) {
+    if (Number(ms) >= 10 * 60 * 1000) return 0;
+    return _setTimeout.apply(null, arguments);
+  };
   // No test should ever reach the network. Anything that tries is a bug in the test.
   window.fetch = function () { throw new Error('harness: unexpected network call'); };
 
