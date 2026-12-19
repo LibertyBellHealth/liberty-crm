@@ -388,3 +388,17 @@ body{font-family:Arial,sans-serif;font-size:14px;background:#f4f6f9;color:#222;}
 .rv-list{margin:0 0 4px 16px;padding:0;font-size:14px;}
 .rv-notes{white-space:pre-wrap;font-size:14px;color:#111827;}
 @media print{.rv-head{position:static;box-shadow:none;}.rv-secure,.rv-jump,.rv-actions{display:none;}}
+
+/* Coverage as plan records (Phase 3, slice 2) */
+.plan-title{display:flex;align-items:center;gap:12px;}
+.link-btn{background:none;border:0;padding:0;color:var(--accent,#1f4e79);font-size:11px;font-weight:600;cursor:pointer;text-decoration:underline;text-transform:none;letter-spacing:0;}
+.plan-rec-line{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;font-size:11px;margin:2px 0 10px;}
+.plan-rec-line:empty{display:none;}
+.ancil-row-wrap .plan-rec-line{margin:8px 0 0;}
+.plan-covers{position:relative;}
+.covers-pop{position:absolute;top:18px;left:0;z-index:20;background:var(--surface,#fff);border:1px solid var(--border);border-radius:6px;padding:8px 10px;box-shadow:0 4px 14px rgba(0,0,0,.12);display:flex;flex-direction:column;gap:4px;min-width:180px;}
+.covers-pop[hidden]{display:none;}
+.covers-pop label{display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;white-space:nowrap;}
+.plan-note{color:var(--text-muted);}
+.plan-remove{color:#b42318;}
+.form-past{margin-top:10px;}
