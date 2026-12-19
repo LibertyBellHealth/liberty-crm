@@ -9,6 +9,7 @@ const AB = require('./agencybloc-headers');
 function app() {
   const w = loadApp();
   resetStorage(w);
+  if (!w.document.getElementById('csvFileProblems')) w.document.body.insertAdjacentHTML('beforeend', '<div id="csvFileProblems" style="display:none"></div>');
   if (!w.document.getElementById('mappingBody')) {
     w.document.body.insertAdjacentHTML('beforeend',
       '<div id="mappingSection"><table><tbody id="mappingBody"></tbody></table>' +
@@ -59,7 +60,11 @@ test('a damaged file stops at the reader: no mapping, a clear message', async ()
   w.handleCSV({ target: { files: [file] } });
   await settle(20);
   assert.strictEqual(w.document.getElementById('mappingSection').style.display, 'none');
-  assert.match(w.document.getElementById('importStatus').textContent, /looks damaged.*line 2/);
+  // The list must be somewhere the operator can see it, not inside the hidden mapping section.
+  const box = w.document.getElementById('csvFileProblems');
+  assert.ok(box && !box.closest('#mappingSection'), 'problem list is inside the hidden section');
+  assert.strictEqual(box.style.display, 'block');
+  assert.match(box.textContent, /looks damaged[\s\S]*Line 2: a quote mark that is never closed/);
   assert.strictEqual(w.eval('csvData.length'), 0);
 });
 
@@ -143,4 +148,20 @@ test('a batch the server already had is reported as gone in earlier, not as new'
   await settle();
   const t = w.document.getElementById('importStatus').textContent;
   assert.match(t, /^Imported 0 clients\. 2 had already gone in on an earlier attempt/);
+});
+
+test('in the real page, the damaged-file box sits outside the hidden mapping section', () => {
+  const { JSDOM } = require('jsdom');
+  const html = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'index.html'), 'utf8');
+  const doc = new JSDOM(html).window.document;
+  const box = doc.getElementById('csvFileProblems');
+  assert.ok(box, 'index.html has no csvFileProblems box');
+  assert.strictEqual(box.closest('#mappingSection'), null);
+});
+
+test('after a damaged file, choosing the fixed file again (same name) is read again', async () => {
+  const w = app();
+  const target = { files: [new w.File(['First Name\n"open\n'], 'x.csv')], value: 'C:\\fakepath\\x.csv' };
+  w.handleCSV({ target });
+  assert.strictEqual(target.value, '', 'the picker keeps the old choice, so the same file fires no change');
 });

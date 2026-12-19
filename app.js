@@ -2616,6 +2616,10 @@ function renderImportPreview(){
 }
 function handleCSV(event){
   var file=event.target.files[0];if(!file)return;
+  // Cleared so choosing the same file again, once fixed, still triggers a read.
+  try{event.target.value='';}catch(e){}
+  var probBox=document.getElementById('csvFileProblems');
+  if(probBox){probBox.style.display='none';probBox.textContent='';}
   var reader=new FileReader();
   reader.onload=function(e){
     var parsed=parseCSV(e.target.result);
@@ -2625,11 +2629,12 @@ function handleCSV(event){
     if(parsed.problems.length){
       csvHeaders=[];csvData=[];
       var ms=document.getElementById('mappingSection');if(ms)ms.style.display='none';
-      var list=parsed.problems.slice(0,15).map(function(p){return 'line '+p.line+': '+p.msg;}).join('; ');
-      var more=parsed.problems.length>15?' (and '+(parsed.problems.length-15)+' more)':'';
-      var text='This file looks damaged, so nothing can be imported from it. Fix it in Excel and save it again as CSV. '+list+more+'.';
-      if(st){st.style.color='#b00';st.textContent=text;}
-      toast('This file looks damaged. Details are under the Import button.','error',15000);
+      // Shown under the upload box: the import status sits in the mapping section, which stays hidden.
+      var list=parsed.problems.slice(0,15).map(function(p){return '\u2022 Line '+p.line+': '+p.msg;}).join('\n');
+      var more=parsed.problems.length>15?'\n\u2026 and '+(parsed.problems.length-15)+' more':'';
+      var text='This file looks damaged, so nothing was imported from it. Fix these lines in Excel, save it again as CSV, and choose it again:\n'+list+more;
+      if(probBox){probBox.textContent=text;probBox.style.display='block';}
+      toast('This file looks damaged. The lines to fix are listed under the upload box.','error',15000);
       return;
     }
     csvHeaders=parsed.headers;csvData=parsed.rows;

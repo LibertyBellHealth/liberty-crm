@@ -571,6 +571,7 @@
           <div class="drop-zone" onclick="document.getElementById('csvFile').click()">Click to select CSV file
             <input type="file" id="csvFile" accept=".csv" style="display:none;" onchange="handleCSV(event)">
           </div>
+          <div id="csvFileProblems" role="alert" style="display:none;color:#b00;font-size:13px;margin-top:10px;white-space:pre-line;"></div>
           <div id="mappingSection" style="display:none;">
             <h3 style="margin-bottom:8px;">Map your columns</h3>
             <table class="mapping-table"><thead><tr><th>CRM Field</th><th>Your CSV Column</th></tr></thead><tbody id="mappingBody"></tbody></table>
