@@ -623,6 +623,7 @@ function saveClientAPI(data,id,allowDuplicate){
   if(allowDuplicate)body.allow_duplicate=true;
   // Every update carries the version it was edited from; the server refuses one without it.
   if(id&&_rowVersion)body.expected_version=_rowVersion;
+  if(data._records){body.plans=data._records.plans;body.members=data._records.members;}
   return fetch(API_BASE+'/health-clients',{method:'POST',headers:apiHeaders(),body:JSON.stringify(body)})
     .then(_apiOk).then(function(r){return r.json();});
 }
@@ -1193,6 +1194,8 @@ function _clearOffListOptions(){
 }
 function clearForm(){
   clearFormDirty();
+  try{_attachRecords(null);}catch(e){}
+  _recordsStale=false;
   _clearOffListOptions();
   // Documents, access history and tasks belong to the record that was open; a new application must
   // never inherit them (an upload there would be filed under the previous patient).
@@ -1411,13 +1414,17 @@ function _openClient(id,opts){
       _lockFormWhileLoading(false);
       _rowVersion=row.row_version_hex||null;
       var full=dbRowToClient(row);
+      var rec=_recordsFromRow(row);
+      if(rec){full.members=rec.formMembers;full.ancilPlans=rec.formAncil;}
       if(Array.isArray(row.unreadable_fields)&&row.unreadable_fields.length){
         var nm={ssn:'SSN',card_number:'card number',routing:'routing number',account_num:'account number'};
         // Blank on screen but NOT empty on file. Saving keeps the stored value (blanks never overwrite).
         toast('The '+row.unreadable_fields.map(function(f){return nm[f]||f;}).join(', ')+' on file for this client could not be read, so it shows blank. It is still stored — do not assume it is missing.','error',20000);
       }
-      try{setFormData(full);clearFormDirty();}
+      try{setFormData(full);_attachRecords(rec);clearFormDirty();}
       catch(e){console.log('setFormData(full) err:',e);full._unreadable=(full._unreadable||[]).concat(['form']);}
+      // Kept as records but unreadable: the old way of saving would be refused, so don't offer it.
+      if(row.records_error&&row.records_v2)full._unreadable=(full._unreadable||[]).concat(['plans and household']);
       if(full._unreadable&&full._unreadable.length){
         // A half-filled form saved back would erase what didn't display.
         _fullRecordFailed=true;
@@ -1455,6 +1462,316 @@ function _openClient(id,opts){
   audSec.id='clientAuditSection';
   formCard.insertBefore(audSec,actions);
   loadClientAudit(_auditName(c),id);
+}
+
+// ── Coverage as plan records (Phase 3, slice 2) ──────────────────────────────
+// When the server sends plans[] and members[] (Phase 2), each plan line and household row on the form
+// is tied to its record, and Save sends them as records: an edit keeps the old version in History,
+// a removed plan goes to Past plans. Without them the form saves the old way.
+var _formRecords=null;   // {health, others, past, members} from the full record, or null
+var _recordsStale=false; // saved as records: new IDs exist, so reopen before saving again
+var _memberRefSeq=0;
+var _PLAN_MONEY=['deductible','moop','total_premium','subsidy','premium'];
+var _MONEY_LABEL={deductible:'Deductible',moop:'MOOP',total_premium:'Total premium',subsidy:'Subsidy',premium:'Premium'};
+var _HEALTH_MAP=[['carrier','planCarrier'],['plan_name','planName'],['coverage_type','planType'],['plan_type','type'],['metal_level','level'],
+  ['deductible','deductible'],['moop','comoop'],['total_premium','totalPremium'],['subsidy','subsidy'],['premium','premium'],
+  ['pay_date','healthPayDate'],['effective_date','healthEffective']];
+var _ANCIL_MAP=[['carrier','carrier'],['plan_name','planName'],['premium','premium'],['pay_date','payDate'],['effective_date','effective'],
+  ['prev_carrier','prevCarrier'],['prev_member_num','prevMemberNum']];
+var _PLAN_KEEP=['carrier','plan_name','coverage_type','plan_type','metal_level','prev_carrier','prev_member_num',
+  'deductible','moop','total_premium','subsidy','premium','pay_date','effective_date','plan_year','waive_dental'];
+function _isoDay(v){v=String(v==null?'':v);return /^\d{4}-\d{2}-\d{2}/.test(v)?v.slice(0,10):'';}
+// Same rule as the server: blank = null, a number = the amount, anything else = undefined (refused).
+function _moneyVal(v){
+  if(v==null||String(v).trim()==='')return null;
+  var s=String(v).trim().replace(/[$,\s]/g,'');
+  return /^-?\d+(\.\d+)?$/.test(s)?Math.round(parseFloat(s)*100)/100:undefined;
+}
+function _moneyText(n){return n==null||n===''?'':'$'+Number(n).toFixed(2);}
+function _typedVal(p,k){var u=p&&p.unreadable_values;return u&&typeof u==='object'&&u[k]!=null?String(u[k]):'';}
+
+function _recordsFromRow(row){
+  if(!row||!Array.isArray(row.plans)||!Array.isArray(row.members)||row.records_error)return null;
+  // Same split as the server's old columns: the first Health line is the health plan, the rest are rows.
+  var health=null,others=[];
+  row.plans.forEach(function(p){if(!health&&p.line==='Health')health=p;else others.push(p);});
+  return {health:health,others:others,past:Array.isArray(row.past_plans)?row.past_plans:[],members:row.members,
+    formMembers:row.members.map(function(m){return {firstName:m.first_name||'',mi:m.middle_initial||'',lastName:m.last_name||'',
+      relation:m.relation||'',married:m.married||'',gender:m.gender||'',tobacco:m.tobacco||'',height:m.height||'',weight:m.weight||'',
+      dob:_isoDay(m.dob),ssn:m.ssn||'',insured:m.insured||''};}),
+    formAncil:others.map(function(p){return {type:p.line||'Other',carrier:p.carrier||_typedVal(p,'carrier'),planName:p.plan_name||_typedVal(p,'plan_name'),
+      premium:p.premium!=null?_moneyText(p.premium):_typedVal(p,'premium'),payDate:_isoDay(p.pay_date),effective:_isoDay(p.effective_date),
+      waiveDental:!!p.waive_dental,prevCarrier:p.prev_carrier||'',prevMemberNum:p.prev_member_num||''};})};
+}
+function _memberRows(){return Array.prototype.slice.call(document.querySelectorAll('#membersContainer .member-row-data'));}
+function _rowFirst(row){var f=row.querySelector('[data-field="firstName"]'),l=row.querySelector('[data-field="lastName"]');return (f&&f.value.trim())||(l&&l.value.trim())||'(no name)';}
+function _defaultCovers(){return {applicant:true,keys:_memberRows().map(function(r){return r.dataset.mkey;}).filter(Boolean)};}
+function _coversOf(el){try{return el&&el.dataset.covers?JSON.parse(el.dataset.covers):_defaultCovers();}catch(e){return _defaultCovers();}}
+function _coversLabel(cv){
+  var names=[];
+  if(cv.applicant){var fn=document.getElementById('f_firstName');names.push((fn&&fn.value.trim())||'Applicant');}
+  _memberRows().forEach(function(r){if(cv.keys.indexOf(r.dataset.mkey)!==-1)names.push(_rowFirst(r));});
+  return names.length?'Covers: '+names.join(', '):'Covers: nobody ticked';
+}
+function _planLineHost(el){
+  if(el.id==='healthPlanRec')return el;
+  var h=el.querySelector('.plan-rec-line');
+  if(!h){h=document.createElement('div');h.className='plan-rec-line';el.appendChild(h);}
+  return h;
+}
+function _renderPlanLine(el){
+  if(!el||!_formRecords)return;
+  var host=_planLineHost(el),isHealth=el.id==='healthPlanRec',p=el._plan||null;
+  var html='<span class="plan-covers"><button type="button" class="link-btn" data-covers-toggle>'+escHtml(_coversLabel(_coversOf(el)))+'</button><span class="covers-pop" hidden></span></span>';
+  if(isHealth&&p&&el.dataset.removed!=='1')html+='<button type="button" class="link-btn plan-remove" data-plan-remove>Remove plan</button>';
+  if(isHealth&&el.dataset.removed==='1')html+='<span class="plan-note">This plan moves to Past plans when you save.</span><button type="button" class="link-btn" data-plan-undo>Undo</button>';
+  var typed=p&&p.unreadable_values&&typeof p.unreadable_values==='object'?Object.keys(p.unreadable_values):[];
+  if(typed.length&&el.dataset.removed!=='1')html+='<span class="plan-note">Kept as typed: '+escHtml(typed.map(function(k){return k.replace(/_/g,' ')+' "'+p.unreadable_values[k]+'"';}).join('; '))+'</span>';
+  host.innerHTML=html;
+}
+function _refreshCoversLabels(){
+  if(!_formRecords)return;
+  var els=[document.getElementById('healthPlanRec')].concat(Array.prototype.slice.call(document.querySelectorAll('#ancilContainer .ancil-row-wrap')));
+  els.forEach(function(el){var b=el&&el.querySelector('[data-covers-toggle]');if(b)b.textContent=_coversLabel(_coversOf(el));});
+}
+function _attachRecords(rec){
+  _formRecords=rec;
+  var hl=document.getElementById('healthPlanRec'),pp=document.getElementById('pastPlansForm');
+  if(hl){hl.innerHTML='';hl._plan=null;delete hl.dataset.covers;delete hl.dataset.removed;}
+  if(pp)pp.innerHTML='';
+  if(!rec)return;
+  _memberRows().forEach(function(row,i){
+    var m=rec.members[i];if(!m)return;
+    if(m.member_id){row.dataset.memberId=m.member_id;row.dataset.mkey='id:'+m.member_id;}
+    else{var ix=m.index!=null?m.index:i;row.dataset.memberIndex=ix;row.dataset.mkey='ref:idx'+ix;}
+    row.dataset.ssnLoaded=m.ssn||'';
+    // A date box can't show a DOB kept as typed ("TBD"); Save sends it back unchanged while the box is blank.
+    if(m.dob&&!_isoDay(m.dob)){row.dataset.dobText=m.dob;var d=row.querySelector('[data-field="dob"]');if(d)d.title='Kept as typed: '+m.dob;}
+  });
+  document.querySelectorAll('#ancilContainer .ancil-row-wrap').forEach(function(wrap,i){
+    var p=rec.others[i];if(!p)return;
+    wrap._plan=p;
+    wrap.dataset.covers=JSON.stringify({applicant:!!(p.covers&&p.covers.applicant),keys:((p.covers&&p.covers.member_ids)||[]).map(function(id){return 'id:'+id;})});
+    _renderPlanLine(wrap);
+  });
+  if(hl){
+    hl._plan=rec.health;
+    if(rec.health)hl.dataset.covers=JSON.stringify({applicant:!!(rec.health.covers&&rec.health.covers.applicant),keys:((rec.health.covers&&rec.health.covers.member_ids)||[]).map(function(id){return 'id:'+id;})});
+    _renderPlanLine(hl);
+  }
+  if(pp&&rec.past.length){
+    pp.innerHTML='<details class="rv-past form-past"><summary>Past plans ('+rec.past.length+')</summary>'+rec.past.map(function(p){
+      return '<div class="rv-past-plan"><div class="rv-past-when">Removed '+escHtml(_rvDate(String(p.removed_at||'').slice(0,10)))+'</div>'+_rvPlan(p,p.line==='Health')+'</div>';
+    }).join('')+'</details>';
+  }
+}
+function ancilRemoveText(btn){
+  var w=btn.closest('.ancil-row-wrap');
+  return w&&w._plan?'Move this plan to Past plans? It is kept, with today\'s date, when you save. Nothing is erased.':'Remove this ancillary plan?';
+}
+function removeHealthPlan(){
+  var ref=recordRef();
+  showConfirm('Move this health plan to Past plans? It is kept, with today\'s date, when you save. Nothing is erased.',function(){
+    if(!stillOnRef(ref))return;
+    var hl=document.getElementById('healthPlanRec');if(!hl)return;
+    hl._undo=_HEALTH_MAP.map(function(x){var e=document.getElementById('f_'+x[1]);return e?e.value:'';});
+    _HEALTH_MAP.forEach(function(x){var e=document.getElementById('f_'+x[1]);if(e)e.value='';});
+    hl.dataset.removed='1';
+    markFormDirty();try{calcTotalMonthly();}catch(e){}
+    _renderPlanLine(hl);
+  },{title:'Remove plan',okText:'Move to Past plans',danger:false});
+}
+function undoRemoveHealthPlan(){
+  var hl=document.getElementById('healthPlanRec');if(!hl||!hl._undo)return;
+  _HEALTH_MAP.forEach(function(x,i){var e=document.getElementById('f_'+x[1]);if(!e)return;if(e.tagName==='SELECT')_setSelectValue(e,hl._undo[i]);else e.value=hl._undo[i];});
+  delete hl.dataset.removed;hl._undo=null;
+  markFormDirty();try{calcTotalMonthly();}catch(e){}
+  _renderPlanLine(hl);
+}
+function _openCovers(btn){
+  var el=btn.closest('#healthPlanRec')||btn.closest('.ancil-row-wrap');if(!el)return;
+  var pop=btn.parentNode.querySelector('.covers-pop');
+  if(!pop.hidden){pop.hidden=true;return;}
+  var cv=_coversOf(el),fn=document.getElementById('f_firstName');
+  var items=[['applicant',((fn&&fn.value.trim())||'Applicant')+' (applicant)',cv.applicant]];
+  _memberRows().forEach(function(r){if(r.dataset.mkey)items.push([r.dataset.mkey,_rowFirst(r),cv.keys.indexOf(r.dataset.mkey)!==-1]);});
+  pop.innerHTML=items.map(function(it){return '<label><input type="checkbox" data-cover="'+escHtml(it[0])+'"'+(it[2]?' checked':'')+'> '+escHtml(it[1])+'</label>';}).join('');
+  pop.hidden=false;
+}
+document.addEventListener('click',function(e){
+  var t=e.target;if(!t||!t.closest)return;
+  if(!t.closest('.plan-covers'))document.querySelectorAll('.covers-pop').forEach(function(p){p.hidden=true;});
+  var b=t.closest('[data-covers-toggle]');if(b){e.preventDefault();_openCovers(b);return;}
+  if(t.closest('[data-plan-remove]')){e.preventDefault();removeHealthPlan();return;}
+  if(t.closest('[data-plan-undo]')){e.preventDefault();undoRemoveHealthPlan();}
+});
+document.addEventListener('change',function(e){
+  var cb=e.target;if(!cb||!cb.matches||!cb.matches('[data-cover]'))return;
+  var el=cb.closest('#healthPlanRec')||cb.closest('.ancil-row-wrap');if(!el)return;
+  var cv={applicant:false,keys:[]};
+  cb.closest('.covers-pop').querySelectorAll('[data-cover]').forEach(function(x){
+    if(!x.checked)return;if(x.getAttribute('data-cover')==='applicant')cv.applicant=true;else cv.keys.push(x.getAttribute('data-cover'));
+  });
+  el.dataset.covers=JSON.stringify(cv);
+  var btn=el.querySelector('[data-covers-toggle]');if(btn)btn.textContent=_coversLabel(cv);
+  markFormDirty();
+});
+document.addEventListener('input',function(e){
+  if(e.target&&e.target.closest&&(e.target.closest('#membersContainer')||e.target.id==='f_firstName'))_refreshCoversLabels();
+});
+
+// One plan for the save: the record as loaded (so fields the form doesn't show are kept), with the
+// form's values on top. A value kept as typed ("TBD") that is still on screen unchanged stays kept.
+function _planPayload(base,line,vals,label,errs){
+  var p={},raw=base&&base.unreadable_values&&typeof base.unreadable_values==='object'?base.unreadable_values:{};
+  if(base){
+    _PLAN_KEEP.forEach(function(k){if(base[k]!==undefined)p[k]=base[k];});
+    if(base.plan_id)p.plan_id=base.plan_id;else if(base.index!=null)p.index=base.index;
+  }
+  p.line=line;
+  var keep={};Object.keys(raw).forEach(function(k){keep[k]=raw[k];});
+  Object.keys(vals).forEach(function(k){
+    var v=vals[k],isMoney=_PLAN_MONEY.indexOf(k)!==-1,isDate=k==='pay_date'||k==='effective_date';
+    if(Object.prototype.hasOwnProperty.call(raw,k)){
+      var notValid=isMoney?_moneyVal(v)===undefined:isDate?!_isoDay(v):false;
+      if(v===String(raw[k])&&notValid){p[k]=null;return;}
+      if(isDate&&!v){p[k]=null;return;}
+      delete keep[k];
+    }
+    if(isMoney){
+      var n=_moneyVal(v);
+      if(n===undefined){errs.push(label+': '+_MONEY_LABEL[k]+' "'+v+'" is not an amount.');return;}
+      p[k]=n;
+    } else p[k]=v===''?null:v;
+  });
+  p.unreadable_values=keep;
+  return p;
+}
+function _coversPayload(cv,sent){
+  var out={applicant:!!cv.applicant,member_ids:[],member_refs:[]};
+  (cv.keys||[]).forEach(function(k){
+    if(!sent[k])return;   // that person was removed from the household
+    if(k.indexOf('id:')===0)out.member_ids.push(+k.slice(3));else out.member_refs.push(k.slice(4));
+  });
+  return out;
+}
+function _collectRecords(){
+  var rec=_formRecords,members=[],sent={},errs=[];
+  _memberRows().forEach(function(row){
+    var m={},has=false;
+    row.querySelectorAll('[data-field]').forEach(function(el){if(el.dataset.field==='age')return;m[el.dataset.field]=el.value;if(el.value)has=true;});
+    if(!has)return;
+    var o={first_name:m.firstName||'',middle_initial:m.mi||'',last_name:m.lastName||'',relation:m.relation||'',married:m.married||'',
+      gender:m.gender||'',tobacco:m.tobacco||'',height:m.height||'',weight:m.weight||'',insured:m.insured||''};
+    o.dob=m.dob||row.dataset.dobText||'';
+    // An SSN left as loaded is sent blank, which keeps the stored one (and isn't logged as an edit).
+    var typed=String(m.ssn||'');
+    o.ssn=typed.replace(/\D/g,'')===String(row.dataset.ssnLoaded||'').replace(/\D/g,'')?'':typed;
+    if(!row.dataset.mkey)row.dataset.mkey='ref:new'+(++_memberRefSeq);
+    var key=row.dataset.mkey;
+    if(row.dataset.memberId)o.member_id=+row.dataset.memberId;
+    else{if(row.dataset.memberIndex!=null&&row.dataset.memberIndex!=='')o.index=+row.dataset.memberIndex;o.ref=key.slice(4);}
+    sent[key]=true;
+    members.push(o);
+  });
+  var plans=[],hl=document.getElementById('healthPlanRec');
+  var hv={};_HEALTH_MAP.forEach(function(x){var e=document.getElementById('f_'+x[1]);hv[x[0]]=e?String(e.value||'').trim():'';});
+  if(Object.keys(hv).some(function(k){return hv[k];})){
+    var removed=hl&&hl.dataset.removed==='1';
+    var hp=_planPayload(removed?null:rec.health,'Health',hv,'Health plan',errs);
+    hp.covers=_coversPayload(removed||!hl?_defaultCovers():_coversOf(hl),sent);
+    plans.push(hp);
+  }
+  document.querySelectorAll('#ancilContainer .ancil-row-wrap').forEach(function(wrap){
+    var v={};_ANCIL_MAP.forEach(function(x){var e=wrap.querySelector('[data-field="'+x[1]+'"]');if(e)v[x[0]]=String(e.value||'').trim();});
+    var t=wrap.querySelector('[data-field="type"]'),line=(t&&t.value)||'Other';
+    var p=_planPayload(wrap._plan||null,line,v,line+' plan',errs);
+    var wd=wrap.querySelector('[data-field="waiveDental"]');if(wd)p.waive_dental=wd.checked;
+    p.covers=_coversPayload(_coversOf(wrap),sent);
+    plans.push(p);
+  });
+  if(errs.length)return {error:'Not saved. '+errs.join(' ')};
+  return {plans:plans,members:members};
+}
+
+// Plan name → carrier: other clients on the same plan name say which carrier it is.
+function refreshPlanNameList(){
+  var dl=document.getElementById('planNameList');if(!dl)return;
+  var seen={};
+  (clients||[]).forEach(function(c){var n=String(c.f_planName||'').trim();if(n)seen[n.toLowerCase()]=n;});
+  dl.innerHTML=Object.keys(seen).sort().map(function(k){return '<option value="'+escHtml(seen[k])+'">';}).join('');
+}
+function planCarrierMemory(){
+  var nm=document.getElementById('f_planName'),ca=document.getElementById('f_planCarrier');
+  if(!nm||!ca||ca.value.trim())return;
+  var key=nm.value.trim().toLowerCase();if(!key)return;
+  var tally={};
+  (clients||[]).forEach(function(c){
+    if(String(c.f_planName||'').trim().toLowerCase()!==key)return;
+    var cr=String(c.f_planCarrier||'').trim();if(cr)tally[cr]=(tally[cr]||0)+1;
+  });
+  var best=Object.keys(tally).sort(function(a,b){return tally[b]-tally[a];})[0];
+  if(!best)return;
+  ca.value=best;markFormDirty();
+  toast('Carrier filled in from other clients on this plan: '+best+'.','info',4000);
+}
+
+// Paste plan summary: "Label: value" lines from a quote fill the health plan fields.
+function openPlanPasteModal(){var m=document.getElementById('planPasteModal');if(m){document.getElementById('planPasteInput').value='';m.style.display='flex';setTimeout(function(){document.getElementById('planPasteInput').focus();},50);}}
+function closePlanPasteModal(){var m=document.getElementById('planPasteModal');if(m)m.style.display='none';}
+function parsePlanSummary(text){
+  var out={};
+  var amt=function(s){var m=String(s).match(/\$\s*([\d,]+(?:\.\d{1,2})?)|([\d,]+\.\d{2})|\b(\d[\d,]*)\b/);if(!m)return '';var n=parseFloat((m[1]||m[2]||m[3]).replace(/,/g,''));return isNaN(n)?'':_moneyText(n);};
+  var txt=function(s){return String(s).trim();};
+  var lvl=function(s){var m=String(s).match(/\b(Bronze|Silver|Gold|Platinum|Catastrophic)\b/i);return m?m[1].charAt(0).toUpperCase()+m[1].slice(1).toLowerCase():'';};
+  var net=function(s){var m=String(s).match(/\b(PPO|HMO|EPO|POS)\b/i);return m?m[1].toUpperCase():'';};
+  var dt=function(s){
+    var m=String(s).match(/(\d{4})-(\d{1,2})-(\d{1,2})/);if(m)return m[1]+'-'+('0'+m[2]).slice(-2)+'-'+('0'+m[3]).slice(-2);
+    m=String(s).match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);if(m)return m[3]+'-'+('0'+m[1]).slice(-2)+'-'+('0'+m[2]).slice(-2);
+    var d=new Date(String(s).trim());return isNaN(d.getTime())?'':d.getFullYear()+'-'+('0'+(d.getMonth()+1)).slice(-2)+'-'+('0'+d.getDate()).slice(-2);
+  };
+  // Order matters: the first rule whose label matches a line wins.
+  var rules=[
+    [/out[\s-]*of[\s-]*pocket|\bmoop\b|\boop\b|max(imum)? out/i,'comoop',amt],
+    [/deductible/i,'deductible',amt],
+    [/premium.*(after|net)|(after|net).*premium|your (monthly )?premium|you pay/i,'premium',amt],
+    [/total premium|full premium|premium before|full price|gross premium/i,'totalPremium',amt],
+    [/tax credit|subsidy|\baptc\b|savings/i,'subsidy',amt],
+    [/premium/i,'premium',amt],
+    [/carrier|issuer|insurance company|insurer/i,'planCarrier',txt],
+    [/plan name|^\s*plan\s*$/i,'planName',txt],
+    [/metal|level|tier/i,'level',lvl],
+    [/network|plan type/i,'type',net],
+    [/effective|start date|coverage start/i,'healthEffective',dt],
+  ];
+  String(text||'').split(/\r?\n/).forEach(function(line){
+    var m=line.match(/^\s*([^:\t]+?)\s*(?::|\t|\s{2,})\s*(.+)$/);if(!m)return;
+    var label=m[1],value=m[2];
+    for(var i=0;i<rules.length;i++){
+      if(!rules[i][0].test(label))continue;
+      if(out[rules[i][1]]===undefined){var v=rules[i][2](value);if(v)out[rules[i][1]]=v;}
+      break;
+    }
+  });
+  if(out.level===undefined){var l=lvl(text);if(l)out.level=l;}
+  if(out.type===undefined){var n=net(text);if(n)out.type=n;}
+  return out;
+}
+var _PLAN_FIELD_NAMES={planCarrier:'carrier',planName:'plan name',level:'level',type:'network',deductible:'deductible',comoop:'MOOP',
+  totalPremium:'total premium',subsidy:'subsidy',premium:'premium',healthEffective:'effective date'};
+function importPlanSummary(){
+  var ta=document.getElementById('planPasteInput');
+  var got=parsePlanSummary(ta?ta.value:'');
+  var names=[];
+  Object.keys(got).forEach(function(f){
+    var el=document.getElementById('f_'+f);if(!el)return;
+    if(el.tagName==='SELECT')_setSelectValue(el,got[f]);else el.value=got[f];
+    names.push(_PLAN_FIELD_NAMES[f]||f);
+  });
+  closePlanPasteModal();
+  if(!names.length){toast('Nothing in that text was recognised. Fill in the plan by hand.','info',6000);return;}
+  markFormDirty();try{calcTotalMonthly();}catch(e){}
+  toast('Filled in '+names.join(', ')+'. Check them before saving.','success',6000);
 }
 
 // ── Read view (Phase 3, slice 1) ─────────────────────────────────────────────
@@ -1780,6 +2097,12 @@ function saveClient(onSuccess,allowDuplicate){
   if(_fullRecordLoading){toast('Still loading this record — give it a moment before saving.','info');return;}
   if(_saveInFlight){toast('Still saving — one moment.','info');return;}
   var isNew=!editingId;
+  if(_recordsStale){toast('This client was just saved. Reopen it to make more changes.','info',8000);return;}
+  if(_formRecords&&!isNew){
+    var recs=_collectRecords();
+    if(recs.error){toast(recs.error,'error',12000);return;}
+    data._records=recs;
+  }
   // Pin the record this save is for: editingId can change while the request is in flight.
   var savedId=editingId, savedRef=recordRef(), savedEdits=_formEditSeq;
   _saveInFlight=true;
@@ -1791,6 +2114,8 @@ function saveClient(onSuccess,allowDuplicate){
     // Keep the token current for a second save, but only while this is still the open record; otherwise
     // it becomes another patient's expected_version and their save gets a 409.
     if(res&&res.row_version&&still)_rowVersion=res.row_version;
+    // New plans and household members now have IDs this form doesn't know: saving again would add them twice.
+    if(data._records&&still)_recordsStale=true;
     aiTrack(isNew?'ClientCreated':'ClientUpdated',{clientId:savedId||'new'}); // no PHI in telemetry
     // A create has no id until the server answers with one, so take it from the response.
     addAuditEntry(_auditName(data),isNew?'Client record created':'Profile information updated',savedId||(res&&res.id));
@@ -1800,7 +2125,8 @@ function saveClient(onSuccess,allowDuplicate){
       // A new client now has an id; without it the next Save would create a second copy.
       if(isNew&&res&&res.id!=null){editingId=res.id;try{history.replaceState(null,'','#/client/'+encodeURIComponent(res.id));}catch(e){}}
       loadClients();
-      toast('Saved — but you changed something while it was saving. Click Save again to keep those changes.','info',15000);
+      toast(data._records?'Saved — but you changed something while it was saving. Reopen this client and make that change again.'
+        :'Saved — but you changed something while it was saving. Click Save again to keep those changes.','info',15000);
       return;
     }
     if(still)clearFormDirty();
@@ -2065,6 +2391,7 @@ function confirmRemoveRow(el,message,after){
     var row=el.closest('.member-row-data')||el.closest('.doctor-row-data')||el.closest('.med-row-data')||el.closest('.ancil-row-wrap')||el.parentNode;
     if(row&&row.remove)row.remove();
     markFormDirty();
+    _refreshCoversLabels();
     if(typeof after==='function')after();
   },{title:'Remove',okText:'Remove'});
 }
@@ -2467,8 +2794,10 @@ function addMemberRow(data){
     '<div class="field"><label>SSN</label><input data-field="ssn" id="'+uid+'_ssn" type="password" placeholder="XXX-XX-XXXX" value="'+escHtml(data&&data.ssn||'')+'" oninput="formatSSN(this)" onfocus="focusReveal(this)" onblur="blurReveal(this)" maxlength="11"></div>'+
     mkSel('Insured','insured',['','Yes','No'],data)+
     '<button type="button" class="icon-btn" onclick="confirmRemoveRow(this,\'Remove this household member?\',updateMemberCount)" title="Remove"><svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>';
+  if(_formRecords)div.dataset.mkey='ref:new'+(++_memberRefSeq);
   document.getElementById('membersContainer').appendChild(div);
   updateMemberCount();
+  _refreshCoversLabels();
 }
 function mk(lbl,field,data){return '<div class="field"><label>'+lbl+'</label><input data-field="'+field+'" value="'+escHtml(data&&data[field]||'')+'"></div>';}
 function mkS(lbl,field,data){return '<div class="field"><label>'+lbl+'</label><input data-field="'+field+'" value="'+escHtml(data&&data[field]||'')+'" maxlength="1"></div>';}
@@ -2558,13 +2887,14 @@ function addAncilRow(data){
   var wrap=document.createElement('div');wrap.className='ancil-row-wrap';
   wrap.style.cssText='padding:8px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface-alt);margin-bottom:8px;';
   var main=document.createElement('div');main.className='ancil-row-data';
-  main.style.cssText='display:grid;grid-template-columns:0.7fr 1.4fr 0.7fr 1fr 1fr 30px;gap:6px;align-items:end;';
+  main.style.cssText='display:grid;grid-template-columns:0.7fr 1fr 1.3fr 0.7fr 1fr 1fr 30px;gap:6px;align-items:end;';
   main.innerHTML='<div class="field"><label>Type</label><input data-field="type" value="'+escHtml(type)+'" readonly style="background:var(--surface);"></div>'+
+    '<div class="field"><label>Carrier</label><input data-field="carrier" value="'+escHtml(data.carrier||'')+'"></div>'+
     '<div class="field"><label>Plan Name</label><input data-field="planName" value="'+escHtml(data.planName||'')+'"></div>'+
     '<div class="field"><label>Premium</label><input data-field="premium" placeholder="$" value="'+escHtml(data.premium||'')+'" oninput="fmtMoney(this);calcTotalMonthly()" onblur="fmtMoneyBlur(this);calcTotalMonthly()"></div>'+
     '<div class="field"><label>Pay Date</label><input type="date" data-field="payDate" value="'+escHtml(data.payDate||'')+'"></div>'+
     '<div class="field"><label>Effective</label><input type="date" data-field="effective" value="'+escHtml(data.effective||'')+'"></div>'+
-    '<button type="button" class="icon-btn" onclick="confirmRemoveRow(this,\'Remove this ancillary plan?\',calcTotalMonthly)" title="Remove"><svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>';
+    '<button type="button" class="icon-btn" onclick="confirmRemoveRow(this,ancilRemoveText(this),calcTotalMonthly)" title="Remove"><svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>';
   wrap.appendChild(main);
   // Dental-only extras: Waive Dental checkbox + previous-carrier fields
   if(type==='Dental'){
@@ -2582,6 +2912,8 @@ function addAncilRow(data){
     wrap.appendChild(extras);
   }
   document.getElementById('ancilContainer').appendChild(wrap);
+  // A plan added while records are on covers the whole household until the agent says otherwise.
+  if(_formRecords){wrap.dataset.covers=JSON.stringify(_defaultCovers());_renderPlanLine(wrap);}
   calcTotalMonthly();
   if(byUser)markFormDirty();
 }

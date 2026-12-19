@@ -274,12 +274,12 @@
 
           <!-- 1. HEALTH INSURANCE PLAN -->
           <div class="form-section">
-            <div class="form-section-title">Health Insurance Plan</div>
+            <div class="form-section-title plan-title">Health Insurance Plan <button type="button" class="link-btn" onclick="openPlanPasteModal()">Paste plan summary</button></div>
             <div class="fg" style="grid-template-columns:0.9fr 0.9fr 1.3fr 0.7fr 0.7fr 0.7fr;gap:8px;margin-bottom:8px;">
               <div class="field"><label>Plan Type</label><select id="f_planType"><option value="">Select</option><option>ACA/Marketplace</option><option>Medicare</option><option>Medicaid</option><option>Short Term</option><option>Ancillary</option></select></div>
               <div class="field autocomplete-wrap"><label>Carrier</label><input id="f_planCarrier" autocomplete="off" placeholder="Start typing..." oninput="carrierAC(this)" onblur="setTimeout(function(){var l=document.getElementById('carrierACList');if(l)l.style.display='none';},200)"><div class="autocomplete-list" id="carrierACList"></div></div>
-              <div class="field"><label>Plan Name</label><input id="f_planName"></div>
-              <div class="field"><label>Network</label><select id="f_type"><option></option><option>PPO</option><option>HMO</option><option>EPO</option><option>POS</option><option>STM</option><option>MAPD</option><option>Med Supp</option><option>PDP</option></select></div>
+              <div class="field"><label>Plan Name</label><input id="f_planName" list="planNameList" autocomplete="off" onfocus="refreshPlanNameList()" onchange="planCarrierMemory()"><datalist id="planNameList"></datalist></div>
+              <div class="field"><label>Network</label><select id="f_type"><option></option><option>PPO</option><option>HMO</option><option>EPO</option><option>POS</option><option>MAPD</option><option>Med Supp</option><option>PDP</option></select></div>
               <div class="field"><label>Level</label><select id="f_level"><option></option><option>Bronze</option><option>Silver</option><option>Gold</option><option>Platinum</option><option>Catastrophic</option></select></div>
               <div class="field"><label>Deductible</label><input id="f_deductible" oninput="fmtMoney(this)" onblur="fmtMoneyBlur(this)"></div>
             </div>
@@ -290,6 +290,7 @@
               <div class="field"><label>Health Pay Date</label><input type="date" id="f_healthPayDate"></div>
               <div class="field"><label>Health Effective</label><input type="date" id="f_healthEffective"></div>
             </div>
+            <div id="healthPlanRec" class="plan-rec-line"></div>
             <div style="margin-bottom:6px;">
               <input type="checkbox" id="f_hasMedicare" onchange="toggleMedicare()" style="cursor:pointer;">
               <span style="font-size:10px;font-weight:600;color:#666;margin-left:5px;">Medicare</span>
@@ -320,13 +321,14 @@
             <div style="display:flex;gap:8px;align-items:center;margin-top:6px;flex-wrap:wrap;">
               <select id="ancilTypeSelect" style="padding:5px 8px;border:1px solid #ccc;border-radius:4px;font-size:12px;">
                 <option value="">Select plan type...</option>
-                <option>Dental</option><option>Vision</option><option>Accident</option>
+                <option>Combo</option><option>Dental</option><option>Vision</option><option>Accident</option>
                 <option>Critical Illness</option><option>Life</option>
                 <option>Short Term Disability</option><option>Hospital Indemnity</option>
                 <option>Cancer</option><option>Other</option>
               </select>
               <button class="btn add-row-btn" onclick="addAncilRow()">+ Add Plan</button>
             </div>
+            <div id="pastPlansForm"></div>
             <input type="hidden" id="f_totalMonthly">
           </div>
 
@@ -489,6 +491,19 @@
               <button type="button" class="btn add-row-btn" onclick="addMedRow()">+ Add Medication</button>
               <button type="button" class="btn add-row-btn" onclick="openMedsPasteModal()">Paste List</button>
               <button type="button" class="btn add-row-btn" onclick="copyAllMeds(this)">Copy All</button>
+            </div>
+            <div id="planPasteModal" class="modal-backdrop" style="display:none;">
+              <div class="modal-card">
+                <div class="modal-title">Paste Plan Summary</div>
+                <div class="modal-hint">Paste the plan details from the quote or the carrier's site. Lines like
+                  <code>Deductible: $1,500</code>, <code>Out-of-pocket max: $7,000</code> or <code>Premium: $150.00</code> fill in the health plan fields.
+                </div>
+                <textarea id="planPasteInput" rows="10" placeholder="Paste plan summary here..."></textarea>
+                <div class="modal-actions">
+                  <button type="button" class="btn" onclick="closePlanPasteModal()">Cancel</button>
+                  <button type="button" class="btn btn-green" onclick="importPlanSummary()">Fill fields</button>
+                </div>
+              </div>
             </div>
             <div id="medsPasteModal" class="modal-backdrop" style="display:none;">
               <div class="modal-card">
