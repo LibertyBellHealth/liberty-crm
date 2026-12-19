@@ -2424,32 +2424,61 @@ var CRM_IMPORT_FIELDS=[
 ];
 // Split a CSV into headers + row objects. Handles quoted commas, "" escapes, newlines inside quotes,
 // CRLF and Excel's BOM; a plain split(',') shifts every column after a quoted comma.
+// Returns {headers, rows, problems}. Each row keeps its file line (_line). A file with problems must
+// not be imported: one stray quote can otherwise shift or merge every row after it.
 function parseCSV(text){
   text=String(text==null?'':text);
-  var rows=[],row=[],field='',inQuotes=false;
+  var recs=[],row=[],field='',inQuotes=false,quoted=false,line=1,recLine=1,quoteLine=0,problems=[];
+  var endField=function(){row.push(quoted?field:field.trim());field='';quoted=false;};
+  var endRow=function(){endField();recs.push({cells:row,line:recLine});row=[];};
   for(var i=0;i<text.length;i++){
     var ch=text.charAt(i);
     if(inQuotes){
+      if(ch==='\n')line++;
       if(ch!=='"'){field+=ch;continue;}          // \r and \n inside quotes are DATA, not structure
       if(text.charAt(i+1)==='"'){field+='"';i++;} // "" is a literal quote
-      else inQuotes=false;
-    } else if(ch==='"'){inQuotes=true;}
-    else if(ch===','){row.push(field);field='';}
-    else if(ch==='\n'){row.push(field);field='';rows.push(row);row=[];}
+      else{
+        inQuotes=false;
+        var nx=text.charAt(i+1);
+        if(nx&&nx!==','&&nx!=='\n'&&nx!=='\r')problems.push({line:line,msg:'text after a closing quote mark'});
+      }
+    } else if(ch==='"'&&field.trim()===''&&!quoted){inQuotes=true;quoted=true;field='';quoteLine=line;}
+    else if(ch==='"'){problems.push({line:line,msg:'a quote mark in the middle of a cell'});field+=ch;}
+    else if(ch===','){endField();}
+    else if(ch==='\n'){endRow();line++;recLine=line;}
     else if(ch!=='\r'){field+=ch;}               // bare \r only ever precedes the \n
   }
-  row.push(field);rows.push(row);
-  // trim() also strips Excel's BOM, so the first header isn't '\uFEFFFirst Name'.
-  rows=rows.map(function(r){return r.map(function(v){return v.trim();});})
-           .filter(function(r){return r.some(function(v){return v!=='';});});
-  if(!rows.length)return {headers:[],rows:[]};
-  var headers=rows[0];
-  return {
-    headers:headers,
-    rows:rows.slice(1).map(function(vals){
-      var obj={};headers.forEach(function(h,i){obj[h]=vals[i]||'';});return obj;
-    })
-  };
+  if(inQuotes)problems.push({line:quoteLine,msg:'a quote mark that is never closed (everything after it would merge into one cell)'});
+  endRow();
+  recs.forEach(function(r){r.cells=r.cells.map(function(v){return v.replace(/^\uFEFF/,'');});});
+  recs=recs.filter(function(r){return r.cells.some(function(v){return v.trim()!=='';});});
+  if(!recs.length)return {headers:[],rows:[],problems:problems};
+  var headers=recs[0].cells.map(function(h){return h.trim();});
+  var seenH={};
+  headers.forEach(function(h){
+    var k=h.toLowerCase();
+    if(!h)return;
+    if(seenH[k])problems.push({line:recs[0].line,msg:'the column name "'+h+'" appears more than once'});
+    seenH[k]=true;
+  });
+  var rows=recs.slice(1).map(function(rec){
+    var vals=rec.cells;
+    if(vals.length!==headers.length){
+      var extra=vals.slice(headers.length).some(function(v){return v.trim()!=='';});
+      if(vals.length<headers.length||extra)
+        problems.push({line:rec.line,msg:'has '+vals.length+' cells but the header has '+headers.length});
+    }
+    var obj={};headers.forEach(function(h,k){if(h)obj[h]=vals[k]===undefined?'':vals[k];});
+    Object.defineProperty(obj,'_line',{value:rec.line});
+    return obj;
+  });
+  headers.forEach(function(h,k){
+    if(h)return;
+    if(rows.some(function(o,ri){var v=recs[ri+1].cells[k];return v&&v.trim();}))
+      problems.push({line:recs[0].line,msg:'column '+(k+1)+' has data but no column name'});
+  });
+  problems.sort(function(a,b){return a.line-b.line;});
+  return {headers:headers.filter(function(h){return h;}),rows:rows,problems:problems};
 }
 // Column-mapping table: header names come from an outside file, so build nodes, never markup.
 // Header wordings that mean the same CRM field but share no prefix with its label.
@@ -2465,7 +2494,7 @@ var _IMPORT_SYNONYMS={
   f_email:['email','emailaddress','e-mail'],
   f_ssn:['ssn','socialsecurity','socialsecuritynumber'],
   f_gender:['gender','sex'],
-  f_agent:['agent','writingagent','producer'],
+  f_agent:['servicingagentname','servicingagent','writingagent','agent','producer'],
   f_leadSource:['leadsource','source','referralsource'],
   f_medicareNum:['medicare','medicarenumber','mbi'],
   f_medicaid:['medicaid','medicaidnumber','medicaidid'],
@@ -2489,9 +2518,22 @@ function _mapScore(header,field){
   if(h.indexOf(l)>=0&&l.length>=4)return 50;           // header contains the whole label
   return 0;                                            // too weak — leave it to the operator
 }
+// Best guess per field, each CSV column given to at most one field: the strongest match keeps it.
+// (A "Total Monthly Premium" column fills Total Monthly, not Premium as well.)
+function _guessMapping(headers){
+  var pairs=[];
+  CRM_IMPORT_FIELDS.forEach(function(f,fi){
+    (headers||[]).forEach(function(h,hi){var sc=_mapScore(h,f);if(sc>0)pairs.push({f:f.key,h:h,sc:sc,fi:fi,hi:hi});});
+  });
+  pairs.sort(function(a,b){return b.sc-a.sc||a.hi-b.hi||a.fi-b.fi;});
+  var byField={},usedH={};
+  pairs.forEach(function(p){if(byField[p.f]||usedH[p.h])return;byField[p.f]=p;usedH[p.h]=true;});
+  return byField;
+}
 function renderCsvMapping(headers){
   var tbody=document.getElementById('mappingBody');if(!tbody)return;
   tbody.innerHTML='';
+  var guesses=_guessMapping(headers);
   CRM_IMPORT_FIELDS.forEach(function(f){
     var tr=document.createElement('tr');
     var labelTd=document.createElement('td');labelTd.textContent=f.label;
@@ -2504,14 +2546,12 @@ function renderCsvMapping(headers){
     };
     var skip=document.createElement('option');skip.value='';skip.textContent='-- Skip --';
     sel.appendChild(skip);
-    var best=null,bestScore=0;
     (headers||[]).forEach(function(h){
       var o=document.createElement('option');
       o.value=h;o.textContent=h;
       sel.appendChild(o);
-      var sc=_mapScore(h,f);
-      if(sc>bestScore){bestScore=sc;best=h;}   // strictly greater: ties keep the FIRST header
     });
+    var g=guesses[f.key],best=g?g.h:null,bestScore=g?g.sc:0;
     if(best!==null)sel.value=best;
     selTd.appendChild(sel);
     if(best!==null&&bestScore<100){
@@ -2545,7 +2585,6 @@ function _importRowToData(row,mapping){
     var iso=f.date?_isoDate(row[col]):null;
     data[f.key]=iso===null?row[col]:iso;
   });
-  data.f_agent=data.f_agent||'Thomas Jaboro';
   return data;
 }
 function renderImportPreview(){
@@ -2580,10 +2619,20 @@ function handleCSV(event){
   var reader=new FileReader();
   reader.onload=function(e){
     var parsed=parseCSV(e.target.result);
-    csvHeaders=parsed.headers;csvData=parsed.rows;
     _importFailedRows=[];_importFailedMapping=null;
     var st=document.getElementById('importStatus');
     if(st){st.innerHTML='';st.textContent='';}
+    if(parsed.problems.length){
+      csvHeaders=[];csvData=[];
+      var ms=document.getElementById('mappingSection');if(ms)ms.style.display='none';
+      var list=parsed.problems.slice(0,15).map(function(p){return 'line '+p.line+': '+p.msg;}).join('; ');
+      var more=parsed.problems.length>15?' (and '+(parsed.problems.length-15)+' more)':'';
+      var text='This file looks damaged, so nothing can be imported from it. Fix it in Excel and save it again as CSV. '+list+more+'.';
+      if(st){st.style.color='#b00';st.textContent=text;}
+      toast('This file looks damaged. Details are under the Import button.','error',15000);
+      return;
+    }
+    csvHeaders=parsed.headers;csvData=parsed.rows;
     if(!csvHeaders.length){toast('That file had no readable rows.','error');return;}
     renderCsvMapping(csvHeaders);
     document.getElementById('mappingSection').style.display='block';
@@ -2597,10 +2646,22 @@ var _importFailedMapping=null;  // the mapping those rows were confirmed under
 var _importFailedAllowDup=false; // whether they were confirmed with "Import anyway"
 // One batch is one server-side transaction through the bulk endpoint, so it lands whole or not at all
 // instead of throttled rows being silently skipped.
+// The batch's fingerprint is the SHA-256 of exactly what is sent. The server keeps it with the batch,
+// so a retry after a lost answer, or the same file sent again after a reload, can't import twice.
+function _sha256Hex(text){
+  var c=window.crypto&&window.crypto.subtle;
+  if(!c||!window.TextEncoder)return Promise.resolve(null);
+  return c.digest('SHA-256',new TextEncoder().encode(text)).then(function(buf){
+    return Array.prototype.map.call(new Uint8Array(buf),function(b){return ('0'+b.toString(16)).slice(-2);}).join('');
+  },function(){return null;});
+}
 function _importBatch(rows,mapping,allowDuplicates){
   var payload=rows.map(function(r){return clientToDbRow(_importRowToData(r,mapping));});
-  return fetch(API_BASE+'/health-clients/bulk'+(allowDuplicates?'?allow_duplicates=1':''),{method:'POST',headers:apiHeaders(),body:JSON.stringify(payload)})
-    .then(_apiOk).then(function(r){return r.json();});
+  var body=JSON.stringify(payload);
+  return _sha256Hex((allowDuplicates?'dup:':'')+body).then(function(id){
+    var q=[];if(allowDuplicates)q.push('allow_duplicates=1');if(id)q.push('batch_id='+id);
+    return fetch(API_BASE+'/health-clients/bulk'+(q.length?'?'+q.join('&'):''),{method:'POST',headers:apiHeaders(),body:body});
+  }).then(_apiOk).then(function(r){return r.json();});
 }
 // File line of each row (header is line 1), kept on the row itself so skipped duplicates and retries
 // still report the lines the operator can find in the file.
@@ -2615,8 +2676,10 @@ function _lineList(nums){
   return (nums.length===1?'line ':'lines ')+out.join(', ');
 }
 // Same first name, last name and date of birth. Punctuation and case don't count.
+// Accents are ignored (José = Jose); letters in other alphabets count. Same rule as the server.
 function _patientKey(first,last,dob){
-  var n=function(v){return String(v==null?'':v).toLowerCase().replace(/[^a-z0-9]/g,'');};
+  var n=function(v){return String(v==null?'':v).normalize('NFKD').replace(/[\u0300-\u036f]/g,'')
+    .toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');};
   if(!n(first)&&!n(last))return null;
   return n(first)+'|'+n(last)+'|'+(_isoDate(dob)||'');
 }
@@ -2634,6 +2697,14 @@ function importClients(){
   // Capture the rows and the mapping now, so editing the mapping mid-import can't change what's sent.
   var rows=csvData.slice(), mapping=m, headers=(csvHeaders||[]).slice();
   rows.forEach(function(r,i){if(r._line===undefined)Object.defineProperty(r,'_line',{value:i+2});});
+  var byCol={},twice=[];
+  CRM_IMPORT_FIELDS.forEach(function(f){var c=mapping[f.key];if(!c)return;(byCol[c]=byCol[c]||[]).push(f.label);});
+  Object.keys(byCol).forEach(function(c){if(byCol[c].length>1)twice.push('"'+c+'" is chosen for '+byCol[c].join(' and '));});
+  if(twice.length){say('Nothing was imported. One column can fill only one field: '+twice.join('; ')+'. Set the others to Skip or to the right column.');return;}
+  // A patient with no name can't be found again or checked for duplicates; the server refuses them too.
+  var noName=rows.filter(function(r){var d=_importRowToData(r,mapping);return !String(d.f_firstName||'').trim()&&!String(d.f_lastName||'').trim();});
+  if(noName.length){var nn={};noName.forEach(function(r){nn[r._line]=true;});rows=rows.filter(function(r){return !nn[r._line];});}
+  if(!rows.length){say('Nothing was imported: no row has a first or last name.');return;}
   // A date the form can't show is saved blank the first time anyone edits that patient, so refuse
   // the file rather than import values that will quietly disappear.
   var bad=[];
@@ -2668,6 +2739,9 @@ function importClients(){
     if(ignored.length)lines.push('','Columns in your file that will NOT be imported: '+ignored.join(', '));
     if(inCrm.length)lines.push('','Already in the CRM (same first name, last name and date of birth), skipped: '+_lineList(inCrm.map(_rowLine))+'.');
     if(repeated.length)lines.push('','Repeated earlier in this file, skipped: '+_lineList(repeated.map(_rowLine))+'.');
+    if(noName.length)lines.push('','No first or last name, NOT imported: '+_lineList(noName.map(_rowLine))+'.');
+    var noAgent=rows.filter(function(r){return !String(_importRowToData(r,mapping).f_agent||'').trim();});
+    if(noAgent.length)lines.push('','No agent in the file (imported with the agent left blank): '+_lineList(noAgent.map(_rowLine))+'.');
     lines.push('','Importing does not overwrite existing patients \u2014 it adds new ones.');
     var dupes=inCrm.length+repeated.length;
     showConfirm(lines.join('\n'),function(){if(isNew.length)_doImportClients(isNew,mapping);},{
@@ -2689,7 +2763,7 @@ function retryFailedImportRows(){
 }
 function _doImportClients(rows,mapping,allowDuplicates){
   var el=document.getElementById('importStatus');
-  var total=rows.length,imported=0,failures=[];
+  var total=rows.length,imported=0,failures=[],earlier=0;
   _importFailedRows=[];_importFailedMapping=mapping;_importFailedAllowDup=!!allowDuplicates;
   var batches=[];
   for(var i=0;i<total;i+=IMPORT_BATCH_SIZE)batches.push({start:i,rows:rows.slice(i,i+IMPORT_BATCH_SIZE)});
@@ -2700,6 +2774,7 @@ function _doImportClients(rows,mapping,allowDuplicates){
       if(el)el.textContent='Importing '+(b.start+1)+'\u2013'+(b.start+b.rows.length)+' of '+total+'\u2026';
       return _importBatch(b.rows,mapping,allowDuplicates).then(function(res){
         imported+=(res&&typeof res.inserted==='number')?res.inserted:b.rows.length;
+        if(res&&res.already_imported)earlier+=(typeof res.inserted==='number'?res.inserted:b.rows.length);
       },function(e){
         // The batch rolled back: report its rows by file line.
         var msg=String((e&&e.message)||e);
@@ -2714,13 +2789,16 @@ function _doImportClients(rows,mapping,allowDuplicates){
   },Promise.resolve()).then(function(){
     // Logged AFTER the run, with the count that actually committed. Logging the attempted total up
     // front recorded "N records imported" even when every batch rolled back and nothing landed.
-    try{logActivity('import',imported+' of '+total+' client records imported from CSV by '+currentUserEmail());}catch(e){}
+    // Batches the server already had (an earlier attempt that did go in) count as done, not new.
+    var fresh=imported-earlier;
+    var earlierNote=earlier?(' '+earlier+' had already gone in on an earlier attempt and were not added again.'):'';
+    try{logActivity('import',fresh+' of '+total+' client records imported from CSV by '+currentUserEmail()+(earlier?(' ('+earlier+' already imported earlier)'):''));}catch(e){}
     if(el){
       el.innerHTML='';
       if(failures.length){
         var ranges=failures.map(function(f){return _lineList(f.lines);}).join('; ');
         el.style.color='#b00';
-        el.textContent='Imported '+imported+' of '+total+'. NOT imported: '+ranges+' \u2014 '+failures[0].error;
+        el.textContent='Imported '+fresh+' of '+total+'.'+earlierNote+' NOT imported: '+ranges+' \u2014 '+failures[0].error;
         var btn=document.createElement('button');
         btn.className='btn btn-blue';btn.style.marginLeft='8px';
         btn.textContent='Retry '+_importFailedRows.length+' failed row'+(_importFailedRows.length===1?'':'s');
@@ -2729,8 +2807,8 @@ function _doImportClients(rows,mapping,allowDuplicates){
         toast(_importFailedRows.length+' row'+(_importFailedRows.length===1?'':'s')+' did not import.','error');
       }else{
         el.style.color='#28a745';
-        el.textContent='Imported '+imported+' client'+(imported===1?'':'s')+'.';
-        toast('Imported '+imported+' client'+(imported===1?'':'s')+'.','success');
+        el.textContent='Imported '+fresh+' client'+(fresh===1?'':'s')+'.'+earlierNote;
+        toast('Imported '+fresh+' client'+(fresh===1?'':'s')+'.'+earlierNote,'success');
       }
     }
     loadClients();
