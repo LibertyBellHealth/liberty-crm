@@ -266,7 +266,7 @@
       <div class="topbar">
         <h2 id="formTitle">New Health Application</h2>
         <button class="btn btn-blue" onclick="saveClient()">Save Client</button>
-        <button class="btn" onclick="showView('clients')">Cancel</button>
+        <button class="btn" onclick="cancelEdit()">Cancel</button>
         <button class="btn btn-red" id="deleteBtn" onclick="deleteClient()" style="display:none;">Delete</button>
       </div>
       <div class="form-wrap">
@@ -561,6 +561,9 @@
     </div>
 
     <!-- IMPORT VIEW -->
+    <!-- Read view of one client (Phase 3). Filled by renderRecordView(); masked values only. -->
+    <div id="viewRecord" class="view-panel" style="display:none;"></div>
+
     <div id="viewImport" class="view-panel" style="display:none;">
       <div class="topbar"><h2>Import Clients from CSV</h2></div>
       <div style="padding:16px;">

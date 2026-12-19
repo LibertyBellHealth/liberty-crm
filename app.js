@@ -266,8 +266,8 @@ function routeFromHash(){
   if(!m)return;
   var id=decodeURIComponent(m[1]);
   // editClient sets this hash itself; reopening here logged a second ePHI access per open.
-  var form=document.getElementById('viewForm');
-  if(String(id)===String(editingId)&&form&&form.style.display!=='none')return;
+  var form=document.getElementById('viewForm'),rec=document.getElementById('viewRecord');
+  if(String(id)===String(editingId)&&((form&&form.style.display!=='none')||(rec&&rec.style.display!=='none')))return;
   // Wait a tick for clients to be in memory if we just loaded them
   var tryOpen=function(attempts){
     var c=(clients||[]).find(function(x){return String(x._id)===String(id);});
@@ -633,7 +633,7 @@ function deleteClientAPI(id,version){
     .then(_apiOk);
 }
 
-var VIEWS=['viewClients','viewNew','viewForm','viewImport','viewReports','viewCarriers','viewAdvSearch','viewTodo','viewSettings','viewRecent'];
+var VIEWS=['viewClients','viewNew','viewForm','viewRecord','viewImport','viewReports','viewCarriers','viewAdvSearch','viewTodo','viewSettings','viewRecent'];
 function showView(v){
   // Guard against leaving the edit form with unsaved changes
   var form=document.getElementById('viewForm');
@@ -646,14 +646,14 @@ function showView(v){
 function _doShowView(v){
   VIEWS.forEach(function(id){document.getElementById(id).style.display='none';});
   document.querySelectorAll('.nav-btn').forEach(function(b){b.classList.remove('active');});
-  var map={clients:'viewClients',new:'viewNew',form_edit:'viewForm',import:'viewImport',reports:'viewReports',carriers:'viewCarriers',advSearch:'viewAdvSearch',todo:'viewTodo',settings:'viewSettings',recent:'viewRecent'};
+  var map={clients:'viewClients',new:'viewNew',form_edit:'viewForm',record:'viewRecord',import:'viewImport',reports:'viewReports',carriers:'viewCarriers',advSearch:'viewAdvSearch',todo:'viewTodo',settings:'viewSettings',recent:'viewRecent'};
   var navMap={clients:'navClients',new:'navNew',reports:'navReports',carriers:'navCarriers',advSearch:'navAdvSearch',todo:'navTodo',settings:'navSettings',recent:'navRecent'};
   var vid=map[v];if(vid)document.getElementById(vid).style.display='block';
   // Some views (new, recent) no longer have a sidebar button — guard against null.
   var nid=navMap[v];var nel=nid&&document.getElementById(nid);if(nel)nel.classList.add('active');
   if(vid)document.querySelector('.main').scrollTop=0;
   // Clear the deep-link hash when leaving the edit form so URL matches the view
-  if(v!=='form_edit'&&window.location.hash){try{history.replaceState(null,'','#');}catch(e){window.location.hash='';}}
+  if(v!=='form_edit'&&v!=='record'&&window.location.hash){try{history.replaceState(null,'','#');}catch(e){window.location.hash='';}}
   if(v==='clients')maybeRevalidateClients();
   if(v==='carriers')renderCarriers();
   if(v==='form_edit'||v==='new')setTimeout(wireCopyableFields,50);
@@ -1359,7 +1359,7 @@ function setFormData(data){
 // so the unsaved-changes check lives here rather than at each caller.
 function editClient(id){
   var fromId=editingId;
-  guardUnsavedChanges(function(){_openClient(id);},function(){
+  guardUnsavedChanges(function(){openRecordView(id);},function(){
     // Back/Forward has already changed the URL; put it back without firing hashchange.
     try{history.replaceState(null,'',fromId?'#/client/'+encodeURIComponent(fromId):location.pathname+location.search);}catch(e){}
   });
@@ -1375,14 +1375,18 @@ function _lockFormWhileLoading(on){
     card.querySelectorAll('[data-load-lock]').forEach(function(el){el.disabled=false;el.removeAttribute('data-load-lock');});
   }
 }
-function _openClient(id){
+// opts.row: the full record, already fetched (and its access already logged) by openRecordView.
+function _openClient(id,opts){
+  opts=opts||{};
   var c=clients.find(function(x){return String(x._id)===String(id);});
   if(!c){toast('Could not find client record. Please refresh and try again.','error');return;}
-  aiTrack('ClientRecordOpened',{clientId:id}); // no PHI in telemetry — id only
-  // The detail fetch below returns the DECRYPTED ssn, card, routing and account number, so
-  // opening a record IS an ePHI access and has to be recorded as one.
-  addAuditEntry(_auditName(c),'Client record opened',id);
-  trackRecentRecord(id,c);
+  if(!opts.row){
+    aiTrack('ClientRecordOpened',{clientId:id}); // no PHI in telemetry — id only
+    // The detail fetch below returns the DECRYPTED ssn, card, routing and account number, so
+    // opening a record IS an ePHI access and has to be recorded as one.
+    addAuditEntry(_auditName(c),'Client record opened',id);
+    trackRecentRecord(id,c);
+  }
   // Deep-link URL so bookmarking / copy-link opens this client next time
   try{if(('#/client/'+id)!==window.location.hash)window.location.hash='/client/'+id;}catch(e){}
   editingId=id;
@@ -1399,8 +1403,8 @@ function _openClient(id){
   // Typing before the full record lands would be overwritten by it, so the form is locked until then.
   _lockFormWhileLoading(true);
   var openRef=recordRef(); // id alone can't tell this open from a later re-open of the same client
-  fetch(API_BASE+'/health-clients/'+encodeURIComponent(id),{headers:apiHeaders()})
-    .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+  (opts.row?Promise.resolve(opts.row):fetch(API_BASE+'/health-clients/'+encodeURIComponent(id),{headers:apiHeaders()})
+    .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();}))
     .then(function(row){
       if(!stillOnRef(openRef))return;
       _fullRecordLoading=false;
@@ -1451,6 +1455,267 @@ function _openClient(id){
   audSec.id='clientAuditSection';
   formCard.insertBefore(audSec,actions);
   loadClientAudit(_auditName(c),id);
+}
+
+// ── Read view (Phase 3, slice 1) ─────────────────────────────────────────────
+// Opening a client shows the application read-only, in the order of the paper application, with
+// click-to-copy. Sensitive values arrive masked (GET ?masked=1) and are copied one at a time through
+// /reveal, which logs each copy. "Edit application" opens the form as before.
+// A server without Phase 2 ignores ?masked=1 and sends full values: then the form opens instead.
+var _readViewSupported=null;   // null = not known yet; false = this server can't
+var _recordViewRow=null;
+function openRecordView(id){
+  var c=clients.find(function(x){return String(x._id)===String(id);});
+  if(!c){toast('Could not find client record. Please refresh and try again.','error');return;}
+  var view=document.getElementById('viewRecord');
+  if(_readViewSupported===false||!view){_openClient(id);return;}
+  aiTrack('ClientRecordOpened',{clientId:id});
+  addAuditEntry(_auditName(c),'Client record opened',id);
+  trackRecentRecord(id,c);
+  try{if(('#/client/'+id)!==window.location.hash)window.location.hash='/client/'+id;}catch(e){}
+  editingId=id;
+  _recordGen++;
+  _recordViewRow=null;
+  // Nothing may be saved for this client until a full record is in the form (see saveClient).
+  _fullRecordLoading=true;
+  _fullRecordFailed=false;
+  clearFormDirty();
+  var ref=recordRef();
+  view.innerHTML='<div class="rv-head"><div class="rv-title"><h2>'+escHtml(((c.f_firstName||'')+' '+(c.f_lastName||'')).trim()||'Client')+'</h2></div></div><p class="rv-loading">Loading…</p>';
+  showView('record');
+  fetch(API_BASE+'/health-clients/'+encodeURIComponent(id)+'?masked=1',{headers:apiHeaders()})
+    .then(_apiOk).then(function(r){return r.json();})
+    .then(function(row){
+      if(!stillOnRef(ref))return;
+      if(row.masked!==true||!Array.isArray(row.plans)||!Array.isArray(row.members)){
+        // Older server: it ignored ?masked=1 and sent the full record, which is what the form needs.
+        // Hand it over rather than fetch (and log) the same record twice.
+        _readViewSupported=false;
+        _openClient(id,{row:row});
+        return;
+      }
+      _readViewSupported=true;
+      _fullRecordLoading=false;
+      _fullRecordFailed=true;   // the read view holds masked values only: never a source for a save
+      _recordViewRow=row;
+      renderRecordView(row);
+    })
+    .catch(function(err){
+      if(!stillOnRef(ref))return;
+      _fullRecordLoading=false;
+      _fullRecordFailed=true;
+      var st=err&&err.status;
+      view.querySelector('.rv-loading').textContent=st===401?'Your sign-in has expired. Sign out and sign in again, then reopen this client.'
+        :st===404?'This client no longer exists. It may have been deleted.'
+        :'Could not load this client. Check your connection and try again.';
+    });
+}
+function editRecord(){
+  if(editingId==null)return;
+  _openClient(editingId);
+}
+// Cancel on the form: back to the read view of the same client, or to the list for a new one.
+function cancelEdit(){
+  if(editingId!=null&&_readViewSupported===true){
+    var id=editingId;
+    guardUnsavedChanges(function(){clearFormDirty();openRecordView(id);});
+  } else showView('clients');
+}
+
+var RV_DASH='<span class="rv-empty">—</span>';
+function _rvText(v){return v==null?'':String(v).trim();}
+function _rvMoney(v){
+  if(v==null||v==='')return '';
+  if(typeof v==='number')return '$'+v.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+  return String(v);
+}
+function _rvDate(v){
+  var s=_rvText(v);var m=s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m?(m[2]+'/'+m[3]+'/'+m[1]):s;
+}
+// One labelled value. Plain values copy on click; empty ones show a dash.
+function _rvField(label,value,opts){
+  opts=opts||{};
+  var v=_rvText(value);
+  var body=v?'<span class="rv-val" data-copy="'+escHtml(opts.copy!=null?opts.copy:v)+'" title="Click to copy">'+escHtml(v)+'</span>':RV_DASH;
+  return '<div class="rv-field'+(opts.wide?' rv-wide':'')+'"><div class="rv-label">'+escHtml(label)+'</div><div class="rv-value">'+body+'</div></div>';
+}
+// A sensitive value: masked, copied only through the server, which logs the copy.
+function _rvSecret(label,masked,field,extra){
+  var v=_rvText(masked);
+  var btn=v?' <button type="button" class="rv-secure" data-field="'+escHtml(field)+'"'+(extra||'')+' title="Copies the full value. Each copy is logged.">Copy securely</button>':'';
+  return '<div class="rv-field"><div class="rv-label">'+escHtml(label)+'</div><div class="rv-value">'+(v?'<span class="rv-masked">'+escHtml(v)+'</span>':RV_DASH)+btn+'</div></div>';
+}
+function _rvSection(id,title,inner){
+  return '<section class="rv-section" id="rv-'+id+'"><h3 class="rv-section-title">'+escHtml(title)+'</h3>'+inner+'</section>';
+}
+function _rvGrid(fields){return '<div class="rv-grid">'+fields.join('')+'</div>';}
+
+var RV_SECTIONS=[['lead','Lead'],['coverage','Coverage'],['household','Household'],['contact','Address & contact'],
+  ['payment','Payment'],['dates','Agent & dates'],['income','Income'],['doctors','Doctors & medications'],['notes','Notes'],['files','Documents']];
+
+function renderRecordView(row){
+  var c=dbRowToClient(row);
+  var name=((c.f_firstName||'')+' '+(c.f_lastName||'')).trim()||'Client';
+  var status=clientStatus(c);
+  var age=ageFromDob(c.f_dob);
+  var head='<div class="rv-head">'+
+    '<div class="rv-title"><h2>'+escHtml(name)+'</h2>'+
+      '<span class="rv-status rv-status-'+escHtml(status.toLowerCase())+'">'+escHtml(status)+'</span>'+
+      '<span class="rv-sub">'+[age!=null?('Age '+age):'',_rvText(c.f_phone),_rvText(c.f_agent)?('Agent: '+c.f_agent):''].filter(Boolean).map(escHtml).join(' · ')+'</span></div>'+
+    '<div class="rv-actions"><button class="btn btn-blue" onclick="editRecord()">Edit application</button>'+
+      '<button class="btn" onclick="showView(\'clients\')">Back to clients</button></div>'+
+    '<nav class="rv-jump">'+RV_SECTIONS.map(function(s){return '<a href="#" data-jump="'+s[0]+'">'+escHtml(s[1])+'</a>';}).join('')+'</nav>'+
+  '</div>';
+  var out=[head,'<div class="rv-body">'];
+  if(row.records_error)out.push('<div class="rv-warn">'+escHtml(row.records_error)+'</div>');
+  if(Array.isArray(row.unreadable_fields)&&row.unreadable_fields.length)
+    out.push('<div class="rv-warn">Some sensitive values on file could not be read: '+escHtml(row.unreadable_fields.join(', '))+'. They are still stored.</div>');
+
+  // Lead
+  var ls=_rvText(c.f_leadSource),ref=ls.match(/^referral\s*:\s*(.+)$/i);
+  out.push(_rvSection('lead','Lead',_rvGrid([
+    _rvField('Lead source',ref?'Referral':ls),_rvField('Referred by',ref?ref[1]:''),_rvField('Lead date',_rvDate(c.f_leadDate))])));
+
+  // Coverage: the health plan line, Medicare/Medicaid, then the other lines, as on the application.
+  var health=row.plans.filter(function(p){return p.line==='Health';})[0];
+  var others=row.plans.filter(function(p){return p!==health;});
+  var cov=[];
+  cov.push('<h4 class="rv-sub-title">Health plan</h4>');
+  cov.push(health?_rvPlan(health,true):'<p class="rv-none">No health plan on file.</p>');
+  if(c.f_hasMedicare||c.f_medicareNum||c.f_hasMedicaid||c.f_medicaid){
+    cov.push('<h4 class="rv-sub-title">Medicare / Medicaid</h4>'+_rvGrid([
+      _rvField('Medicare #',c.f_medicareNum),_rvField('Part A effective',_rvDate(c.f_medicareA)),_rvField('Part B effective',_rvDate(c.f_medicareB)),
+      _rvField('Medicaid #',c.f_medicaid),_rvField('Medicaid effective',_rvDate(c.f_medicaidEff))]));
+  }
+  cov.push('<h4 class="rv-sub-title">Other plans</h4>');
+  cov.push(others.length?others.map(function(p){return _rvPlan(p,false);}).join(''):'<p class="rv-none">None.</p>');
+  if(row.past_plans&&row.past_plans.length){
+    cov.push('<details class="rv-past"><summary>Past plans ('+row.past_plans.length+')</summary>'+
+      row.past_plans.map(function(p){return '<div class="rv-past-plan"><div class="rv-past-when">Removed '+escHtml(_rvDate(String(p.removed_at||'').slice(0,10)))+'</div>'+_rvPlan(p,p.line==='Health')+'</div>';}).join('')+'</details>');
+  }
+  out.push(_rvSection('coverage','Coverage',cov.join('')));
+
+  // Household: the applicant first, then each member, the same fields for everyone.
+  var people=[{name:[c.f_firstName,c.f_mi,c.f_lastName],relation:c.f_relation||'Applicant',married:c.f_marital,gender:c.f_gender,tobacco:c.f_tobacco,
+    dob:c.f_dob,height:c.f_height,weight:c.f_weight,insured:c.f_insured,ssn:row.ssn,secret:' data-who="applicant"'}];
+  row.members.forEach(function(m,i){
+    people.push({name:[m.first_name,m.middle_initial,m.last_name],relation:m.relation,married:m.married,gender:m.gender,tobacco:m.tobacco,
+      dob:m.dob,height:m.height,weight:m.weight,insured:m.insured,ssn:m.ssn,
+      secret:m.member_id?' data-member-id="'+escHtml(m.member_id)+'"':' data-member-index="'+escHtml(m.index!=null?m.index:i)+'"'});
+  });
+  var hh='<div class="rv-table-wrap"><table class="rv-table"><thead><tr><th>Name</th><th>Relation</th><th>DOB</th><th>Age</th><th>Gender</th><th>Married</th><th>Tobacco</th><th>Height</th><th>Weight</th><th>Insured</th><th>SSN</th></tr></thead><tbody>'+
+    people.map(function(p){
+      var a=ageFromDob(p.dob);
+      var cell=function(v){v=_rvText(v);return '<td>'+(v?'<span class="rv-val" data-copy="'+escHtml(v)+'" title="Click to copy">'+escHtml(v)+'</span>':RV_DASH)+'</td>';};
+      var ssnCell=_rvText(p.ssn)?'<span class="rv-masked">'+escHtml(p.ssn)+'</span> <button type="button" class="rv-secure" data-field="'+(p.secret.indexOf('applicant')>=0?'ssn':'member_ssn')+'"'+p.secret+' title="Copies the full SSN. Each copy is logged.">Copy securely</button>':RV_DASH;
+      return '<tr>'+cell(p.name.filter(function(x){return _rvText(x);}).join(' '))+cell(p.relation)+cell(_rvDate(p.dob))+'<td>'+(a!=null?a:RV_DASH)+'</td>'+
+        cell(p.gender)+cell(p.married)+cell(p.tobacco)+cell(p.height)+cell(p.weight)+cell(p.insured)+'<td class="rv-nowrap">'+ssnCell+'</td></tr>';
+    }).join('')+'</tbody></table></div>';
+  out.push(_rvSection('household','Household ('+people.length+')',hh+_rvGrid([_rvSecret("Mother's maiden name",row.mothers_maiden,'mothers_maiden')])));
+
+  // Address & contact
+  var bill=_rvText(c.f_billAddress),bm=bill.match(/^\[(BILL|BOTH|MAIL(?:ING)?)\]\s*(.*)$/i);
+  var purpose=bm?(bm[1].toUpperCase()==='BILL'?'Billing':bm[1].toUpperCase()==='BOTH'?'Billing & mailing':'Mailing'):'Mailing';
+  var addr=function(a,city,st,zip){return [_rvText(a),[_rvText(city),[_rvText(st),_rvText(zip)].filter(Boolean).join(' ')].filter(Boolean).join(', ')].filter(Boolean).join(', ');};
+  var contact=[_rvField('Residential address',addr(c.f_resAddress,c.f_resCity,c.f_resSt,c.f_resZip),{wide:true}),_rvField('County',c.f_resCounty)];
+  if(bill||c.f_billCity||c.f_billZip)contact.push(_rvField(purpose+' address',addr(bm?bm[2]:bill,c.f_billCity,c.f_billSt,c.f_billZip),{wide:true}),_rvField('County',c.f_billCounty));
+  var ph=function(n,x){n=_rvText(n);return n&&_rvText(x)?n+' ext. '+_rvText(x):n;};
+  contact.push(_rvField('Phone',ph(c.f_phone,c.f_phoneExt)),_rvField('Alt phone',ph(c.f_altPhone,c.f_altPhoneExt)),_rvField('Email',c.f_email),_rvField('Email 2',c.f_email2),
+    _rvField('Emergency contact',[_rvText(c.f_emergencyName),_rvText(c.f_emergencyRelation)?'('+_rvText(c.f_emergencyRelation)+')':''].filter(Boolean).join(' ')),_rvField('Emergency phone',c.f_emergencyPhone));
+  out.push(_rvSection('contact','Address & contact',_rvGrid(contact)));
+
+  // Payment: every number masked; copies go through the server.
+  out.push(_rvSection('payment','Payment',_rvGrid([
+    _rvField('Bank',c.f_bankName),_rvField('Account type',c.f_accountType),_rvSecret('Routing #',row.routing,'routing'),_rvSecret('Account #',row.account_num,'account_num'),
+    _rvField('Name on account',c.f_accountName),_rvField('Card type',c.f_cardType),_rvSecret('Card #',row.card_number,'card_number'),
+    _rvSecret('Expires',_rvText(row.card_exp)?'••/••':'','card_exp')])));
+
+  out.push(_rvSection('dates','Agent & dates',_rvGrid([
+    _rvField('Agent',c.f_agent),_rvField('Submitted by',c.f_submittedBy),_rvField('Application date',_rvDate(c.f_date)),_rvField('Renewed',c.f_renewed),
+    _rvField('Health pay date',_rvDate(c.f_healthPayDate)),_rvField('Health effective',_rvDate(c.f_healthEffective)),
+    _rvField('Ancillary pay date',_rvDate(c.f_ancilPayDate)),_rvField('Ancillary effective',_rvDate(c.f_ancilEffective)),
+    _rvField('Dental pay date',_rvDate(c.f_dentalPayDate)),_rvField('Dental effective',_rvDate(c.f_dentalEffective)),
+    _rvField('Total monthly',c.f_totalMonthly),_rvField('Total first month',c.f_totalFirstMonth)])));
+
+  var inc=[_rvField('Primary occupation / employer',c.f_primaryEmployer),_rvField('Primary income',c.f_primaryIncome),
+    _rvField('Spouse occupation / employer',c.f_spouseEmployer),_rvField('Spouse income',c.f_spouseIncome)];
+  [1,2,3].forEach(function(i){if(c['f_otherIncome'+i]||c['f_otherIncomeAmt'+i])inc.push(_rvField('Other income',c['f_otherIncome'+i]),_rvField('Amount',c['f_otherIncomeAmt'+i]));});
+  inc.push(_rvField('Total income',c.f_totalIncome));
+  out.push(_rvSection('income','Income',_rvGrid(inc)));
+
+  var docs=(c.doctors||[]).map(function(d){return [d.name,d.specialty,d.phone,d.address].map(_rvText).filter(Boolean).join(' · ');}).filter(Boolean);
+  var meds=(c.meds||[]).map(function(m){return [m.name,m.mg||m.dose,m.freq||m.frequency].map(_rvText).filter(Boolean).join(' · ');}).filter(Boolean);
+  out.push(_rvSection('doctors','Doctors & medications',
+    '<h4 class="rv-sub-title">Doctors</h4>'+(docs.length?'<ul class="rv-list">'+docs.map(function(x){return '<li><span class="rv-val" data-copy="'+escHtml(x)+'">'+escHtml(x)+'</span></li>';}).join('')+'</ul>':'<p class="rv-none">None.</p>')+
+    '<h4 class="rv-sub-title">Medications</h4>'+(meds.length?'<ul class="rv-list">'+meds.map(function(x){return '<li><span class="rv-val" data-copy="'+escHtml(x)+'">'+escHtml(x)+'</span></li>';}).join('')+'</ul>':'<p class="rv-none">None.</p>')));
+
+  var notes=clientNotesText(c);
+  out.push(_rvSection('notes','Notes',notes.trim()?'<div class="rv-notes">'+escHtml(notes)+'</div>':'<p class="rv-none">No notes.</p>'));
+  out.push('<section class="rv-section" id="rv-files"><div class="form-section" id="clientDocsSection"></div><div class="form-section" id="clientAuditSection"></div></section>');
+  out.push('</div>');
+  var view=document.getElementById('viewRecord');
+  view.innerHTML=out.join('');
+  loadClientDocs(c._id);
+  loadClientAudit(_auditName(c),c._id);
+}
+
+// One plan line. Health shows the full set; other lines show what the application asks for.
+function _rvPlan(p,isHealth){
+  var f=[_rvField(isHealth?'Plan':p.line,p.plan_name),_rvField('Carrier',p.carrier)];
+  if(isHealth)f.push(_rvField('Coverage',p.coverage_type),_rvField('Type',p.plan_type),_rvField('Level',p.metal_level),
+    _rvField('Deductible',_rvMoney(p.deductible)),_rvField('MOOP',_rvMoney(p.moop)),_rvField('Total premium',_rvMoney(p.total_premium)),_rvField('Subsidy',_rvMoney(p.subsidy)));
+  f.push(_rvField(isHealth?'Premium (client)':'Premium',_rvMoney(p.premium)),_rvField('Effective',_rvDate(p.effective_date)),_rvField('Pay date',_rvDate(p.pay_date)));
+  if(!isHealth&&p.waive_dental)f.push(_rvField('Dental','Waived'));
+  if(!isHealth&&(p.prev_carrier||p.prev_member_num))f.push(_rvField('Previous carrier',p.prev_carrier),_rvField('Previous member #',p.prev_member_num));
+  var typed=p.unreadable_values&&typeof p.unreadable_values==='object'?Object.keys(p.unreadable_values):[];
+  if(typed.length)f.push(_rvField('Kept as typed',typed.map(function(k){return k.replace(/_/g,' ')+': '+String(p.unreadable_values[k]);}).join('; '),{wide:true}));
+  var hist=Array.isArray(p.history)?p.history:[];
+  var h=hist.length?'<details class="rv-history"><summary>History ('+hist.length+')</summary><ul>'+hist.map(function(x){
+    var pv=x.previous||{};
+    return '<li><b>'+escHtml(_rvDate(String(x.changed_at||'').slice(0,10)))+'</b>'+(x.changed_by?' · '+escHtml(x.changed_by):'')+': was '+
+      escHtml([pv.plan_name,pv.carrier,pv.premium!=null?_rvMoney(pv.premium):'',pv.plan_year].map(_rvText).filter(Boolean).join(', ')||'(no details)')+'</li>';
+  }).join('')+'</ul></details>':'';
+  return '<div class="rv-plan'+(isHealth?' rv-plan-health':'')+'">'+_rvGrid(f)+h+'</div>';
+}
+
+// Clicks inside the read view: copy, copy securely, jump.
+document.addEventListener('click',function(e){
+  var view=document.getElementById('viewRecord');
+  if(!view||!view.contains(e.target))return;
+  var j=e.target.closest('[data-jump]');
+  if(j){e.preventDefault();var t=document.getElementById('rv-'+j.getAttribute('data-jump'));if(t)t.scrollIntoView({behavior:'smooth',block:'start'});return;}
+  var s=e.target.closest('.rv-secure');
+  if(s){e.preventDefault();copySecurely(s);return;}
+  var v=e.target.closest('.rv-val');
+  if(v){
+    var txt=v.getAttribute('data-copy')||v.textContent;
+    try{navigator.clipboard.writeText(txt).then(function(){_rvFlash(v);toast('Copied','success',1200);});}catch(err){}
+  }
+});
+function _rvFlash(el){el.classList.add('rv-copied');setTimeout(function(){el.classList.remove('rv-copied');},900);}
+var RV_FIELD_NAMES={ssn:'SSN',member_ssn:'SSN',card_number:'card number',card_exp:'card expiry',routing:'routing number',account_num:'account number',mothers_maiden:"mother's maiden name"};
+function copySecurely(btn){
+  if(editingId==null||btn.disabled)return;
+  var id=editingId,ref=recordRef();
+  var body={field:btn.getAttribute('data-field')};
+  if(btn.hasAttribute('data-member-id'))body.member_id=parseInt(btn.getAttribute('data-member-id'),10);
+  else if(btn.hasAttribute('data-member-index'))body.member_index=parseInt(btn.getAttribute('data-member-index'),10);
+  btn.disabled=true;
+  fetch(API_BASE+'/health-clients/'+encodeURIComponent(id)+'/reveal',{method:'POST',headers:apiHeaders(),body:JSON.stringify(body)})
+    .then(function(r){return r.json().catch(function(){return {};}).then(function(b){if(!r.ok)throw new Error(b.error||('HTTP '+r.status));return b;});})
+    .then(function(b){
+      btn.disabled=false;
+      if(!stillOnRef(ref))return;
+      var val=String(b.value||'');
+      if(body.field==='card_number')val=val.replace(/\s+/g,'');
+      if(!val){toast('Nothing on file to copy.','info');return;}
+      return navigator.clipboard.writeText(val).then(function(){
+        _rvFlash(btn);
+        toast('Copied '+(RV_FIELD_NAMES[body.field]||'value')+'. This copy is logged.','success',2500);
+      });
+    })
+    .catch(function(err){btn.disabled=false;toast('Could not copy: '+((err&&err.message)||'try again'),'error');});
 }
 
 // Per-client access history, read from the same audit table the writes above and documents.js write
@@ -1505,6 +1770,9 @@ function renderClientAudit(clientName,rows){
 }
 function saveClient(onSuccess,allowDuplicate){
   var data=getFormData();
+  // The read view is not a form: there is nothing on it to save.
+  var rvEl=document.getElementById('viewRecord');
+  if(rvEl&&rvEl.style.display!=='none'){toast('Click "Edit application" to make changes.','info');return;}
   if(!data.f_firstName&&!data.f_lastName){toast('Please enter at least a first or last name.','error');return;}
   // If the full record never loaded, the sensitive fields on screen are blank rather
   // than real. Saving would write those blanks over the stored SSN / card / bank values.
@@ -1541,6 +1809,8 @@ function saveClient(onSuccess,allowDuplicate){
     // opened, mid-edit, is its own kind of data loss.
     if(still){
       if(typeof onSuccess==='function')onSuccess();
+      // Back to the read view of what was just saved, where the server supports it.
+      else if(_readViewSupported===true&&(savedId||(res&&res.id!=null)))openRecordView(savedId||res.id);
       else showView('clients');
     }
     // The report of what happened is never suppressed, only named — by now the operator may be
