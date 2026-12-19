@@ -1675,7 +1675,8 @@ function _collectRecords(){
     members.push(o);
   });
   var plans=[],hl=document.getElementById('healthPlanRec');
-  var hv={};_HEALTH_MAP.forEach(function(x){var e=document.getElementById('f_'+x[1]);hv[x[0]]=e?String(e.value||'').trim():'';});
+  // A field with no box on the form (Subsidy, today) keeps the value on the record.
+  var hv={};_HEALTH_MAP.forEach(function(x){var e=document.getElementById('f_'+x[1]);if(e)hv[x[0]]=String(e.value||'').trim();});
   if(Object.keys(hv).some(function(k){return hv[k];})){
     var removed=hl&&hl.dataset.removed==='1';
     var hp=_planPayload(removed?null:rec.health,'Health',hv,'Health plan',errs);

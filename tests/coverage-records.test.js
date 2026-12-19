@@ -274,3 +274,15 @@ test('a removed health plan typed in again is a new plan; dates kept as typed an
   assert.deepStrictEqual(dental.unreadable_values, { pay_date: 'ASAP' }, 'a date box cannot show it, so it is kept');
   assert.strictEqual(dental.waive_dental, true);
 });
+
+test('a health plan field with no box on the form keeps its saved value', async () => {
+  const w = loadApp();
+  const rec = clone(V2);
+  rec.plans[0].subsidy = 450;
+  const calls = setup(w, rec);
+  await open(w);
+  const box = w.document.getElementById('f_subsidy');
+  if (box) box.remove();
+  await save(w);
+  assert.strictEqual(calls.posts[0].plans[0].subsidy, 450);
+});
