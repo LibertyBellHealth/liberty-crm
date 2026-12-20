@@ -402,3 +402,15 @@ body{font-family:Arial,sans-serif;font-size:14px;background:#f4f6f9;color:#222;}
 .plan-note{color:var(--text-muted);}
 .plan-remove{color:#b42318;}
 .form-past{margin-top:10px;}
+
+/* Household (Phase 3, slice 3) */
+.row-menu{position:relative;display:inline-block;}
+.row-menu .icon-btn{font-size:16px;line-height:1;}
+.row-menu-pop{position:absolute;right:0;top:26px;z-index:20;background:var(--surface,#fff);border:1px solid var(--border);border-radius:6px;box-shadow:0 4px 14px rgba(0,0,0,.12);display:flex;flex-direction:column;min-width:190px;padding:4px 0;}
+.row-menu-pop[hidden],.row-menu-pop [hidden]{display:none;}
+.row-menu-pop button{background:none;border:0;text-align:left;padding:7px 12px;font-size:12px;cursor:pointer;color:var(--text);}
+.row-menu-pop button:hover:not(:disabled){background:var(--surface-alt);}
+.row-menu-pop button:disabled{color:var(--text-muted);cursor:default;}
+.move-note{background:#fff8e6;border:1px solid #f1d48a;border-radius:6px;padding:10px 12px;font-size:12px;margin-bottom:12px;}
+.rv-came-from{font-size:12px;margin:0 0 10px;}
+.rv-hh-history{margin:0 0 10px;}

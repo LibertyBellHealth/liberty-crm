@@ -624,6 +624,7 @@ function saveClientAPI(data,id,allowDuplicate){
   // Every update carries the version it was edited from; the server refuses one without it.
   if(id&&_rowVersion)body.expected_version=_rowVersion;
   if(data._records){body.plans=data._records.plans;body.members=data._records.members;}
+  if(!id&&_moveFrom)body.from_member={client_id:_moveFrom.client_id,member_id:_moveFrom.member_id,expected_version:_moveFrom.expected_version};
   return fetch(API_BASE+'/health-clients',{method:'POST',headers:apiHeaders(),body:JSON.stringify(body)})
     .then(_apiOk).then(function(r){return r.json();});
 }
@@ -1196,6 +1197,7 @@ function clearForm(){
   clearFormDirty();
   try{_attachRecords(null);}catch(e){}
   _recordsStale=false;
+  _moveFrom=null;try{_showMoveNote();}catch(e){}
   _clearOffListOptions();
   // Documents, access history and tasks belong to the record that was open; a new application must
   // never inherit them (an upload there would be filed under the previous patient).
@@ -1282,10 +1284,11 @@ function getFormData(){
   var atEl=document.getElementById('f_addressType');
   var at=atEl?atEl.value:'Mailing';
   if(data.f_billAddress&&data.f_billAddress.trim()&&at&&at!=='Mailing'){
-    data.f_billAddress='['+at.toUpperCase()+'] '+data.f_billAddress.replace(/^\[(BILL|BOTH|MAIL(?:ING)?)\]\s*/i,'');
+    // The tag is [BILL] or [BOTH]; "[BILLING]" (written by mistake before) is read the same.
+    data.f_billAddress='['+(at==='Both'?'BOTH':'BILL')+'] '+data.f_billAddress.replace(/^\[(BILL(?:ING)?|BOTH|MAIL(?:ING)?)\]\s*/i,'');
   } else if(data.f_billAddress){
     // Strip any stale prefix so switching back to Mailing removes it
-    data.f_billAddress=data.f_billAddress.replace(/^\[(BILL|BOTH|MAIL(?:ING)?)\]\s*/i,'');
+    data.f_billAddress=data.f_billAddress.replace(/^\[(BILL(?:ING)?|BOTH|MAIL(?:ING)?)\]\s*/i,'');
   }
   return data;
 }
@@ -1316,10 +1319,10 @@ function setFormData(data){
   // Unpack address type prefix: '[BILL] 123 Main' → type='Billing', address='123 Main'
   var atEl=document.getElementById('f_addressType'),billInput=document.getElementById('f_billAddress');
   if(atEl){
-    var raw=data.f_billAddress||'',m=raw.match(/^\[(BILL|BOTH|MAIL(?:ING)?)\]\s*(.*)$/i);
+    var raw=data.f_billAddress||'',m=raw.match(/^\[(BILL(?:ING)?|BOTH|MAIL(?:ING)?)\]\s*(.*)$/i);
     if(m){
       var tag=m[1].toUpperCase();
-      atEl.value=tag==='BILL'?'Billing':(tag==='BOTH'?'Both':'Mailing');
+      atEl.value=tag.indexOf('BILL')===0?'Billing':(tag==='BOTH'?'Both':'Mailing');
       if(billInput)billInput.value=m[2];
     } else {
       atEl.value='Mailing';
@@ -1354,8 +1357,9 @@ function setFormData(data){
   // A stored total (e.g. imported) stands until a premium is edited; recompute only when there is none.
   if(String(data.f_totalMonthly||'').trim())_showTotalMonthly(moneyNum(data.f_totalMonthly));
   else calcTotalMonthly();
-  // Age goes stale after each birthday; recompute it from the DOB on every open.
-  try{calcAge();}catch(e){}
+  // Age goes stale after each birthday; recompute it from the DOB on every open. With no DOB the
+  // stored age (an import, say) stays: blanking it here would erase it on the next save.
+  if(String(data.f_dob||'').trim()){try{calcAge();}catch(e){}}
   if(editingId)renderClientTodos(editingId);
 }
 // Every way of opening a record comes through here (search bars, Recent, task links, Back/Forward),
@@ -1775,6 +1779,109 @@ function importPlanSummary(){
   toast('Filled in '+names.join(', ')+'. Check them before saving.','success',6000);
 }
 
+// ── Household (Phase 3, slice 3) ─────────────────────────────────────────────
+// Each household row has one small "⋯" menu: Move to own application, Remove (owner: no clutter).
+// Moving opens a new application filled in from the person and the household; saving it tells the
+// server to take them off the household and copy their SSN over (never through the page).
+var _moveFrom=null;   // {client_id, member_id, expected_version, name, household} while that new form is open
+function _memberMenuHtml(){
+  return '<span class="row-menu"><button type="button" class="icon-btn" data-row-menu title="More" aria-label="More">&#8943;</button>'+
+    '<span class="row-menu-pop" hidden><button type="button" data-member-move>Move to own application</button>'+
+    '<button type="button" data-member-remove>Remove</button></span></span>';
+}
+function _openMemberMenu(btn){
+  var pop=btn.parentNode.querySelector('.row-menu-pop');
+  var open=!pop.hidden;
+  document.querySelectorAll('.row-menu-pop').forEach(function(p){p.hidden=true;});
+  if(open)return;
+  var row=btn.closest('.member-row-data'),mv=pop.querySelector('[data-member-move]');
+  // Only someone saved as a household record can move; on an older server there are no records at all.
+  mv.hidden=!_formRecords;
+  mv.disabled=!(row&&row.dataset.memberId);
+  mv.title=mv.disabled?'Save this client first, then you can move this person.':'';
+  pop.hidden=false;
+}
+function _memberFullName(row){
+  var g=function(f){var e=row.querySelector('[data-field="'+f+'"]');return e?e.value.trim():'';};
+  return [g('firstName'),g('lastName')].filter(Boolean).join(' ')||'this person';
+}
+var _MOVE_KEEP=['resAddress','resZip','resCity','resSt','resCounty','billAddress','billZip','billCity','billSt','billCounty',
+  'phone','phoneExt','altPhone','altPhoneExt','email','email2','agent','leadSource','leadDate'];
+function moveMemberToOwn(row){
+  var nm=_memberFullName(row);
+  if(!row.dataset.memberId){toast('Save this client first, then you can move '+nm+' to their own application.','info',8000);return;}
+  if(_formDirty){toast('Save your changes first, then move '+nm+' to their own application.','info',8000);return;}
+  if(!editingId||!_rowVersion||_fullRecordFailed||_fullRecordLoading||_recordsStale){toast('Reopen this client, then try again.','info',8000);return;}
+  var ref=recordRef(),srcId=editingId,srcVersion=_rowVersion;
+  showConfirm('Start a new application for '+nm+'? It is filled in from this household, and you can change anything before saving. '+
+    'When you save it, '+nm+' leaves this household and their SSN is copied over. Plans are not moved.',function(){
+    if(!stillOnRef(ref))return;
+    var g=function(f){var e=row.querySelector('[data-field="'+f+'"]');return e?e.value:'';};
+    var person={firstName:g('firstName'),mi:g('mi'),lastName:g('lastName'),gender:g('gender'),tobacco:g('tobacco'),marital:g('married'),
+      height:g('height'),weight:g('weight'),dob:g('dob'),insured:g('insured')};
+    var kept={};_MOVE_KEEP.forEach(function(f){var e=document.getElementById('f_'+f);kept[f]=e?e.value:'';});
+    var diff=document.getElementById('f_diffMailing'),at=document.getElementById('f_addressType'),rb=document.getElementById('f_referredBy');
+    var extra={diff:diff?diff.checked:false,at:at?at.value:'',rb:rb?rb.value:''};
+    var fn=document.getElementById('f_firstName'),ln=document.getElementById('f_lastName');
+    var from={client_id:+srcId,member_id:+row.dataset.memberId,expected_version:srcVersion,name:nm,
+      household:[(fn&&fn.value.trim())||'',(ln&&ln.value.trim())||''].filter(Boolean).join(' ')||'the household'};
+    startNewApp('health');
+    try{history.replaceState(null,'','#');}catch(e){}
+    Object.keys(person).forEach(function(k){var e=document.getElementById('f_'+k);if(!e)return;if(e.tagName==='SELECT')_setSelectValue(e,person[k]);else e.value=person[k]||'';});
+    _MOVE_KEEP.forEach(function(f){
+      var e=document.getElementById('f_'+f);if(!e||!kept[f])return;
+      if(e.tagName==='SELECT'){
+        if(!Array.prototype.some.call(e.options,function(o){return o.value===kept[f];})){var o=document.createElement('option');o.value=kept[f];o.textContent=kept[f];e.appendChild(o);}
+        e.value=kept[f];
+      } else e.value=kept[f];
+    });
+    if(diff){diff.checked=extra.diff;var ms=document.getElementById('mailingAddressSection');if(ms)ms.style.display=extra.diff?'block':'none';}
+    if(at&&extra.at)at.value=extra.at;
+    if(rb&&extra.rb){rb.value=extra.rb;var rbf=document.getElementById('referredByField');if(rbf)rbf.style.display='';}
+    try{calcAge();}catch(e){}
+    try{syncExtVisibility();}catch(e){}
+    var ssn=document.getElementById('f_ssn');if(ssn)ssn.placeholder='Copied from the household when you save';
+    _moveFrom=from;
+    _showMoveNote();
+    var t=document.getElementById('formTitle');if(t)t.textContent='New application: '+nm;
+    markFormDirty();
+  },{title:'Move to own application',okText:'Start application',danger:false});
+}
+function _showMoveNote(){
+  var old=document.getElementById('moveFromNote');if(old)old.remove();
+  if(!_moveFrom)return;
+  var card=document.querySelector('#viewForm .form-card');if(!card)return;
+  var d=document.createElement('div');d.id='moveFromNote';d.className='move-note';
+  d.textContent='Moving '+_moveFrom.name+' out of the household of '+_moveFrom.household+'. When you save, '+_moveFrom.name+
+    ' leaves that household and their SSN is copied over (leave SSN blank to use it). Plans are not moved.';
+  card.insertBefore(d,card.firstChild);
+}
+document.addEventListener('click',function(e){
+  var t=e.target;if(!t||!t.closest)return;
+  if(!t.closest('.row-menu'))document.querySelectorAll('.row-menu-pop').forEach(function(p){p.hidden=true;});
+  var b=t.closest('[data-row-menu]');if(b){e.preventDefault();_openMemberMenu(b);return;}
+  var row=t.closest('.member-row-data');if(!row)return;
+  if(t.closest('[data-member-move]')){e.preventDefault();t.closest('.row-menu-pop').hidden=true;moveMemberToOwn(row);return;}
+  if(t.closest('[data-member-remove]')){e.preventDefault();t.closest('.row-menu-pop').hidden=true;confirmRemoveRow(t,'Remove this household member?',updateMemberCount);}
+});
+// The household's own history (who moved out, and where to) and where this client came from.
+function _rvHouseholdLinks(row){
+  var out='';
+  if(row.came_from&&row.came_from.client_id){
+    out+='<p class="rv-came-from">Came from the household of <a href="#" data-open-client="'+escHtml(row.came_from.client_id)+'">'+
+      escHtml(row.came_from.name||('client '+row.came_from.client_id))+'</a>'+
+      (row.came_from.moved_at?' on '+escHtml(_rvDate(String(row.came_from.moved_at).slice(0,10))):'')+'.</p>';
+  }
+  var mv=Array.isArray(row.moved_members)?row.moved_members:[];
+  if(mv.length){
+    out+='<details class="rv-history rv-hh-history"><summary>Household history ('+mv.length+')</summary><ul>'+mv.map(function(m){
+      return '<li><b>'+escHtml(_rvDate(String(m.moved_at||'').slice(0,10)))+'</b> · '+escHtml(m.name||'A household member')+
+        ' moved to their own application: <a href="#" data-open-client="'+escHtml(m.to_client_id)+'">open it</a></li>';
+    }).join('')+'</ul></details>';
+  }
+  return out;
+}
+
 // ── Read view (Phase 3, slice 1) ─────────────────────────────────────────────
 // Opening a client shows the application read-only, in the order of the paper application, with
 // click-to-copy. Sensitive values arrive masked (GET ?masked=1) and are copied one at a time through
@@ -1782,8 +1889,10 @@ function importPlanSummary(){
 // A server without Phase 2 ignores ?masked=1 and sends full values: then the form opens instead.
 var _readViewSupported=null;   // null = not known yet; false = this server can't
 var _recordViewRow=null;
-function openRecordView(id){
+function openRecordView(id,justCreated){
   var c=clients.find(function(x){return String(x._id)===String(id);});
+  // A client saved a moment ago may not be in the reloaded list yet; the server sends the rest.
+  if(!c&&justCreated)c=justCreated;
   if(!c){toast('Could not find client record. Please refresh and try again.','error');return;}
   var view=document.getElementById('viewRecord');
   if(_readViewSupported===false||!view){_openClient(id);return;}
@@ -1930,11 +2039,11 @@ function renderRecordView(row){
       return '<tr>'+cell(p.name.filter(function(x){return _rvText(x);}).join(' '))+cell(p.relation)+cell(_rvDate(p.dob))+'<td>'+(a!=null?a:RV_DASH)+'</td>'+
         cell(p.gender)+cell(p.married)+cell(p.tobacco)+cell(p.height)+cell(p.weight)+cell(p.insured)+'<td class="rv-nowrap">'+ssnCell+'</td></tr>';
     }).join('')+'</tbody></table></div>';
-  out.push(_rvSection('household','Household ('+people.length+')',hh+_rvGrid([_rvSecret("Mother's maiden name",row.mothers_maiden,'mothers_maiden')])));
+  out.push(_rvSection('household','Household ('+people.length+')',_rvHouseholdLinks(row)+hh+_rvGrid([_rvSecret("Mother's maiden name",row.mothers_maiden,'mothers_maiden')])));
 
   // Address & contact
-  var bill=_rvText(c.f_billAddress),bm=bill.match(/^\[(BILL|BOTH|MAIL(?:ING)?)\]\s*(.*)$/i);
-  var purpose=bm?(bm[1].toUpperCase()==='BILL'?'Billing':bm[1].toUpperCase()==='BOTH'?'Billing & mailing':'Mailing'):'Mailing';
+  var bill=_rvText(c.f_billAddress),bm=bill.match(/^\[(BILL(?:ING)?|BOTH|MAIL(?:ING)?)\]\s*(.*)$/i);
+  var purpose=bm?(bm[1].toUpperCase().indexOf('BILL')===0?'Billing':bm[1].toUpperCase()==='BOTH'?'Billing & mailing':'Mailing'):'Mailing';
   var addr=function(a,city,st,zip){return [_rvText(a),[_rvText(city),[_rvText(st),_rvText(zip)].filter(Boolean).join(' ')].filter(Boolean).join(', ')].filter(Boolean).join(', ');};
   var contact=[_rvField('Residential address',addr(c.f_resAddress,c.f_resCity,c.f_resSt,c.f_resZip),{wide:true}),_rvField('County',c.f_resCounty)];
   if(bill||c.f_billCity||c.f_billZip)contact.push(_rvField(purpose+' address',addr(bm?bm[2]:bill,c.f_billCity,c.f_billSt,c.f_billZip),{wide:true}),_rvField('County',c.f_billCounty));
@@ -2005,6 +2114,8 @@ document.addEventListener('click',function(e){
   if(j){e.preventDefault();var t=document.getElementById('rv-'+j.getAttribute('data-jump'));if(t)t.scrollIntoView({behavior:'smooth',block:'start'});return;}
   var s=e.target.closest('.rv-secure');
   if(s){e.preventDefault();copySecurely(s);return;}
+  var oc=e.target.closest('[data-open-client]');
+  if(oc){e.preventDefault();editClient(oc.getAttribute('data-open-client'));return;}
   var v=e.target.closest('.rv-val');
   if(v){
     var txt=v.getAttribute('data-copy')||v.textContent;
@@ -2098,6 +2209,7 @@ function saveClient(onSuccess,allowDuplicate){
   if(_fullRecordLoading){toast('Still loading this record — give it a moment before saving.','info');return;}
   if(_saveInFlight){toast('Still saving — one moment.','info');return;}
   var isNew=!editingId;
+  var moving=isNew?_moveFrom:null;
   if(_recordsStale){toast('This client was just saved. Reopen it to make more changes.','info',8000);return;}
   if(_formRecords&&!isNew){
     var recs=_collectRecords();
@@ -2117,6 +2229,8 @@ function saveClient(onSuccess,allowDuplicate){
     if(res&&res.row_version&&still)_rowVersion=res.row_version;
     // New plans and household members now have IDs this form doesn't know: saving again would add them twice.
     if(data._records&&still)_recordsStale=true;
+    // The move is done once the new client exists, even if the form stays open for more edits.
+    if(moving&&_moveFrom===moving){_moveFrom=null;try{_showMoveNote();}catch(e){}}
     aiTrack(isNew?'ClientCreated':'ClientUpdated',{clientId:savedId||'new'}); // no PHI in telemetry
     // A create has no id until the server answers with one, so take it from the response.
     addAuditEntry(_auditName(data),isNew?'Client record created':'Profile information updated',savedId||(res&&res.id));
@@ -2137,11 +2251,15 @@ function saveClient(onSuccess,allowDuplicate){
     if(still){
       if(typeof onSuccess==='function')onSuccess();
       // Back to the read view of what was just saved, where the server supports it.
-      else if(_readViewSupported===true&&(savedId||(res&&res.id!=null)))openRecordView(savedId||res.id);
+      else if(_readViewSupported===true&&(savedId||(res&&res.id!=null)))openRecordView(savedId||res.id,isNew?{_id:res.id,f_firstName:data.f_firstName,f_lastName:data.f_lastName}:null);
       else showView('clients');
     }
     // The report of what happened is never suppressed, only named — by now the operator may be
     // looking at somebody else, and "Client saved!" would be about the wrong person.
+    if(moving){
+      toast('Saved. '+moving.name+' now has their own application and has left the household of '+moving.household+'.','success',8000);
+      return;
+    }
     toast(still?'Client saved!':('Saved '+(_auditName(data)||'that client')+'.'),'success');
   }).catch(function(e){
     _saveInFlight=false;
@@ -2793,8 +2911,8 @@ function addMemberRow(data){
     '<div class="field"><label>DOB</label><input type="date" data-field="dob" id="'+uid+'_dob" value="'+escHtml(data&&data.dob||'')+'" onchange="calcMemberAge(this,\''+uid+'_age\')"></div>'+
     '<div class="field"><label>Age</label><input data-field="age" id="'+uid+'_age" readonly style="background:#f9f9f9;" value="'+escHtml(data&&(ageFromDob(data.dob)!==null?ageFromDob(data.dob):data.age)||'')+'"></div>'+
     '<div class="field"><label>SSN</label><input data-field="ssn" id="'+uid+'_ssn" type="password" placeholder="XXX-XX-XXXX" value="'+escHtml(data&&data.ssn||'')+'" oninput="formatSSN(this)" onfocus="focusReveal(this)" onblur="blurReveal(this)" maxlength="11"></div>'+
-    mkSel('Insured','insured',['','Yes','No'],data)+
-    '<button type="button" class="icon-btn" onclick="confirmRemoveRow(this,\'Remove this household member?\',updateMemberCount)" title="Remove"><svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>';
+    mkSel('Insured','insured',['','Yes','No','CHIP'],data)+
+    _memberMenuHtml();
   if(_formRecords)div.dataset.mkey='ref:new'+(++_memberRefSeq);
   document.getElementById('membersContainer').appendChild(div);
   updateMemberCount();
