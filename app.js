@@ -438,6 +438,7 @@ function loadSettingsAPI(){
       try{loadCustomMeds();}catch(err){}
       try{applySettingsToDropdowns();}catch(err){}
       try{if(document.getElementById('viewSettings').style.display!=='none')renderSettings();}catch(err){}
+      if(_upgradeLeadSources())saveSettings();
     })
     .catch(function(e){
       // Leaves _settingsLoaded false so defaults can never overwrite a server copy we failed to read.
@@ -1274,7 +1275,8 @@ function getFormData(){
   // save as "Referral: <name>" in the existing lead_source column (no schema change).
   var refByEl=document.getElementById('f_referredBy');
   var refBy=refByEl?refByEl.value.trim():'';
-  var ls=(data.f_leadSource||'').trim();
+  var ls=canonicalLeadSource(data.f_leadSource);
+  data.f_leadSource=ls;
   if(/^referral$/i.test(ls)&&refBy){
     // Canonicalize spelling so "sarah smith" saves as "Sarah Smith" if that
     // matches an existing entry — dedupes typos across clients.
@@ -2542,6 +2544,7 @@ function saveClient(onSuccess,allowDuplicate){
     aiTrack(isNew?'ClientCreated':'ClientUpdated',{clientId:savedId||'new'}); // no PHI in telemetry
     // A create has no id until the server answers with one, so take it from the response.
     addAuditEntry(_auditName(data),isNew?'Client record created':'Profile information updated',savedId||(res&&res.id));
+    try{_rememberLeadSource(data.f_leadSource);}catch(e){}
     // _formDirty is global: clearing it after the operator moved to another patient would drop that
     // patient's unsaved-changes warning.
     if(editedSince){
@@ -4922,9 +4925,34 @@ function openAddTodoForClient(clientId){
 var _settingsAgents=[];
 var _settingsLeadSources=[];
 var _settingsRenewals=[];
+// The application's lead choices first (Next Gen, Datalot, Insurance Quotes, AWL), then the CRM's own.
+var _LEAD_SOURCE_DEFAULTS=["Next Gen","Datalot","Insurance Quotes","AWL","Smart Financial","Referral","Other"];
+var _LEAD_SOURCE_OLD_DEFAULTS=["Insurance Quotes","Datalot","Smart Financial","Referral","Other"];
+// An office still on the untouched old list gets the new one, once. A list someone edited is left alone.
+function _upgradeLeadSources(){
+  if(JSON.stringify(_settingsLeadSources)!==JSON.stringify(_LEAD_SOURCE_OLD_DEFAULTS))return false;
+  _settingsLeadSources=_LEAD_SOURCE_DEFAULTS.slice();
+  return true;
+}
+// A typed source matching a listed one in any case takes the listed spelling, so filters and reports agree.
+function canonicalLeadSource(v){
+  var t=String(v||'').trim(),lo=t.toLowerCase();
+  for(var i=0;i<_settingsLeadSources.length;i++)if(String(_settingsLeadSources[i]).toLowerCase()===lo)return _settingsLeadSources[i];
+  return t;
+}
+// A new source typed on a client joins the shared list, so it can be picked and filtered on next time.
+function _rememberLeadSource(v){
+  var t=String(v||'').trim();
+  if(!t||/^referral\s*:/i.test(t)||t.length>60||!_settingsLoaded)return;
+  if(canonicalLeadSource(t)!==t||_settingsLeadSources.indexOf(t)>=0)return;
+  var at=_settingsLeadSources.indexOf('Referral');
+  if(at<0)_settingsLeadSources.push(t);else _settingsLeadSources.splice(at,0,t);
+  saveSettings();
+}
 function loadSettings(){
   try{_settingsAgents=JSON.parse(localStorage.getItem('crm_agents')||'["Thomas Jaboro","Paul Jaboro Jr."]');}catch(e){_settingsAgents=["Thomas Jaboro","Paul Jaboro Jr."];}
-  try{_settingsLeadSources=JSON.parse(localStorage.getItem('crm_lead_sources')||'["Insurance Quotes","Datalot","Smart Financial","Referral","Other"]');}catch(e){_settingsLeadSources=["Insurance Quotes","Datalot","Smart Financial","Referral","Other"];}
+  try{_settingsLeadSources=JSON.parse(localStorage.getItem('crm_lead_sources')||JSON.stringify(_LEAD_SOURCE_DEFAULTS));}catch(e){_settingsLeadSources=_LEAD_SOURCE_DEFAULTS.slice();}
+  if(!Array.isArray(_settingsLeadSources))_settingsLeadSources=_LEAD_SOURCE_DEFAULTS.slice();
   try{_settingsRenewals=JSON.parse(localStorage.getItem('crm_renewals')||'["2026 Renewed","Not Renewed"]');}catch(e){_settingsRenewals=["2026 Renewed","Not Renewed"];}
 }
 function saveSettings(){
