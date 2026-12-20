@@ -604,7 +604,7 @@ function dbRowToClient(row){
 function loadClients(){
   fetch(API_BASE+'/health-clients',{headers:apiHeaders()})
   .then(_apiOk)
-  .then(function(r){return r.json();})
+  .then(function(r){_noteRecordsServer(r);return r.json();})
   .then(function(data){
     clients=data.map(function(row){return dbRowToClient(row);});
     _setDashSupported(!data.length||Object.prototype.hasOwnProperty.call(data[0],'household'));
@@ -1547,6 +1547,7 @@ function _openClient(id,opts){
       _lockFormWhileLoading(false);
       _rowVersion=row.row_version_hex||null;
       var full=dbRowToClient(row);
+      if(row.records_v2!==undefined)_serverRecords=true;
       var rec=_recordsFromRow(row);
       if(rec){full.members=rec.formMembers;full.ancilPlans=rec.formAncil;}
       if(Array.isArray(row.unreadable_fields)&&row.unreadable_fields.length){
@@ -1601,6 +1602,8 @@ function _openClient(id,opts){
 // When the server sends plans[] and members[] (Phase 2), each plan line and household row on the form
 // is tied to its record, and Save sends them as records: an edit keeps the old version in History,
 // a removed plan goes to Past plans. Without them the form saves the old way.
+var _serverRecords=false; // the server keeps plans and households as records, so a new client can be sent that way
+function _noteRecordsServer(r){try{if(r&&r.headers&&r.headers.get('X-Health-Records')==='1')_serverRecords=true;}catch(e){}}
 var _formRecords=null;   // {health, others, past, members} from the full record, or null
 var _recordsStale=false; // saved as records: new IDs exist, so reopen before saving again
 var _memberRefSeq=0;
@@ -1644,7 +1647,7 @@ function _coversLabel(cv){
   var names=[];
   if(cv.applicant){var fn=document.getElementById('f_firstName');names.push((fn&&fn.value.trim())||'Applicant');}
   _memberRows().forEach(function(r){if(cv.keys.indexOf(r.dataset.mkey)!==-1)names.push(_rowFirst(r));});
-  return names.length?'Covers: '+names.join(', '):'Covers: nobody ticked';
+  return names.length?'Covers: '+names.join(', '):'Covers: not recorded yet';
 }
 function _planLineHost(el){
   if(el.id==='healthPlanRec')return el;
@@ -1790,7 +1793,7 @@ function _coversPayload(cv,sent){
   return out;
 }
 function _collectRecords(){
-  var rec=_formRecords,members=[],sent={},errs=[];
+  var rec=_formRecords||{},members=[],sent={},errs=[];
   _memberRows().forEach(function(row){
     var m={},has=false;
     row.querySelectorAll('[data-field]').forEach(function(el){if(el.dataset.field==='age')return;m[el.dataset.field]=el.value;if(el.value)has=true;});
@@ -2536,6 +2539,7 @@ function renderRecordView(row){
   var names={};(row.members||[]).forEach(function(m){if(m.member_id!=null)names[m.member_id]=[m.first_name,m.last_name].map(_rvText).filter(Boolean).join(' ')||'a household member';});
   // Someone who moved to their own application is still named in older versions.
   (row.moved_members||[]).forEach(function(m){if(m.member_id!=null&&!names[m.member_id])names[m.member_id]=_rvText(m.name)||'a former household member';});
+  (row.former_members||[]).forEach(function(m){if(m.member_id!=null&&!names[m.member_id])names[m.member_id]=[m.first_name,m.last_name].map(_rvText).filter(Boolean).join(' ')||'a former household member';});
   var po={names:names,canChange:true};
   var cov=[];
   cov.push('<h4 class="rv-sub-title">Health plan</h4>');
@@ -2631,6 +2635,8 @@ function _rvPlan(p,isHealth,opts){
   if(isHealth)f.push(_rvField('Coverage',p.coverage_type),_rvField('Type',p.plan_type),_rvField('Level',p.metal_level),
     _rvField('Deductible',_rvMoney(p.deductible)),_rvField('MOOP',_rvMoney(p.moop)),_rvField('Total premium',_rvMoney(p.total_premium)),_rvField('Subsidy',_rvMoney(p.subsidy)));
   f.push(_rvField(isHealth?'Premium (client)':'Premium',_rvMoney(p.premium)),_rvField('Effective',_rvDate(p.effective_date)),_rvField('Pay date',_rvDate(p.pay_date)));
+  // Nobody listed means coverage was never recorded (plans from before Round A), so say nothing.
+  if(p.covers&&(p.covers.applicant||(p.covers.member_ids||[]).length))f.push(_rvField('Covers',_rvCoversText(p.covers,opts.names||{}),{wide:true}));
   if(!isHealth&&p.waive_dental)f.push(_rvField('Dental','Waived'));
   if(!isHealth&&(p.prev_carrier||p.prev_member_num))f.push(_rvField('Previous carrier',p.prev_carrier),_rvField('Previous member #',p.prev_member_num));
   var typed=p.unreadable_values&&typeof p.unreadable_values==='object'?Object.keys(p.unreadable_values):[];
@@ -2745,7 +2751,8 @@ function saveClient(onSuccess,allowDuplicate){
   var isNew=!editingId;
   var moving=isNew?_moveFrom:null;
   if(_recordsStale){toast('This client was just saved. Reopen it to make more changes.','info',8000);return;}
-  if(_formRecords&&!isNew){
+  // A new client goes in as records too, so who each plan covers is kept from the start.
+  if(isNew?_serverRecords:_formRecords){
     var recs=_collectRecords();
     if(recs.error){toast(recs.error,'error',12000);return;}
     data._records=recs;
@@ -3632,8 +3639,8 @@ var _PLAN_FILTERS=['planType','carrier','planName','policyStatus','from','to'];
 function _rlo(v){return String(v==null?'':v).trim().toLowerCase();}
 // Plans as the server sends them; a client the server sent none for falls back to its single health plan.
 function reportPlans(c){
-  // No plan rows at all (not even past ones) means a record not yet moved to plan rows: use its old plan fields.
-  if(Array.isArray(c.plans)&&c.plans.length)return c.plans;
+  // Every client is on plan records once the server has them; the old fields only matter on an older server.
+  if(Array.isArray(c.plans))return c.plans;
   if(!c.f_planName&&!c.f_planCarrier&&!c.f_planType)return [];
   return [{line:'Health',carrier:c.f_planCarrier||'',plan_name:c.f_planName||'',coverage_type:c.f_planType||'',plan_type:c.f_type||'',
     premium:moneyNum(c.f_premium)||null,subsidy:moneyNum(c.f_subsidy)||null,effective_date:_isoDay(c.f_healthEffective),removed_at:'',covered:['Applicant']}];

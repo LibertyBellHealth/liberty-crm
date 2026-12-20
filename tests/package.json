@@ -2,13 +2,16 @@
   "name": "liberty-health-crm-smoke-tests",
   "private": true,
   "version": "1.0.0",
-  "description": "Smoke tests for the Health CRM frontend (app.js). Isolated from the deployed site — the repo root has no package.json so Azure keeps treating the app as a pure static site.",
+  "description": "Smoke tests for the Health CRM frontend (app.js). Isolated from the deployed site \u2014 the repo root has no package.json so Azure keeps treating the app as a pure static site.",
   "scripts": {
-    "test": "node --test --test-force-exit"
+    "test": "node --test --test-force-exit",
+    "lint": "cd .. && tests/node_modules/.bin/eslint -c tests/eslint.config.js *.js tests"
   },
   "devDependencies": {
     "acorn": "^8.18.0",
     "acorn-walk": "^8.3.5",
+    "eslint": "^9.39.5",
+    "globals": "^15.15.0",
     "jsdom": "^24.1.0"
   }
 }
