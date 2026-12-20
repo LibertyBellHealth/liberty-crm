@@ -483,6 +483,8 @@ function clientToDbRow(d){
     res_state:d.f_resSt, res_county:d.f_resCounty,
     same_address:d.f_sameAddress?1:0,
     bill_address:d.f_billAddress, bill_zip:d.f_billZip, bill_city:d.f_billCity,
+    // The server keeps the purpose as its own field; one without that field ignores it and goes by the tag.
+    second_address_purpose:d.f_addressPurpose, preferred_language:d.f_language,
     bill_state:d.f_billSt, bill_county:d.f_billCounty,
     plan_name:d.f_planName, plan_type:d.f_planType, plan_carrier:d.f_planCarrier, plan_network:d.f_type,
     plan_level:d.f_level, deductible:d.f_deductible, comoop:d.f_comoop,
@@ -520,7 +522,15 @@ function clientToDbRow(d){
     homecare_client_id:d.f_homecareClientId===undefined?undefined:(parseInt(d.f_homecareClientId)||null),
   };
 }
+// Set once the server sends preferred_language (backend with the Phase 1 fields); until then a typed
+// language would be dropped on save, so its box stays hidden.
+var _contactFieldsSupported=false;
+function _syncContactFields(){
+  var b=document.getElementById('f_language'),box=b&&b.closest('.field');
+  if(box)box.style.display=_contactFieldsSupported?'':'none';
+}
 function dbRowToClient(row){
+  if(row&&row.preferred_language!==undefined)_contactFieldsSupported=true;
   var c={
     _id:row.id,
     f_firstName:row.first_name, f_mi:row.middle_initial, f_lastName:row.last_name,
@@ -534,6 +544,7 @@ function dbRowToClient(row){
     f_resSt:row.res_state, f_resCounty:row.res_county,
     f_sameAddress:!!row.same_address,
     f_billAddress:row.bill_address, f_billZip:row.bill_zip, f_billCity:row.bill_city,
+    f_addressPurpose:row.second_address_purpose, f_language:row.preferred_language,
     f_billSt:row.bill_state, f_billCounty:row.bill_county,
     f_planName:row.plan_name, f_planType:row.plan_type, f_planCarrier:row.plan_carrier, f_type:row.plan_network,
     f_level:row.plan_level, f_deductible:row.deductible, f_comoop:row.comoop,
@@ -1172,7 +1183,7 @@ var FIELDS=['firstName','mi','lastName','relation','marital','gender','tobacco',
   'resAddress','resZip','resCity','resSt','resCounty',
   'billAddress','billZip','billCity','billSt','billCounty',
   'phone','phoneExt','altPhone','altPhoneExt','email','email2',
-  'emergencyName','emergencyRelation','emergencyPhone',
+  'emergencyName','emergencyRelation','emergencyPhone','language',
   // No 'cvv' field or input: PCI-DSS prohibits storing the card verification value, and the tests pin
   // its absence. Do not add it back.
   'bankName','accountType','routing','account','accountName','cardType','cardNumber','cardExp',
@@ -1194,6 +1205,7 @@ function _clearOffListOptions(){
   document.querySelectorAll('select[id^="f_"] option[data-offlist]').forEach(function(o){o.parentNode.removeChild(o);});
 }
 function clearForm(){
+  _syncContactFields();
   clearFormDirty();
   try{_attachRecords(null);}catch(e){}
   _recordsStale=false;
@@ -1283,6 +1295,8 @@ function getFormData(){
   // no prefix. Only when an address is present.
   var atEl=document.getElementById('f_addressType');
   var at=atEl?atEl.value:'Mailing';
+  var hasSecond=!!(String(data.f_billAddress||'').replace(/^\[[A-Z]+\]\s*/i,'').trim()||String(data.f_billCity||'').trim()||String(data.f_billZip||'').trim());
+  data.f_addressPurpose=hasSecond?(at||'Mailing'):'';
   if(data.f_billAddress&&data.f_billAddress.trim()&&at&&at!=='Mailing'){
     // The tag is [BILL] or [BOTH]; "[BILLING]" (written by mistake before) is read the same.
     data.f_billAddress='['+(at==='Both'?'BOTH':'BILL')+'] '+data.f_billAddress.replace(/^\[(BILL(?:ING)?|BOTH|MAIL(?:ING)?)\]\s*/i,'');
@@ -1295,6 +1309,7 @@ function getFormData(){
 function setFormData(data){
   FIELDS.forEach(function(f){var el=document.getElementById('f_'+f);if(!el||data['f_'+f]===undefined)return;if(el.type==='checkbox')el.checked=data['f_'+f]===true||data['f_'+f]==='true';else if(el.tagName==='SELECT'&&f!=='resCounty'&&f!=='billCounty')_setSelectValue(el,data['f_'+f]);else if(el.type==='date')el.value=_isoDate(data['f_'+f])||data['f_'+f]||'';else el.value=data['f_'+f]||'';});
   syncExtVisibility(); // reveal the Ext box only when this client actually has one
+  _syncContactFields();
   document.getElementById('membersContainer').innerHTML='';
   if(data.members&&data.members.length)data.members.forEach(function(m){addMemberRow(m);});
   document.getElementById('doctorsContainer').innerHTML='';
@@ -1327,6 +1342,8 @@ function setFormData(data){
     } else {
       atEl.value='Mailing';
     }
+    // The purpose field, where the server keeps one, wins over the tag.
+    if(['Mailing','Billing','Both'].indexOf(data.f_addressPurpose)>=0)atEl.value=data.f_addressPurpose;
     updateMailingTitle();
   }
   // Unpack packed status prefix in notes and drive the Status dropdown.
@@ -2043,11 +2060,13 @@ function renderRecordView(row){
 
   // Address & contact
   var bill=_rvText(c.f_billAddress),bm=bill.match(/^\[(BILL(?:ING)?|BOTH|MAIL(?:ING)?)\]\s*(.*)$/i);
-  var purpose=bm?(bm[1].toUpperCase().indexOf('BILL')===0?'Billing':bm[1].toUpperCase()==='BOTH'?'Billing & mailing':'Mailing'):'Mailing';
+  var tagged=bm?(bm[1].toUpperCase().indexOf('BILL')===0?'Billing':bm[1].toUpperCase()==='BOTH'?'Both':'Mailing'):'Mailing';
+  var purpose={Mailing:'Mailing',Billing:'Billing',Both:'Billing & mailing'}[c.f_addressPurpose||tagged]||'Mailing';
   var addr=function(a,city,st,zip){return [_rvText(a),[_rvText(city),[_rvText(st),_rvText(zip)].filter(Boolean).join(' ')].filter(Boolean).join(', ')].filter(Boolean).join(', ');};
   var contact=[_rvField('Residential address',addr(c.f_resAddress,c.f_resCity,c.f_resSt,c.f_resZip),{wide:true}),_rvField('County',c.f_resCounty)];
   if(bill||c.f_billCity||c.f_billZip)contact.push(_rvField(purpose+' address',addr(bm?bm[2]:bill,c.f_billCity,c.f_billSt,c.f_billZip),{wide:true}),_rvField('County',c.f_billCounty));
   var ph=function(n,x){n=_rvText(n);return n&&_rvText(x)?n+' ext. '+_rvText(x):n;};
+  if(_contactFieldsSupported)contact.push(_rvField('Preferred language',c.f_language));
   contact.push(_rvField('Phone',ph(c.f_phone,c.f_phoneExt)),_rvField('Alt phone',ph(c.f_altPhone,c.f_altPhoneExt)),_rvField('Email',c.f_email),_rvField('Email 2',c.f_email2),
     _rvField('Emergency contact',[_rvText(c.f_emergencyName),_rvText(c.f_emergencyRelation)?'('+_rvText(c.f_emergencyRelation)+')':''].filter(Boolean).join(' ')),_rvField('Emergency phone',c.f_emergencyPhone));
   out.push(_rvSection('contact','Address & contact',_rvGrid(contact)));
@@ -2843,6 +2862,12 @@ function bundledCounties(zip){
   if(typeof ZIP_COUNTIES==='undefined')return null;
   var v=ZIP_COUNTIES[zip];if(!v)return null;
   return v.split('|').map(function(s){return s.trim();}).filter(Boolean);
+}
+// ZIP or ZIP+4, shown as 12345-6789 while typing.
+function formatZip(el){
+  var d=String(el.value||'').replace(/\D/g,'').slice(0,9);
+  var v=d.length>5?d.slice(0,5)+'-'+d.slice(5):d;
+  if(v!==el.value)el.value=v;
 }
 function _zip5(v){var d=String(v||'').replace(/\D/g,'');return (d.length===5||d.length===9)?d.slice(0,5):'';}
 function lookupZip(el,prefix,forRef){

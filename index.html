@@ -365,7 +365,7 @@
             <div class="form-section-title">Residential Address</div>
             <div class="fg g4" style="margin-bottom:8px;">
               <div class="field autocomplete-wrap" style="grid-column:span 2;"><label>Address</label><input id="f_resAddress" autocomplete="off"></div>
-              <div class="field"><label>Zip</label><input id="f_resZip" oninput="lookupZip(this,'res',recordRef())"></div>
+              <div class="field"><label>Zip</label><input id="f_resZip" inputmode="numeric" maxlength="10" placeholder="12345 or 12345-6789" oninput="formatZip(this);lookupZip(this,'res',recordRef())"></div>
               <div class="field"><label>City</label><input id="f_resCity"></div>
             </div>
             <div class="fg g4">
@@ -374,9 +374,11 @@
               <div class="field"><label>Phone # <button type="button" class="ext-toggle" id="extToggle_phone" onclick="toggleExt('phone')" title="Add extension" aria-label="Add phone extension">+</button></label><div class="phone-row"><input id="f_phone" placeholder="(XXX) XXX-XXXX" oninput="formatPhone(this)"><input id="f_phoneExt" class="ext-input" placeholder="Ext" maxlength="8" autocomplete="off" style="display:none;"></div></div>
               <div class="field"><label>Alt Phone # <button type="button" class="ext-toggle" id="extToggle_altPhone" onclick="toggleExt('altPhone')" title="Add extension" aria-label="Add alt phone extension">+</button></label><div class="phone-row"><input id="f_altPhone" placeholder="(XXX) XXX-XXXX" oninput="formatPhone(this)"><input id="f_altPhoneExt" class="ext-input" placeholder="Ext" maxlength="8" autocomplete="off" style="display:none;"></div></div>
             </div>
-            <div class="fg g2" style="margin-top:8px;">
+            <div class="fg g3" style="margin-top:8px;">
               <div class="field autocomplete-wrap"><label>Email</label><input id="f_email" type="text" autocomplete="off" oninput="emailAC(this)"><div class="autocomplete-list"></div></div>
               <div class="field autocomplete-wrap"><label>Email 2</label><input id="f_email2" type="text" autocomplete="off" oninput="emailAC(this)"><div class="autocomplete-list"></div></div>
+              <div class="field"><label>Preferred Language</label><input id="f_language" list="languageOptions" maxlength="50" placeholder="Select or type..." autocomplete="off">
+                <datalist id="languageOptions"><option value="English"><option value="Spanish"><option value="Arabic"><option value="Bengali"><option value="Albanian"><option value="Vietnamese"><option value="Chinese"></datalist></div>
             </div>
           </div>
 
@@ -396,7 +398,7 @@
               </div>
               <div class="fg g4" style="margin-bottom:8px;">
                 <div class="field autocomplete-wrap" style="grid-column:span 2;"><label>Address</label><input id="f_billAddress" autocomplete="off"></div>
-                <div class="field"><label>Zip</label><input id="f_billZip" oninput="lookupZip(this,'bill',recordRef())"></div>
+                <div class="field"><label>Zip</label><input id="f_billZip" inputmode="numeric" maxlength="10" placeholder="12345 or 12345-6789" oninput="formatZip(this);lookupZip(this,'bill',recordRef())"></div>
                 <div class="field"><label>City</label><input id="f_billCity"></div>
               </div>
               <div class="fg g2">
