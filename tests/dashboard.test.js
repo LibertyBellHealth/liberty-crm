@@ -126,3 +126,17 @@ test('loading the client list decides it from what the server sends', async () =
   w.loadClients(); for (let i = 0; i < 6; i++) await tick();
   assert.strictEqual(w.eval('_dashSupported'), true);
 });
+
+test('switching pages hides the dashboard (the real page switcher)', () => {
+  const w = loadApp();
+  resetStorage(w);
+  const ids = w.eval('VIEWS').concat(['viewDashboard']);
+  if (!w.document.querySelector('.main')) w.document.body.insertAdjacentHTML('beforeend', '<div class="main"></div>');
+  ids.forEach((id) => { if (!w.document.getElementById(id)) w.document.body.insertAdjacentHTML('beforeend', '<div id="' + id + '"></div>'); });
+  w.document.getElementById('viewDashboard').style.display = '';
+  w.eval('_setDashSupported(false)');
+  assert.strictEqual(w.document.getElementById('viewDashboard').style.display, 'none', 'older server: clients page only');
+  assert.strictEqual(w.document.getElementById('viewClients').style.display, 'block');
+  w.eval('_setDashSupported(true); showView("dashboard"); showView("clients")');
+  assert.strictEqual(w.document.getElementById('viewDashboard').style.display, 'none');
+});

@@ -169,7 +169,7 @@ function resetSessionTimer(){
 // so a key added later is covered automatically; the rest comes back from AppSettings.
 // crm_todos is a temporary exception: until migrateLegacyTodos hands it to the server it is the only
 // copy of the agent's tasks. The migration deletes it once the server accepts every row.
-var _KEEP_ON_SIGNOUT = /(_col_widths|_page_size|_collapsed)$|^crm_display_name$|^crm_report_columns$|^crm_todos$/;
+var _KEEP_ON_SIGNOUT = /(_col_widths|_page_size|_collapsed)$|^crm_display_name$|^crm_report_columns$|^crm_todos$|^lch_client_cols$/;
 function clearCRMStorage() {
   try {
     Object.keys(localStorage)
@@ -609,7 +609,7 @@ function loadClients(){
     _lastClientsFetch=Date.now();
     // If any filter is currently active, re-run it against the new data so state is preserved
     var anyFilter=false;
-    ['searchInput','searchSSN4','filterAgent','filterPlan','filterSpecial','filterRenewed','filterLeadSource'].forEach(function(id){
+    ['searchInput','searchSSN4','filterAgent','filterPlan','filterSpecial','filterRenewed','filterLeadSource','filterStatus'].forEach(function(id){
       var el=document.getElementById(id);if(el&&el.value)anyFilter=true;
     });
     if(anyFilter)filterClients();else renderClientTable(clients);
@@ -659,7 +659,7 @@ function deleteClientAPI(id,version){
     .then(_apiOk);
 }
 
-var VIEWS=['viewClients','viewNew','viewForm','viewRecord','viewImport','viewReports','viewCarriers','viewAdvSearch','viewTodo','viewSettings','viewRecent'];
+var VIEWS=['viewDashboard','viewClients','viewNew','viewForm','viewRecord','viewImport','viewReports','viewCarriers','viewAdvSearch','viewTodo','viewSettings','viewRecent'];
 function showView(v){
   // Guard against leaving the edit form with unsaved changes
   var form=document.getElementById('viewForm');
@@ -1096,6 +1096,57 @@ document.addEventListener('visibilitychange',function(){
   }
 });
 
+// ── Clients list (Phase 4, slice 2) ──────────────────────────────────────────────────────────────
+// A typed birthday in the usual forms (03/04/2001, 3/4/2001, 2001-03-04) as YYYY-MM-DD, else ''.
+function _searchDate(q){
+  var t=String(q||'').trim(),m;
+  if((m=t.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/)))return m[3]+'-'+m[1].padStart(2,'0')+'-'+m[2].padStart(2,'0');
+  if((m=t.match(/^(\d{4})-(\d{2})-(\d{2})$/)))return t;
+  return '';
+}
+function _dobIso(v){var p=dobParts(v);return p?p.y+'-'+String(p.m).padStart(2,'0')+'-'+String(p.d).padStart(2,'0'):'';}
+// The household member a search finds (by name or birthday), shown as "Household: …" under the client.
+function memberMatch(c,q){
+  q=String(q||'').trim().toLowerCase();if(!q)return null;
+  var day=_searchDate(q);
+  var hit=(c.household||[]).filter(function(m){
+    var nm=((m.first_name||'')+' '+(m.last_name||'')).trim().toLowerCase();
+    return day?_dobIso(m.dob)===day:(nm&&nm.indexOf(q)!==-1);
+  })[0];
+  if(!hit)return null;
+  return {name:((hit.first_name||'')+' '+(hit.last_name||'')).trim()||'A household member',relation:hit.relation||''};
+}
+function _memberNote(c,q){var m=memberMatch(c,q);return m?'Household: '+m.name+(m.relation?' ('+m.relation+')':''):'';}
+// Optional columns on the clients list, remembered on this computer.
+var CLIENT_EXTRA_COLS=[
+  {key:'status',label:'Status',dflt:true,val:function(c){return clientStatus(c);}},
+  {key:'carrier',label:'Carrier',val:function(c){return c.f_planCarrier||'';}},
+  {key:'leadSource',label:'Lead Source',val:function(c){return c.f_leadSource||'';}},
+  {key:'leadDate',label:'Lead Date',val:function(c){return c.f_leadDate?_rvDate(String(c.f_leadDate).slice(0,10)):'';}},
+  {key:'city',label:'City',val:function(c){return c.f_resCity||'';}},
+  {key:'effective',label:'Health Effective',val:function(c){return c.f_healthEffective?_rvDate(String(c.f_healthEffective).slice(0,10)):'';}}
+];
+function clientExtraCols(){
+  var saved=null;try{saved=JSON.parse(localStorage.getItem('lch_client_cols')||'null');}catch(e){}
+  return CLIENT_EXTRA_COLS.filter(function(x){return Array.isArray(saved)?saved.indexOf(x.key)>=0:!!x.dflt;});
+}
+function toggleClientCol(key,on){
+  var keys=clientExtraCols().map(function(x){return x.key;}).filter(function(k){return k!==key;});
+  if(on)keys.push(key);
+  try{localStorage.setItem('lch_client_cols',JSON.stringify(keys));}catch(e){}
+  renderClientTable(_clientFilteredCache||clients.slice());
+}
+function renderClientColMenu(){
+  var m=document.getElementById('clientColMenu');if(!m)return;
+  var on=clientExtraCols().map(function(x){return x.key;});
+  m.innerHTML=CLIENT_EXTRA_COLS.map(function(x){
+    return '<label><input type="checkbox" data-col-toggle="'+x.key+'"'+(on.indexOf(x.key)>=0?' checked':'')+'> '+escHtml(x.label)+'</label>';
+  }).join('');
+}
+document.addEventListener('change',function(e){
+  var t=e.target;if(!t||!t.getAttribute||!t.hasAttribute('data-col-toggle'))return;
+  toggleClientCol(t.getAttribute('data-col-toggle'),t.checked);
+});
 function renderClientTable(data){
   var tbody=document.getElementById('clientTableBody');tbody.innerHTML='';
 
@@ -1106,6 +1157,13 @@ function renderClientTable(data){
   var headers=document.querySelectorAll('#clientTable thead th.sortable');
   headers.forEach(function(h){h.classList.remove('sort-asc','sort-desc');if(h.dataset.sortkey===_clientSort.key)h.classList.add(_clientSort.dir==='asc'?'sort-asc':'sort-desc');});
   applyClientColWidths();
+  var extra=clientExtraCols();
+  var headRow=document.querySelector('#clientTable thead tr');
+  if(headRow){
+    headRow.querySelectorAll('th.extra-col').forEach(function(th){th.remove();});
+    extra.forEach(function(x){var th=document.createElement('th');th.className='extra-col';th.textContent=x.label;headRow.appendChild(th);});
+  }
+  var q=((document.getElementById('searchInput')||{}).value||'');
 
   // Pagination — slice to current page
   var totalMatched=data.length;
@@ -1151,7 +1209,8 @@ function renderClientTable(data){
     var renewedDotClass=renewedRaw==='2026 Renewed'||renewedRaw.indexOf('Renewed')===0?'renewed':(renewedRaw==='Not Renewed'?'notrenewed':'');
     var renewedCell=renewedRaw?'<span class="status-inline"><span class="status-dot '+renewedDotClass+'"></span>'+escHtml(renewedRaw)+'</span>':'';
     tr.innerHTML='<td><input type="checkbox" class="row-cb" data-id="'+escHtml(c._id)+'" onchange="updateBulkBtn()"></td>'+
-      '<td><span class="client-name-link link-plain" onclick="editClient(\''+escJsAttr(c._id)+'\')">'+escHtml(((c.f_firstName||'')+' '+(c.f_lastName||'')).trim())+'</span></td>'+
+      '<td><span class="client-name-link link-plain" onclick="editClient(\''+escJsAttr(c._id)+'\')">'+escHtml(((c.f_firstName||'')+' '+(c.f_lastName||'')).trim())+'</span>'+
+        (_memberNote(c,q)?'<div class="member-hit">'+escHtml(_memberNote(c,q))+'</div>':'')+'</td>'+
       '<td>'+escHtml(c.f_dob)+'</td>'+
       '<td>'+escHtml(phone)+(phone?'<a href="tel:'+escHtml(phone)+'" class="icon-btn" title="Call">'+SVG_PHONE+'</a><button class="icon-btn" onclick="copyText(\''+escJsAttr(phone)+'\',this)" title="Copy">'+SVG_COPY+'</button>':'')+'</td>'+
       '<td>'+escHtml(email)+(email?'<a href="mailto:'+escHtml(email)+'" class="icon-btn" title="Email">'+SVG_MAIL+'</a><button class="icon-btn" onclick="copyText(\''+escJsAttr(email)+'\',this)" title="Copy">'+SVG_COPY+'</button>':'')+'</td>'+
@@ -1160,6 +1219,7 @@ function renderClientTable(data){
       '<td>'+escHtml(moneyShow(c.f_premium))+'</td>'+
       '<td>'+escHtml(c.f_agent)+'</td>'+
       '<td>'+renewedCell+'</td>'+
+      extra.map(function(x){return '<td class="extra-col">'+escHtml(x.val(c))+'</td>';}).join('')+
 '';
     tbody.appendChild(tr);
   });
@@ -1176,9 +1236,16 @@ function filterClients(){
   var special=document.getElementById('filterSpecial').value;
   var renewed=document.getElementById('filterRenewed').value;
   var leadSource=document.getElementById('filterLeadSource').value;
+  var status=(document.getElementById('filterStatus')||{}).value||'';
   var yr=new Date().getFullYear();
+  var day=_searchDate(q);
   var filtered=clients.filter(function(c){
-    if(q){var nm=((c.f_firstName||'')+' '+(c.f_lastName||'')).toLowerCase();var em=(c.f_email||'').toLowerCase();if(!nm.includes(q)&&!phoneMatches(c,q)&&!em.includes(q))return false;}
+    if(q){
+      var nm=((c.f_firstName||'')+' '+(c.f_lastName||'')).toLowerCase();var em=(c.f_email||'').toLowerCase();
+      var own=day?_dobIso(c.f_dob)===day:(nm.includes(q)||phoneMatches(c,q)||em.includes(q));
+      if(!own&&!memberMatch(c,q))return false;
+    }
+    if(status&&clientStatus(c)!==status)return false;
     if(ssn4){var l4=(c.f_ssnLast4||c.f_ssn||'').replace(/\D/g,'').slice(-4);if(l4!==ssn4)return false;}
     var norm=function(v){return (v||'').toString().trim().toLowerCase();};
     if(agent&&norm(c.f_agent)!==norm(agent))return false;
@@ -1204,7 +1271,7 @@ function filterClients(){
 }
 function clearFilters(){
   document.getElementById('searchInput').value='';document.getElementById('searchSSN4').value='';
-  ['filterAgent','filterPlan','filterSpecial','filterRenewed','filterLeadSource'].forEach(function(id){document.getElementById(id).value='';});
+  ['filterAgent','filterPlan','filterSpecial','filterRenewed','filterLeadSource','filterStatus'].forEach(function(id){var el=document.getElementById(id);if(el)el.value='';});
   _clientFilteredCache=clients.slice();
   _clientPage=1;
   renderClientTable(_clientFilteredCache);
@@ -4055,6 +4122,9 @@ function _searchClients(q){
   return (clients||[]).filter(function(c){
     if(!q)return true;
     if(phoneMatches(c,q))return true;
+    var day=_searchDate(q);
+    if(day&&_dobIso(c.f_dob)===day)return true;
+    if(memberMatch(c,q))return true;
     var hay=[
       (c.f_firstName||'')+' '+(c.f_lastName||''),
       c.f_phone||'',c.f_email||'',c.f_dob||'',
@@ -4064,10 +4134,11 @@ function _searchClients(q){
   }).slice(0,10);
 }
 // Shared result-row markup. hoverJs runs on mouseenter to move the active index.
-function _searchRowsHtml(results,activeIdx,hoverFn,pickFn){
+function _searchRowsHtml(results,activeIdx,hoverFn,pickFn,q){
   return results.map(function(c,i){
     var name=((c.f_firstName||'')+' '+(c.f_lastName||'')).trim()||'Unnamed';
-    var sub=[c.f_phone,c.f_email,c.f_dob].filter(Boolean).join(' · ');
+    var note=_memberNote(c,q);
+    var sub=[note,c.f_phone,c.f_email,c.f_dob].filter(Boolean).join(' · ');
     var meta=[c.f_planType,c.f_planCarrier,c.f_agent].filter(Boolean).join(' · ');
     return '<div class="qs-row" data-id="'+escHtml(c._id)+'" onmouseenter="'+hoverFn+'('+i+')" onmousedown="'+pickFn+'()" style="padding:9px 14px;cursor:pointer;border-bottom:1px solid #f0f3f7;'+(i===activeIdx?'background:var(--accent-tint);':'')+'">'+
       '<div style="font-weight:600;font-size:13px;color:var(--text);">'+escHtml(name)+'</div>'+
@@ -4097,7 +4168,7 @@ function renderQuickSearch(){
     box.innerHTML='<div style="padding:24px;text-align:center;color:var(--text-muted);font-size:13px;">'+(q.trim()?'No clients match "'+escHtml(q.trim())+'"':'Start typing to search '+(clients.length||0)+' clients')+'</div>';
     return;
   }
-  box.innerHTML=_searchRowsHtml(results,_quickSearchIdx,'_qsHover','pickQuickSearch');
+  box.innerHTML=_searchRowsHtml(results,_quickSearchIdx,'_qsHover','pickQuickSearch',q);
 }
 function pickQuickSearch(){
   var c=_searchClients(document.getElementById('quickSearchInput').value)[_quickSearchIdx];
@@ -4123,7 +4194,7 @@ function renderTopSearch(){
   if(_topSearchIdx>=results.length)_topSearchIdx=Math.max(0,results.length-1);
   box.style.display='block';
   box.innerHTML=results.length
-    ? _searchRowsHtml(results,_topSearchIdx,'_tsHover','pickTopSearch')
+    ? _searchRowsHtml(results,_topSearchIdx,'_tsHover','pickTopSearch',q)
     : '<div style="padding:20px;text-align:center;color:var(--text-muted);font-size:13px;">No clients match "'+escHtml(q)+'"</div>';
 }
 function pickTopSearch(){
