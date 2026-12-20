@@ -2045,6 +2045,132 @@ document.addEventListener('click',function(e){
   if(pc){e.preventDefault();recordPlanChange(pc.getAttribute('data-plan-change'),pc.getAttribute('data-plan-line'));}
 });
 
+// ── Needs information, Print / Save PDF, quick lead (Phase 3, slice 7) ──────────────────────────
+// What an application still lacks, as a hint on the read view. It never blocks saving (owner brief).
+var _NEEDS_STATUSES=['Active','Pending'];
+function _needsInfo(row,c){
+  if(_NEEDS_STATUSES.indexOf(clientStatus(c))<0)return [];   // a lost or cancelled client needs nothing
+  var need=[],add=function(label,jump){need.push({label:label,jump:jump});};
+  if(!_rvText(c.f_dob))add('Date of birth','household');
+  if(!_rvText(row.ssn))add('SSN','household');
+  (row.members||[]).forEach(function(m){
+    var nm=[m.first_name,m.last_name].map(_rvText).filter(Boolean).join(' ')||'a household member';
+    if(!_rvText(m.dob))add('Date of birth for '+nm,'household');
+  });
+  if(!_rvText(c.f_phone)&&!_rvText(c.f_email))add('Phone or email','contact');
+  if(!_rvText(c.f_resAddress)||!_rvText(c.f_resZip))add('Residential address','contact');
+  var plans=Array.isArray(row.plans)?row.plans:null;
+  if(plans){
+    var h=plans.filter(function(p){return p.line==='Health';})[0];
+    if(!h)add('Health plan','coverage');
+    else if(!_rvText(h.effective_date))add('Health plan effective date','coverage');
+  }
+  if(!_rvText(row.account_num)&&!_rvText(row.card_number))add('Payment method (bank or card)','payment');
+  if(!_rvText(c.f_agent))add('Agent','dates');
+  if(!_rvText(c.f_leadSource))add('Lead source','lead');
+  return need;
+}
+function _rvNeedsHtml(row,c){
+  var n=_needsInfo(row,c);
+  if(!n.length)return '';
+  return '<div class="rv-needs" role="note"><b>Needs information:</b> '+n.map(function(x){
+    return '<a href="#" data-jump="'+escHtml(x.jump)+'">'+escHtml(x.label)+'</a>';
+  }).join(', ')+'</div>';
+}
+
+// Print / Save PDF: the application's order on two pages, without SSNs or payment details (owner brief).
+// Built from the read view's record, which only ever holds masked values; those are left out too.
+function _prRow(label,value){var v=_rvText(value);return '<tr><th>'+escHtml(label)+'</th><td>'+(v?escHtml(v):'')+'</td></tr>';}
+function _prTable(rows){return '<table class="pr-grid">'+rows.join('')+'</table>';}
+function _prSection(title,inner){return '<section class="pr-sec"><h3>'+escHtml(title)+'</h3>'+inner+'</section>';}
+function buildPrintHtml(row){
+  var c=dbRowToClient(row);
+  var name=((c.f_firstName||'')+' '+(c.f_lastName||'')).trim()||'Client';
+  var plans=Array.isArray(row.plans)?row.plans:[];
+  var health=plans.filter(function(p){return p.line==='Health';})[0]||{};
+  var others=plans.filter(function(p){return p.line!=='Health';});
+  var p1=[],p2=[];
+  p1.push('<header class="pr-head"><h2>'+escHtml(name)+'</h2><div>'+escHtml(clientStatus(c))+' · Printed '+escHtml(_rvDate(fmtToday()))+'</div></header>');
+  p1.push(_prSection('Lead',_prTable([_prRow('Lead source',c.f_leadSource),_prRow('Lead date',_rvDate(c.f_leadDate))])));
+  p1.push(_prSection('Health plan',_prTable([_prRow('Plan',health.plan_name),_prRow('Carrier',health.carrier),_prRow('Type',health.plan_type),
+    _prRow('Level',health.metal_level),_prRow('Deductible',_rvMoney(health.deductible)),_prRow('Out-of-pocket max',_rvMoney(health.moop)),
+    _prRow('Total premium',_rvMoney(health.total_premium)),_prRow('Subsidy',_rvMoney(health.subsidy)),_prRow('Premium (client)',_rvMoney(health.premium))])));
+  if(c.f_medicareNum||c.f_medicaid)p1.push(_prSection('Medicare / Medicaid',_prTable([_prRow('Medicare #',c.f_medicareNum),
+    _prRow('Part A',_rvDate(c.f_medicareA)),_prRow('Part B',_rvDate(c.f_medicareB)),_prRow('Medicaid #',c.f_medicaid)])));
+  p1.push(_prSection('Other plans',others.length?'<table class="pr-list"><tr><th>Plan</th><th>Carrier</th><th>Name</th><th>Premium</th></tr>'+others.map(function(p){
+    return '<tr><td>'+escHtml(_rvText(p.line))+'</td><td>'+escHtml(_rvText(p.carrier))+'</td><td>'+escHtml(_rvText(p.plan_name))+'</td><td>'+escHtml(_rvMoney(p.premium))+'</td></tr>';
+  }).join('')+'</table>':'<p>None.</p>'));
+  var people=[{first_name:c.f_firstName,last_name:c.f_lastName,relation:'Applicant',dob:c.f_dob,gender:c.f_gender,married:c.f_marital,tobacco:c.f_tobacco,height:c.f_height,weight:c.f_weight,insured:c.f_insured}]
+    .concat(row.members||[]);
+  p1.push(_prSection('Household ('+people.length+')','<table class="pr-list"><tr><th>Name</th><th>Relation</th><th>DOB</th><th>Age</th><th>Gender</th><th>Married</th><th>Tobacco</th><th>Height</th><th>Weight</th><th>Insured</th></tr>'+
+    people.map(function(p){var a=ageFromDob(p.dob);return '<tr>'+[[p.first_name,p.last_name].map(_rvText).filter(Boolean).join(' '),p.relation,_rvDate(p.dob),a!=null?a:'',p.gender,p.married,p.tobacco,p.height,p.weight,p.insured]
+      .map(function(v){return '<td>'+escHtml(_rvText(v))+'</td>';}).join('')+'</tr>';}).join('')+'</table>'));
+  var bill=_rvText(c.f_billAddress).replace(/^\[[A-Z]+\]\s*/i,'');
+  var addr=function(a,city,st,zip){return [_rvText(a),[_rvText(city),[_rvText(st),_rvText(zip)].filter(Boolean).join(' ')].filter(Boolean).join(', ')].filter(Boolean).join(', ');};
+  p1.push(_prSection('Address & contact',_prTable([_prRow('Residential address',addr(c.f_resAddress,c.f_resCity,c.f_resSt,c.f_resZip)),_prRow('County',c.f_resCounty),
+    _prRow('Second address',bill||c.f_billCity?addr(bill,c.f_billCity,c.f_billSt,c.f_billZip):''),_prRow('Phone',c.f_phone),_prRow('Alt phone',c.f_altPhone),
+    _prRow('Email',c.f_email),_prRow('Emergency contact',[_rvText(c.f_emergencyName),_rvText(c.f_emergencyPhone)].filter(Boolean).join(' · '))])));
+  p1.push(_prSection('Agent',_prTable([_prRow('Agent',c.f_agent),_prRow('Submitted by',c.f_submittedBy),_prRow('Application date',_rvDate(c.f_date))])));
+  p1.push('<p class="pr-omit">SSNs and bank and card details are not printed.</p>');
+
+  p2.push(_prSection('Dates & totals',_prTable([_prRow('Health pay date',_rvDate(health.pay_date||c.f_healthPayDate)),
+    _prRow('Health effective',_rvDate(health.effective_date||c.f_healthEffective)),_prRow('Total monthly',c.f_totalMonthly)])));
+  var inc=[_prRow('Primary occupation / employer',c.f_primaryEmployer),_prRow('Primary income',c.f_primaryIncome),
+    _prRow('Spouse occupation / employer',c.f_spouseEmployer),_prRow('Spouse income',c.f_spouseIncome)];
+  [1,2,3].forEach(function(i){if(c['f_otherIncome'+i]||c['f_otherIncomeAmt'+i])inc.push(_prRow('Other income: '+_rvText(c['f_otherIncome'+i]),c['f_otherIncomeAmt'+i]));});
+  inc.push(_prRow('Total income',c.f_totalIncome));
+  p2.push(_prSection('Income',_prTable(inc)));
+  var docs=(c.doctors||[]).map(function(d){return [d.name,d.specialty].map(_rvText).filter(Boolean).join(' · ');}).filter(Boolean);
+  var meds=(c.meds||[]).map(function(m){return [m.name,m.mg,m.frequency].map(_rvText).filter(Boolean).join(' · ');}).filter(Boolean);
+  p2.push(_prSection('Doctors',docs.length?'<ul>'+docs.map(function(x){return '<li>'+escHtml(x)+'</li>';}).join('')+'</ul>':'<p>None.</p>'));
+  p2.push(_prSection('Medications',meds.length?'<ul>'+meds.map(function(x){return '<li>'+escHtml(x)+'</li>';}).join('')+'</ul>':'<p>None.</p>'));
+  var notes=clientNotesText(c);
+  p2.push(_prSection('Notes',notes.trim()?'<div class="pr-notes">'+escHtml(notes)+'</div>':'<p>None.</p>'));
+  return '<div class="pr-page">'+p1.join('')+'</div><div class="pr-page pr-page2">'+p2.join('')+'</div>';
+}
+function printRecord(){
+  var row=_recordViewRow;
+  if(!row||editingId==null)return;
+  var area=document.getElementById('printArea');
+  if(!area){area=document.createElement('div');area.id='printArea';document.body.appendChild(area);}
+  area.innerHTML=buildPrintHtml(row);
+  var c=dbRowToClient(row);
+  try{addAuditEntry(_auditName(c),'Printed / saved the application as PDF (no SSN or payment details)',editingId);}catch(e){}
+  document.body.classList.add('printing');
+  var done=function(){document.body.classList.remove('printing');area.innerHTML='';window.removeEventListener('afterprint',done);};
+  window.addEventListener('afterprint',done);
+  try{window.print();}catch(e){done();}
+}
+
+// Quick lead: a name and a way to reach them, saved as a Pending client through the normal Save.
+function openQuickLead(){
+  var m=document.getElementById('quickLeadModal');if(!m)return;
+  m.querySelectorAll('input,textarea').forEach(function(el){el.value='';});
+  var ag=document.getElementById('ql_agent'),fa=document.getElementById('f_agent');
+  if(ag&&fa){ag.innerHTML=fa.innerHTML;ag.value=fa.options[0]?fa.options[0].value:'';}
+  m.style.display='flex';
+  var f=document.getElementById('ql_first');if(f)f.focus();
+}
+function closeQuickLead(){var m=document.getElementById('quickLeadModal');if(m)m.style.display='none';}
+function saveQuickLead(){
+  var v=function(id){var e=document.getElementById(id);return e?e.value.trim():'';};
+  var first=v('ql_first'),last=v('ql_last');
+  if(!first&&!last){toast('Add a name first.','info');return;}
+  var vals={f_firstName:first,f_lastName:last,f_phone:v('ql_phone'),f_email:v('ql_email'),f_leadSource:v('ql_source'),f_agent:v('ql_agent'),f_notes:v('ql_note')};
+  closeQuickLead();
+  startNewApp('health');
+  Object.keys(vals).forEach(function(id){
+    var el=document.getElementById(id);if(!el||!vals[id])return;
+    if(el.tagName==='SELECT')_setSelectValue(el,vals[id]);else el.value=vals[id];
+  });
+  try{formatPhone(document.getElementById('f_phone'));}catch(e){}
+  var st=document.getElementById('f_status');if(st)st.value='Pending';
+  var ld=document.getElementById('f_leadDate');if(ld&&!ld.value)ld.value=fmtToday();
+  try{toggleReferredBy();}catch(e){}
+  markFormDirty();
+  saveClient();
+}
+
 // ── Read view (Phase 3, slice 1) ─────────────────────────────────────────────
 // Opening a client shows the application read-only, in the order of the paper application, with
 // click-to-copy. Sensitive values arrive masked (GET ?masked=1) and are copied one at a time through
@@ -2163,8 +2289,10 @@ function renderRecordView(row){
       '<span class="rv-status rv-status-'+escHtml(status.toLowerCase())+'">'+escHtml(status)+'</span>'+
       '<span class="rv-sub">'+[age!=null?('Age '+age):'',_rvText(c.f_phone),_rvText(c.f_agent)?('Agent: '+c.f_agent):''].filter(Boolean).map(escHtml).join(' · ')+'</span></div>'+
     '<div class="rv-actions"><button class="btn btn-blue" onclick="editRecord()">Edit application</button>'+
+      '<button class="btn" onclick="printRecord()" title="Prints without SSNs or bank and card details">Print / Save PDF</button>'+
       '<button class="btn" onclick="showView(\'clients\')">Back to clients</button></div>'+
     '<nav class="rv-jump">'+RV_SECTIONS.map(function(s){return '<a href="#" data-jump="'+s[0]+'">'+escHtml(s[1])+'</a>';}).join('')+'</nav>'+
+    _rvNeedsHtml(row,c)+
   '</div>';
   var out=[head,'<div class="rv-body">'];
   if(row.records_error)out.push('<div class="rv-warn">'+escHtml(row.records_error)+'</div>');

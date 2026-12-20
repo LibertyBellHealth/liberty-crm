@@ -423,3 +423,23 @@ body{font-family:Arial,sans-serif;font-size:14px;background:#f4f6f9;color:#222;}
 .cl-note{white-space:pre-wrap;margin-top:2px;}
 .cl-remove{position:absolute;right:0;top:4px;font-size:11px;}
 .rv-plan-change{display:inline-block;margin:6px 0 2px;font-size:12px;}
+
+/* Needs information, Print / Save PDF (Phase 3, slice 7) */
+.rv-needs{margin-top:8px;padding:6px 10px;background:#fff8e6;border:1px solid #f1d48a;border-radius:6px;font-size:12px;color:#5c4400;}
+.rv-needs a{color:#5c4400;text-decoration:underline;}
+#printArea{display:none;}
+@media print{
+  body.printing > *:not(#printArea){display:none !important;}
+  body.printing #printArea{display:block;color:#000;font:11px/1.35 Arial,sans-serif;}
+  .pr-page2{break-before:page;page-break-before:always;}
+  .pr-head{display:flex;justify-content:space-between;align-items:baseline;border-bottom:2px solid #000;margin-bottom:8px;}
+  .pr-head h2{margin:0;font-size:18px;}
+  .pr-sec{break-inside:avoid;margin-bottom:8px;}
+  .pr-sec h3{font-size:12px;text-transform:uppercase;border-bottom:1px solid #999;margin:0 0 4px;}
+  .pr-grid{width:100%;border-collapse:collapse;}
+  .pr-grid th{text-align:left;font-weight:normal;color:#444;width:38%;padding:1px 6px 1px 0;}
+  .pr-list{width:100%;border-collapse:collapse;}
+  .pr-list th,.pr-list td{border:1px solid #bbb;padding:2px 4px;text-align:left;}
+  .pr-notes{white-space:pre-wrap;}
+  .pr-omit{font-style:italic;color:#444;}
+}
