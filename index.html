@@ -676,14 +676,38 @@
     <!-- CARRIERS VIEW -->
     <div id="viewCarriers" class="view-panel" style="display:none;">
       <div class="topbar">
-        <h2>Carrier Management</h2>
+        <h2>Carriers</h2>
         <button class="btn btn-blue" onclick="addCarrier()">+ Add Carrier</button>
       </div>
-      <div style="padding:16px;">
-        <div class="form-card">
-          <div class="form-section">
-            <div id="carrierList"></div>
-          </div>
+      <div class="cd-wrap">
+        <div class="cd-tools">
+          <input id="carrierSearch" placeholder="Search carriers, contacts, states, notes, plans…" oninput="renderCarriers()">
+          <label class="cd-check"><input type="checkbox" id="carrierShowInactive" onchange="renderCarriers()"> Show inactive</label>
+        </div>
+        <div id="carrierList"></div>
+        <p class="cd-hint">Active policies counts Active clients with a current plan from that carrier. Portal logins are never stored here.</p>
+      </div>
+    </div>
+
+    <div id="carrierModal" class="modal-backdrop" style="display:none;">
+      <div class="modal-card cd-modal">
+        <div class="modal-title" id="carrierModalTitle">Carrier</div>
+        <div class="cd-grid">
+          <label>Carrier name<input id="cm_name"></label>
+          <label>Broker support contact<input id="cm_contact"></label>
+          <label>Phone<input id="cm_phone"></label>
+          <label>Email<input id="cm_email" type="email"></label>
+          <label class="cd-wide">Portal link (https://…)<input id="cm_portal" placeholder="https://"></label>
+          <label>States (e.g. MI, OH)<input id="cm_states"></label>
+          <label class="cd-check"><input type="checkbox" id="cm_active"> Active</label>
+          <label class="cd-wide">Known plans (one per line)<textarea id="cm_plans" rows="4"></textarea></label>
+          <label class="cd-wide">Notes<textarea id="cm_notes" rows="2"></textarea></label>
+        </div>
+        <div id="cm_error" class="cd-error"></div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-red" id="cm_remove" onclick="removeCarrierFromModal()" style="margin-right:auto;">Remove</button>
+          <button type="button" class="btn" onclick="closeCarrierModal()">Cancel</button>
+          <button type="button" class="btn btn-blue" onclick="saveCarrierModal()">Save</button>
         </div>
       </div>
     </div>
@@ -974,13 +998,8 @@
             </div>
           </div>
           <div class="form-section">
-            <div class="form-section-title">Project / Campaign Codes</div>
-            <p style="font-size:11px;color:#666;margin-bottom:10px;">Track marketing campaigns or projects assigned to leads.</p>
-            <div id="projectCodeSettingsList" style="margin-bottom:10px;"></div>
-            <div style="display:flex;gap:8px;align-items:center;">
-              <input id="newProjectCodeInput" placeholder="e.g. Spring2026" style="padding:6px 10px;border:1px solid #ccc;border-radius:4px;font-size:12px;width:220px;" onkeydown="if(event.key==='Enter')addProjectCodeSetting()">
-              <button class="btn btn-blue" onclick="addProjectCodeSetting()">+ Add Code</button>
-            </div>
+            <div class="form-section-title">Carriers</div>
+            <p style="font-size:11px;color:#666;margin-bottom:10px;">Carriers, broker contacts, portal links and known plans live on the <a href="#" onclick="showView('carriers');return false;">Carriers page</a>.</p>
           </div>
           <div class="form-section">
             <div class="form-section-title">&#8593; Import CSV</div>
