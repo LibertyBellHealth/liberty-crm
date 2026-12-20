@@ -659,7 +659,7 @@ function deleteClientAPI(id,version){
     .then(_apiOk);
 }
 
-var VIEWS=['viewClients','viewNew','viewForm','viewRecord','viewImport','viewReports','viewCarriers','viewAdvSearch','viewTodo','viewSettings','viewRecent'];
+var VIEWS=['viewDashboard','viewClients','viewNew','viewForm','viewRecord','viewImport','viewReports','viewCarriers','viewAdvSearch','viewTodo','viewSettings','viewRecent'];
 function showView(v){
   // Guard against leaving the edit form with unsaved changes
   var form=document.getElementById('viewForm');
