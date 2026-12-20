@@ -189,7 +189,7 @@ function clearCRMStorage() {
   } catch (e) {}
 }
 
-var msalInstance=null,_apiTokenTimer=null,clients=[],editingId=null,csvHeaders=[],csvData=[],currentReportData=[],carriers=[];
+var msalInstance=null,_apiTokenTimer=null,clients=[],editingId=null,csvHeaders=[],csvData=[],carriers=[];
 
 // ── MSAL authentication ────────────────────────────────────────
 function initMSAL(){
@@ -586,6 +586,8 @@ function dbRowToClient(row){
   // The client list's household summary (names, relation, birthday) and whether a bank account is on file.
   if(Array.isArray(row.household))c.household=row.household;
   if(row.has_bank!==undefined)c.f_hasBank=!!row.has_bank;
+  if(Array.isArray(row.plans))c.plans=row.plans;
+  if(row.source_id)c.f_sourceId=row.source_id;
   if(row.created_at)c.f_created=row.created_at;
   // A list that can't be read shows as empty but is named in _unreadable, so the open blocks saving.
   c._unreadable=[];
@@ -685,6 +687,8 @@ function _doShowView(v){
   if(v==='form_edit'||v==='new')setTimeout(wireCopyableFields,50);
   if(v==='todo')renderTodos();
   if(v==='dashboard')renderDashboard();
+  if(v==='reports'){renderReportCards();loadSavedReports();}
+  if(v==='advSearch'){var nr=document.getElementById('navReports');if(nr)nr.classList.add('active');}
   if(v==='settings'){renderSettings();populateDefaultAgentSelect();}
   if(v==='advSearch')populateAdvSearchCarriers();
   if(v==='recent')renderRecentRecords();
@@ -3362,11 +3366,6 @@ function referrerBlur(){
   updateReferrerFieldState(el,!!canonical||_referrerPicked);
 }
 /* Count how many times each referrer appears — used by the top-referrers report card */
-function getReferrerCounts(){
-  var idx=buildReferrerIndex();
-  return Object.keys(idx).map(function(k){return{name:idx[k].name,count:idx[k].count};})
-    .sort(function(a,b){return b.count-a.count;});
-}
 function updateMemberCount(){document.getElementById('memberCount').textContent=document.querySelectorAll('.member-row-data').length+1;}
 function populateCountySel(sel,counties,savedVal){
   sel.innerHTML='';
@@ -3611,55 +3610,320 @@ function bulkDelete(){
   },{title:'Delete Clients',okText:'Delete '+ids.length});
 }
 
-function renderReportCards(){
-  var cards=[
-    {num:clients.length,label:'Total Clients',filter:'all'},
-    {num:clients.filter(function(c){return turnsThisYear(c.f_dob,65);}).length,label:'Turning 65 This Year',filter:'turning65'},
-    {num:clients.filter(function(c){return turnsThisYear(c.f_dob,26);}).length,label:'Turning 26 This Year',filter:'turning26'},
-    {num:clients.filter(function(c){return c.f_planType==='ACA/Marketplace';}).length,label:'ACA/Marketplace',filter:'aca'},
-    {num:clients.filter(function(c){return c.f_planType==='Medicare';}).length,label:'Medicare',filter:'medicare'},
-    {num:'$'+Math.round(clients.reduce(function(s,c){return s+(moneyNum(c.f_totalMonthly)||moneyNum(c.f_premium));},0)).toLocaleString(),label:'Total Monthly Premium',filter:'all'}
-  ];
-  var container=document.getElementById('reportCards');container.innerHTML='';
-  cards.forEach(function(card){var div=document.createElement('div');div.className='report-card';div.innerHTML='<div class="num">'+card.num+'</div><div class="lbl">'+card.label+'</div>';div.addEventListener('click',function(){runReport(card.filter,card.label);});container.appendChild(div);});
-  renderTopReferrersCard();
+// ── Reports (Phase 4, slice 4) ──────────────────────────────────────────────────────────────────
+// One spec drives the screen, the export and saved reports. Plan filters must all hold for the SAME plan.
+var REPORT_TEMPLATES=[['all','All clients'],['active','Active clients'],['pending','Pending applications'],['renewals','Not renewed (Active)'],
+  ['turn65','Turning 65 this year'],['turn26','Turning 26 this year'],['aca','ACA book of business'],['medicare','Medicare book of business'],['missing','Missing contact or active plan']];
+var REPORT_COLUMNS=[
+  ['name','Name'],['dob','DOB'],['phone','Phone'],['email','Email'],['planType','Plan type'],['planName','Plan name'],['carrier','Carrier'],
+  ['ancillary','Other plans'],['premium','Premium'],['subsidy','Subsidy'],['agent','Agent'],['status','Status'],['renewal','Renewal'],
+  ['effective','Effective date'],['city','City'],['state','State'],['county','County'],['zip','ZIP'],['language','Preferred language'],
+  ['leadSource','Lead source'],['referredBy','Referred by'],['milestones','Age milestones'],['matching','Matching plans'],['sourceId','AgencyBloc ID']];
+var REPORT_DEFAULT_COLUMNS=['name','phone','planType','carrier','agent','status','renewal'];
+var _PLAN_FILTERS=['planType','carrier','planName','policyStatus','from','to'];
+
+function _rlo(v){return String(v==null?'':v).trim().toLowerCase();}
+// Plans as the server sends them; a client the server sent none for falls back to its single health plan.
+function reportPlans(c){
+  // No plan rows at all (not even past ones) means a record not yet moved to plan rows: use its old plan fields.
+  if(Array.isArray(c.plans)&&c.plans.length)return c.plans;
+  if(!c.f_planName&&!c.f_planCarrier&&!c.f_planType)return [];
+  return [{line:'Health',carrier:c.f_planCarrier||'',plan_name:c.f_planName||'',coverage_type:c.f_planType||'',plan_type:c.f_type||'',
+    premium:moneyNum(c.f_premium)||null,subsidy:moneyNum(c.f_subsidy)||null,effective_date:_isoDay(c.f_healthEffective),removed_at:'',covered:['Applicant']}];
 }
-/* Show a small stacked list of top referrers with counts.
-   Sits next to the report cards so it's visible on the Reports page. */
-function renderTopReferrersCard(){
-  var container=document.getElementById('reportCards');if(!container)return;
-  var refs=getReferrerCounts();
-  if(!refs.length)return;
-  var top=refs.slice(0,5);
-  var div=document.createElement('div');
-  div.className='report-card';
-  div.style.cssText='min-width:200px;';
-  var items=top.map(function(r){
-    return '<div style="display:flex;justify-content:space-between;font-size:12px;padding:3px 0;border-bottom:1px solid #f0f3f7;"><span>'+escHtml(r.name)+'</span><strong style="color:var(--accent);">'+escHtml(r.count)+'</strong></div>';
+function _isoDay(v){var p=dobParts(v);return p?p.y+'-'+String(p.m).padStart(2,'0')+'-'+String(p.d).padStart(2,'0'):'';}
+function _currentHealth(c){return reportPlans(c).filter(function(p){return !p.removed_at&&p.line==='Health';})[0]||null;}
+function _reportPeople(c){
+  return [{name:((c.f_firstName||'')+' '+(c.f_lastName||'')).trim(),rel:'Applicant',dob:c.f_dob}].concat((c.household||[]).map(function(m){
+    return {name:((m.first_name||'')+' '+(m.last_name||'')).trim()||'A household member',rel:m.relation||'Household member',dob:m.dob};
+  }));
+}
+function _milestones(c,today){
+  var yr=+String(today).slice(0,4),out=[];
+  _reportPeople(c).forEach(function(p){
+    var d=dobParts(p.dob);if(!d)return;
+    [26,65].forEach(function(n){if(yr-d.y===n)out.push({age:n,text:p.name+' ('+p.rel+') turns '+n+' on '+_rvDate(yr+'-'+String(d.m).padStart(2,'0')+'-'+String(d.d).padStart(2,'0'))});});
+  });
+  return out;
+}
+function _planMatches(p,f){
+  if(f.policyStatus==='Current'&&p.removed_at)return false;
+  if(f.policyStatus==='Removed'&&!p.removed_at)return false;
+  // A removed date only exists on past plans, so filtering by it looks at them.
+  if(!f.policyStatus&&f.scope!=='history'&&p.removed_at&&!(f.dateType==='end'&&(f.from||f.to)))return false;
+  if(f.planType){var t=_rlo(f.planType);if([p.coverage_type,p.line,p.plan_type].map(_rlo).indexOf(t)<0)return false;}
+  if(f.carrier&&_rlo(p.carrier)!==_rlo(f.carrier))return false;
+  if(f.planName&&_rlo(p.plan_name).indexOf(_rlo(f.planName))<0)return false;
+  if(f.from||f.to){
+    var d=f.dateType==='end'?p.removed_at:p.effective_date;
+    if(!d)return false;
+    if(f.from&&d<f.from)return false;
+    if(f.to&&d>f.to)return false;
+  }
+  return true;
+}
+function _templateOk(t,c,today){
+  var st=clientStatus(c),h=_currentHealth(c),ct=h?_rlo(h.coverage_type):'';
+  switch(t){
+    case 'active':return st==='Active';
+    case 'pending':return st==='Pending';
+    case 'renewals':return st==='Active'&&_rlo(c.f_renewed)==='not renewed';
+    case 'turn65':return _milestones(c,today).some(function(m){return m.age===65;});
+    case 'turn26':return _milestones(c,today).some(function(m){return m.age===26;});
+    case 'aca':return st==='Active'&&ct==='aca/marketplace';
+    case 'medicare':return st==='Active'&&ct==='medicare';
+    case 'missing':return (st==='Active'||st==='Pending')&&(!(c.f_phone||c.f_email)||(st==='Active'&&!h));
+    default:return true;
+  }
+}
+function _ageOk(c,f,today){
+  if(f.minAge===''&&f.maxAge==='')return true;
+  var t=new Date(today+'T12:00:00');
+  return _reportPeople(c).some(function(p){
+    var a=ageFromDob(p.dob,t);if(a==null)return false;
+    return (f.minAge===''||a>=+f.minAge)&&(f.maxAge===''||a<=+f.maxAge);
+  });
+}
+function reportSpecDefaults(){
+  return {template:'all',agent:'',planType:'',carrier:'',state:'',name:'',planName:'',policyStatus:'',scope:'current',dateType:'effective',
+    from:'',to:'',language:'',county:'',zip:'',minAge:'',maxAge:'',renewed:'',leadSource:'',referrer:'',columns:REPORT_DEFAULT_COLUMNS.slice()};
+}
+function runReportSpec(spec,today){
+  var f=Object.assign(reportSpecDefaults(),spec||{});
+  today=today||fmtToday();
+  var planFilter=_PLAN_FILTERS.some(function(k){return f[k]!==''&&f[k]!=null;})&&f.policyStatus!=='None';
+  var rows=[];
+  (clients||[]).forEach(function(c){
+    if(!_templateOk(f.template,c,today))return;
+    if(f.agent==='-'?!!_rlo(c.f_agent):(f.agent&&_rlo(c.f_agent)!==_rlo(f.agent)))return;
+    if(f.state&&_rlo(c.f_resSt)!==_rlo(f.state))return;
+    if(f.name&&!_reportPeople(c).some(function(p){return _rlo(p.name).indexOf(_rlo(f.name))>=0;}))return;
+    if(f.language==='-'?!!_rlo(c.f_language):(f.language&&_rlo(c.f_language)!==_rlo(f.language)))return;
+    if(f.county&&_rlo(c.f_resCounty).indexOf(_rlo(f.county))<0)return;
+    if(f.zip&&String(c.f_resZip||'').replace(/\D/g,'').indexOf(String(f.zip).replace(/\D/g,''))!==0)return;
+    if(f.renewed&&_rlo(c.f_renewed)!==_rlo(f.renewed))return;
+    if(f.leadSource&&_rlo(canonicalLeadSource(/^referral\s*:/i.test(c.f_leadSource||'')?'Referral':c.f_leadSource))!==_rlo(f.leadSource))return;
+    if(f.referrer&&(_rlo(c.f_leadSource)+' '+_rlo(_referredByOf(c.f_leadSource))).indexOf(_rlo(f.referrer))<0)return;
+    if(!_ageOk(c,f,today))return;
+    var plans=reportPlans(c),matching=[];
+    if(f.policyStatus==='None'){if(plans.length)return;}
+    else if(planFilter){matching=plans.filter(function(p){return _planMatches(p,f);});if(!matching.length)return;}
+    else if(f.scope==='history')matching=plans;
+    rows.push({client:c,matching:matching,milestones:_milestones(c,today)});
+  });
+  var cols=f.columns&&f.columns.length?f.columns.slice():REPORT_DEFAULT_COLUMNS.slice();
+  if((f.template==='turn26'||f.template==='turn65')&&cols.indexOf('milestones')<0)cols.push('milestones');
+  if((planFilter||f.scope==='history')&&cols.indexOf('matching')<0)cols.push('matching');
+  return {spec:f,rows:rows,columns:cols};
+}
+function _planText(p){
+  var bits=[p.line!=='Health'?p.line:'',p.carrier,p.plan_name,p.coverage_type&&p.line==='Health'?p.coverage_type:''].filter(Boolean).join(' · ');
+  var when=p.removed_at?'removed '+_rvDate(p.removed_at):(p.effective_date?'from '+_rvDate(p.effective_date):'');
+  return bits+(when?' ('+when+')':'');
+}
+function reportCell(key,r){
+  var c=r.client,h=_currentHealth(c);
+  switch(key){
+    case 'name':return ((c.f_firstName||'')+' '+(c.f_lastName||'')).trim();
+    case 'dob':return c.f_dob?_rvDate(_isoDay(c.f_dob)||c.f_dob):'';
+    case 'phone':return c.f_phone||'';
+    case 'email':return c.f_email||'';
+    case 'planType':return h?(h.coverage_type||''):'';
+    case 'planName':return h?(h.plan_name||''):'';
+    case 'carrier':return h?(h.carrier||''):'';
+    case 'ancillary':return reportPlans(c).filter(function(p){return !p.removed_at&&p.line!=='Health';}).map(function(p){return p.line+(p.carrier?': '+p.carrier:'');}).join('; ');
+    case 'premium':return h&&h.premium!=null?moneyShow(h.premium):'';
+    case 'subsidy':return h&&h.subsidy!=null?moneyShow(h.subsidy):'';
+    case 'agent':return c.f_agent||'';
+    case 'status':return clientStatus(c);
+    case 'renewal':return c.f_renewed||'';
+    case 'effective':return h&&h.effective_date?_rvDate(h.effective_date):'';
+    case 'city':return c.f_resCity||'';
+    case 'state':return c.f_resSt||'';
+    case 'county':return c.f_resCounty||'';
+    case 'zip':return c.f_resZip||'';
+    case 'language':return c.f_language||'';
+    case 'leadSource':return /^referral\s*:/i.test(c.f_leadSource||'')?'Referral':(c.f_leadSource||'');
+    case 'referredBy':return _referredByOf(c.f_leadSource);
+    case 'milestones':return r.milestones.map(function(m){return m.text;}).join('; ');
+    case 'matching':return r.matching.map(_planText).join('; ');
+    case 'sourceId':return c.f_sourceId||'';
+  }
+  return '';
+}
+function _colLabel(k){var x=REPORT_COLUMNS.filter(function(c){return c[0]===k;})[0];return x?x[1]:k;}
+
+// ── The page ──
+var _reportSpec=null,_reportLast=null,_savedReports=[];
+var _REPORT_FIELDS=['template','agent','planType','carrier','state','name','planName','policyStatus','scope','dateType','from','to','language','county','zip','minAge','maxAge','renewed','leadSource','referrer'];
+function _reportOptions(list,blank,sel){
+  return (blank!=null?'<option value="">'+escHtml(blank)+'</option>':'')+list.map(function(o){
+    var v=Array.isArray(o)?o[0]:o,l=Array.isArray(o)?o[1]:o;
+    return '<option value="'+escHtml(v)+'"'+(String(v)===String(sel)?' selected':'')+'>'+escHtml(l)+'</option>';
   }).join('');
-  div.innerHTML='<div class="lbl" style="margin-bottom:6px;font-weight:700;color:var(--text);text-transform:uppercase;letter-spacing:0.4px;">Top Referrers</div>'+items+
-    (refs.length>5?'<div style="font-size:10px;color:var(--text-muted);margin-top:4px;">+ '+(refs.length-5)+' more</div>':'');
-  container.appendChild(div);
 }
-function runReport(filter,title){
-  var data=clients;
-  if(filter==='turning65')data=clients.filter(function(c){return turnsThisYear(c.f_dob,65);});
-  else if(filter==='turning26')data=clients.filter(function(c){return turnsThisYear(c.f_dob,26);});
-  else if(filter==='aca')data=clients.filter(function(c){return c.f_planType==='ACA/Marketplace';});
-  else if(filter==='medicare')data=clients.filter(function(c){return c.f_planType==='Medicare';});
-  currentReportData=data;
-  document.getElementById('reportTitle').textContent=title+' ('+data.length+')';
-  document.getElementById('reportTableHead').innerHTML='<tr><th>Name</th><th>DOB</th><th>Phone</th><th>Email</th><th>Plan</th><th>Premium</th><th>Agent</th></tr>';
-  var tbody=document.getElementById('reportTableBody');tbody.innerHTML='';
-  data.forEach(function(c){var tr=document.createElement('tr');tr.innerHTML='<td>'+escHtml(((c.f_firstName||'')+' '+(c.f_lastName||'')).trim())+'</td><td>'+escHtml(c.f_dob)+'</td><td>'+escHtml(c.f_phone)+'</td><td>'+escHtml(c.f_email)+'</td><td>'+escHtml(c.f_planType)+'</td><td>'+escHtml(moneyShow(c.f_premium))+'</td><td>'+escHtml(c.f_agent)+'</td>';tbody.appendChild(tr);});
-  document.getElementById('reportResult').style.display='block';
+function _uniqSorted(a){var s={};a.forEach(function(v){v=String(v||'').trim();if(v)s[v.toLowerCase()]=s[v.toLowerCase()]||v;});return Object.keys(s).map(function(k){return s[k];}).sort(function(x,y){return x.localeCompare(y);});}
+function _reportChoices(){
+  var plans=[];(clients||[]).forEach(function(c){plans=plans.concat(reportPlans(c));});
+  return {
+    planTypes:_uniqSorted((_settingsPlanTypes||[]).concat(plans.map(function(p){return p.coverage_type;}),plans.filter(function(p){return p.line!=='Health';}).map(function(p){return p.line;}))),
+    carriers:_uniqSorted(((typeof carriers!=='undefined'&&carriers)||[]).map(function(x){return x&&(x.name||x);}).concat(plans.map(function(p){return p.carrier;}))),
+    states:_uniqSorted((clients||[]).map(function(c){return c.f_resSt;})),
+    languages:_uniqSorted((clients||[]).map(function(c){return c.f_language;}))
+  };
 }
+function renderReportCards(){
+  var host=document.getElementById('reportFilters');if(!host)return;
+  var f=_reportSpec||(_reportSpec=reportSpecDefaults());
+  var ch=_reportChoices();
+  var sel=function(id,label,opts){return '<label class="rp-f"><span>'+label+'</span><select data-rp="'+id+'">'+opts+'</select></label>';};
+  var inp=function(id,label,type,ph){return '<label class="rp-f"><span>'+label+'</span><input data-rp="'+id+'" type="'+(type||'text')+'" value="'+escHtml(f[id]||'')+'"'+(ph?' placeholder="'+escHtml(ph)+'"':'')+'></label>';};
+  host.innerHTML=
+    '<div class="rp-row">'+sel('template','Report',_reportOptions(REPORT_TEMPLATES,null,f.template))+
+      sel('agent','Agent',_reportOptions((_settingsAgents||[]).concat([['-','Not assigned']]),'All agents',f.agent))+
+      sel('planType','Plan type',_reportOptions(ch.planTypes,'Any',f.planType))+
+      sel('carrier','Carrier',_reportOptions(ch.carriers,'Any',f.carrier))+
+      sel('state','State',_reportOptions(ch.states,'Any',f.state))+
+      inp('name','Client or household member','text','Name contains')+'</div>'+
+    '<details class="rp-more"'+(_reportMoreOpen()?' open':'')+'><summary>More filters</summary><div class="rp-row">'+
+      inp('planName','Plan name contains')+
+      sel('policyStatus','Plan status',_reportOptions([['Current','Current'],['Removed','Removed (past plans)'],['None','No plan recorded']],'Any',f.policyStatus))+
+      sel('scope','Which plans',_reportOptions([['current','Current plans'],['history','Include past plans']],null,f.scope))+
+      sel('dateType','Date',_reportOptions([['effective','Effective date'],['end','Removed date']],null,f.dateType))+
+      inp('from','From','date')+inp('to','To','date')+
+      sel('language','Preferred language',_reportOptions([['-','Not specified']].concat(ch.languages),'Any',f.language))+
+      inp('county','County contains')+inp('zip','ZIP starts with')+
+      inp('minAge','Any member age from','number')+inp('maxAge','to','number')+
+      sel('renewed','Renewal',_reportOptions(_uniqSorted(['2026 Renewed','Not Renewed'].concat(_settingsRenewals||[])),'Any',f.renewed))+
+      sel('leadSource','Lead source',_reportOptions(_settingsLeadSources||[],'Any',f.leadSource))+
+      inp('referrer','Lead source / referrer contains')+
+    '</div></details>';
+  _renderSavedReportsBar();
+  runReportScreen();
+}
+function _reportMoreOpen(){var f=_reportSpec||{};return ['planName','policyStatus','from','to','language','county','zip','minAge','maxAge','renewed','leadSource','referrer'].some(function(k){return f[k];})||f.scope==='history';}
+function runReportScreen(){
+  if(!document.getElementById('reportTableBody'))return;
+  if(!_reportSpec)_reportSpec=reportSpecDefaults();
+  var res=runReportSpec(_reportSpec);
+  _reportLast=res;
+  var all=clients||[];
+  // Total monthly includes other plans: total_monthly when recorded, else the health premium.
+  var monthly=Math.round(all.reduce(function(n,c){return n+(moneyNum(c.f_totalMonthly)||moneyNum(c.f_premium));},0));
+  var tiles=[['Total',all.length],['Active',all.filter(function(c){return clientStatus(c)==='Active';}).length],['Pending',all.filter(function(c){return clientStatus(c)==='Pending';}).length],
+    ['Total monthly premium','$'+monthly.toLocaleString()]];
+  var tEl=document.getElementById('reportTiles');
+  if(tEl)tEl.innerHTML=tiles.map(function(t){return '<div class="report-card"><div class="num">'+t[1]+'</div><div class="lbl">'+t[0]+'</div></div>';}).join('');
+  document.getElementById('reportTitle').textContent='Results · '+res.rows.length+' household'+(res.rows.length===1?'':'s');
+  document.getElementById('reportTableHead').innerHTML='<tr>'+res.columns.map(function(k){return '<th>'+escHtml(_colLabel(k))+'</th>';}).join('')+'</tr>';
+  document.getElementById('reportTableBody').innerHTML=res.rows.map(function(r){
+    return '<tr>'+res.columns.map(function(k){
+      var v=escHtml(reportCell(k,r));
+      return '<td>'+(k==='name'?'<a href="#" data-rp-open="'+escHtml(r.client._id)+'">'+(v||'Unnamed')+'</a>':v)+'</td>';
+    }).join('')+'</tr>';
+  }).join('')||'<tr><td colspan="'+res.columns.length+'" class="rp-none">No clients match these filters.</td></tr>';
+  var cm=document.getElementById('reportColMenu');
+  if(cm)cm.innerHTML=REPORT_COLUMNS.map(function(c){return '<label><input type="checkbox" data-rp-col="'+c[0]+'"'+(_reportSpec.columns.indexOf(c[0])>=0?' checked':'')+'> '+escHtml(c[1])+'</label>';}).join('');
+}
+function setReportFilter(k,v){
+  if(!_reportSpec)_reportSpec=reportSpecDefaults();
+  _reportSpec[k]=v;runReportScreen();
+}
+function setReportColumn(k,on){
+  var cols=_reportSpec.columns.filter(function(x){return x!==k;});
+  if(on)cols.push(k);
+  // Keep the listed order.
+  _reportSpec.columns=REPORT_COLUMNS.map(function(c){return c[0];}).filter(function(x){return cols.indexOf(x)>=0;});
+  if(!_reportSpec.columns.length)_reportSpec.columns=['name'];
+  runReportScreen();
+}
+function clearReport(){_reportSpec=reportSpecDefaults();renderReportCards();}
+// For other pages (e.g. a carrier's "View policies"): open Reports with these filters.
+function openReport(filters){
+  _reportSpec=Object.assign(reportSpecDefaults(),filters||{});
+  showView('reports');
+}
+document.addEventListener('change',function(e){
+  var t=e.target;if(!t||!t.getAttribute)return;
+  if(t.hasAttribute('data-rp'))setReportFilter(t.getAttribute('data-rp'),t.value);
+  else if(t.hasAttribute('data-rp-col'))setReportColumn(t.getAttribute('data-rp-col'),t.checked);
+});
+document.addEventListener('input',function(e){
+  var t=e.target;if(!t||!t.getAttribute||!t.hasAttribute('data-rp')||t.tagName==='SELECT')return;
+  setReportFilter(t.getAttribute('data-rp'),t.value);
+});
+document.addEventListener('click',function(e){
+  var a=e.target&&e.target.closest&&e.target.closest('[data-rp-open]');
+  if(a){e.preventDefault();editClient(a.getAttribute('data-rp-open'));}
+});
+function _reportSummary(f){
+  return _REPORT_FIELDS.filter(function(k){return f[k]&&!(k==='template'&&f[k]==='all')&&!(k==='scope'&&f[k]==='current')&&!(k==='dateType'&&f[k]==='effective');})
+    .map(function(k){return k+'='+f[k];}).join(', ')||'no filters';
+}
+// Exactly the rows and columns on screen. The audit row says what was exported, never who was in it.
 function exportReportExcel(){
-  // §164.528: a bulk export of client records is a disclosure and must leave an audit record.
-  try{logActivity('export','report export downloaded by '+currentUserEmail());}catch(e){}
-  var rows=[['Name','DOB','Phone','Email','Plan Type','Plan Name','Premium','Agent']];
-  currentReportData.forEach(function(c){rows.push([(c.f_firstName||'')+' '+(c.f_lastName||''),c.f_dob||'',c.f_phone||'',c.f_email||'',c.f_planType||'',c.f_planName||'',c.f_premium||'',c.f_agent||'']);});
-  dlXLSX(rows,'report.xlsx');
+  var res=_reportLast||runReportSpec(_reportSpec);
+  if(!res.rows.length){toast('There is nothing to export.','info');return;}
+  try{logActivity('export','report export: '+res.rows.length+' households, '+res.columns.length+' columns ('+_reportSummary(res.spec)+') downloaded by '+currentUserEmail());}catch(e){}
+  var rows=[res.columns.map(_colLabel)].concat(res.rows.map(function(r){return res.columns.map(function(k){return reportCell(k,r);});}));
+  dlXLSX(rows,'report-'+fmtToday()+'.xlsx');
+}
+
+// ── Saved reports (shared, on the server) ──
+function loadSavedReports(){
+  if(!_apiToken)return Promise.resolve();
+  return fetch(API_BASE+'/health-clients-reports',{headers:apiHeaders()}).then(_apiOk).then(function(r){return r.json();})
+    .then(function(rows){_savedReports=Array.isArray(rows)?rows:[];_setSavedReportsAvailable(true);_renderSavedReportsBar();})
+    .catch(function(e){
+      // An older server has no saved reports yet: turn the controls off rather than show an error.
+      if(e&&e.status===404){_setSavedReportsAvailable(false);return;}
+      toast('Could not load saved reports: '+((e&&e.message)||e),'error',8000);
+    });
+}
+function _setSavedReportsAvailable(on){
+  document.querySelectorAll('[data-saved-ctl]').forEach(function(el){el.disabled=!on;el.title=on?'':'Saved reports arrive with the next server update.';});
+}
+function _renderSavedReportsBar(){
+  var s=document.getElementById('savedReportSelect');if(!s)return;
+  var cur=s.value;
+  s.innerHTML='<option value="">Saved reports…</option>'+_savedReports.map(function(r){return '<option value="'+escHtml(r.report_id)+'">'+escHtml(r.name)+'</option>';}).join('');
+  if(cur&&_savedReports.some(function(r){return String(r.report_id)===cur;}))s.value=cur;
+}
+function loadSavedReport(){
+  var id=(document.getElementById('savedReportSelect')||{}).value;
+  var r=_savedReports.filter(function(x){return String(x.report_id)===String(id);})[0];
+  if(!r){toast('Pick a saved report first.','info');return;}
+  var spec=reportSpecDefaults();
+  _REPORT_FIELDS.concat(['columns']).forEach(function(k){if(r.spec&&r.spec[k]!==undefined)spec[k]=r.spec[k];});
+  if(!Array.isArray(spec.columns)||!spec.columns.length)spec.columns=REPORT_DEFAULT_COLUMNS.slice();
+  _reportSpec=spec;renderReportCards();
+}
+function deleteSavedReport(){
+  var id=(document.getElementById('savedReportSelect')||{}).value;
+  var r=_savedReports.filter(function(x){return String(x.report_id)===String(id);})[0];
+  if(!r){toast('Pick a saved report first.','info');return;}
+  showConfirm('Delete the saved report "'+r.name+'" for everyone?',function(){
+    fetch(API_BASE+'/health-clients-reports/'+encodeURIComponent(r.report_id),{method:'DELETE',headers:apiHeaders()}).then(_apiOk)
+      .then(function(){_savedReports=_savedReports.filter(function(x){return x!==r;});_renderSavedReportsBar();toast('Saved report deleted.','success');})
+      .catch(function(e){toast('Could not delete it: '+((e&&e.message)||e),'error',8000);});
+  },{title:'Delete saved report',okText:'Delete'});
+}
+function saveCurrentReport(){
+  var name=(prompt('Name this report (everyone in the office will see it):')||'').trim();
+  if(!name)return;
+  var spec={};_REPORT_FIELDS.concat(['columns']).forEach(function(k){spec[k]=_reportSpec[k];});
+  var send=function(replace){
+    return fetch(API_BASE+'/health-clients-reports',{method:'POST',headers:apiHeaders(),body:JSON.stringify({name:name,spec:spec,replace:replace})})
+      .then(function(r){
+        if(r.status===409&&!replace){
+          showConfirm('A saved report is already called "'+name+'". Replace it?',function(){send(true);},{title:'Replace saved report',okText:'Replace'});
+          return null;
+        }
+        return Promise.resolve(r).then(_apiOk).then(function(){toast('Report saved.','success');return loadSavedReports();});
+      })
+      .catch(function(e){toast('Could not save the report: '+((e&&e.message)||e),'error',8000);});
+  };
+  return send(false);
 }
 function exportExcel(){
   // §164.528: a bulk export of client records is a disclosure and must leave an audit record.
