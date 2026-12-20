@@ -93,7 +93,7 @@ test('a task the server refused is marked NOT SAVED on the row', async () => {
   await tick(); await tick();
 
   assert.strictEqual(w._todos[0]._unsaved, true);
-  assert.match(w.document.getElementById('todoListContainer').textContent, /NOT SAVED/,
+  assert.match(w.document.getElementById('todoListContainer').textContent, /Not saved/,
     'the row gave no sign the task was never stored');
   assert.match(toasts(w).join(' '), /not saved/i);
 });

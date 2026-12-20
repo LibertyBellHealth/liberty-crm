@@ -74,7 +74,7 @@
     <button class="nav-btn active" id="navDashboard" onclick="showView('dashboard')">Dashboard</button>
     <button class="nav-btn" id="navClients" onclick="showView('clients')">Clients</button>
     <button class="nav-btn" id="navCarriers" onclick="showView('carriers')">Carriers</button>
-    <button class="nav-btn" id="navTodo" onclick="showView('todo')">To-Do List</button>
+    <button class="nav-btn" id="navTodo" onclick="showView('todo')">Tasks</button>
     <button class="nav-btn" id="navAdvSearch" onclick="showView('advSearch')">Advanced Search</button>
     <button class="nav-btn" id="navReports" onclick="showView('reports')">Reports</button>
     <button class="nav-btn" id="navSettings" onclick="showView('settings')">Settings</button>
@@ -861,17 +861,18 @@
     <!-- TO-DO LIST VIEW -->
     <div id="viewTodo" class="view-panel" style="display:none;">
       <div class="topbar">
-        <h2>To-Do List</h2>
+        <h2>Tasks</h2>
         <button class="btn btn-blue" onclick="openAddTodo()">+ Add Task</button>
         <button class="btn" onclick="clearCompletedTodos()" style="font-size:11px;">Clear Completed</button>
       </div>
       <div style="padding:16px;">
         <div class="form-card">
           <div class="form-section" id="todoAddSection" style="display:none;background:#f0f7ff;border-left:3px solid #1a3a5c;">
-            <div class="fg" style="grid-template-columns:1.5fr 1fr 0.8fr 0.8fr auto;gap:10px;align-items:end;">
+            <div class="fg" style="grid-template-columns:1.5fr 1fr 0.8fr 0.9fr 0.8fr auto;gap:10px;align-items:end;">
               <div class="field"><label>Task</label><input id="todoTaskInput" placeholder="What needs to be done?" onkeydown="if(event.key==='Enter')saveTodo()"></div>
               <div class="field autocomplete-wrap"><label>Link to Client (optional)</label><input id="todoClientInput" placeholder="Type client name..." oninput="todoClientAC(this)" autocomplete="off"><div class="autocomplete-list" id="todoClientList"></div><input type="hidden" id="todoClientId"></div>
               <div class="field"><label>Due Date</label><input type="date" id="todoDueInput"></div>
+              <div class="field"><label>Assigned to</label><select id="todoAssignInput"></select></div>
               <div class="field"><label>Priority</label><select id="todoPriorityInput"><option value="normal">Normal</option><option value="high">High</option><option value="low">Low</option></select></div>
               <div style="display:flex;gap:6px;align-items:flex-end;padding-bottom:1px;">
                 <button class="btn btn-blue" onclick="saveTodo()">Save</button>
@@ -881,11 +882,9 @@
           </div>
           <div class="form-section">
             <div style="display:flex;gap:10px;align-items:center;margin-bottom:12px;flex-wrap:wrap;">
-              <label style="font-size:11px;font-weight:600;">Filter:</label>
-              <button class="btn" id="todoFilterAll" onclick="setTodoFilter('all')" style="font-size:11px;padding:4px 10px;background:#1a3a5c;color:#fff;border-color:#1a3a5c;">All</button>
-              <button class="btn" id="todoFilterPending" onclick="setTodoFilter('pending')" style="font-size:11px;padding:4px 10px;">Pending</button>
-              <button class="btn" id="todoFilterHigh" onclick="setTodoFilter('high')" style="font-size:11px;padding:4px 10px;">High Priority</button>
-              <button class="btn" id="todoFilterDone" onclick="setTodoFilter('done')" style="font-size:11px;padding:4px 10px;">Completed</button>
+              <label for="taskWho" style="font-size:12px;font-weight:600;">Whose tasks</label>
+              <select id="taskWho" onchange="setTaskWho(this.value)"></select>
+              <label style="font-size:12px;display:flex;align-items:center;gap:4px;"><input type="checkbox" id="taskHighOnly" onchange="renderTodos()" style="width:auto;"> High priority only</label>
             </div>
             <div id="todoListContainer"></div>
             <div id="todoEmpty" style="display:none;text-align:center;padding:30px;color:#999;">
