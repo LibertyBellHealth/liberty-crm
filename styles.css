@@ -491,3 +491,21 @@ body{font-family:Arial,sans-serif;font-size:14px;background:#f4f6f9;color:#222;}
 .task-prio.low{color:#6c757d;}
 .task-assign{width:auto;max-width:150px;font-size:12px;padding:2px 4px;}
 .task-del{padding:2px 7px;font-size:11px;}
+
+/* Reports (Phase 4, slice 4) */
+.rp-wrap{padding:0 24px 24px;}
+.rp-saved{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:12px 0;}
+.rp-saved select{width:auto;min-width:200px;}
+.rp-spacer{flex:1;}
+.rp-adv{font-size:12px;color:#1a6fc4;}
+.rp-filters{background:var(--surface,#fff);border:1px solid var(--border,#dde3ea);border-radius:6px;padding:12px 14px;}
+.rp-row{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;}
+.rp-f{display:flex;flex-direction:column;gap:3px;font-size:11px;font-weight:600;color:#555;}
+.rp-f input,.rp-f select{font-size:13px;font-weight:normal;}
+.rp-more{margin-top:10px;}
+.rp-more>summary{cursor:pointer;font-size:12px;color:#1a6fc4;margin-bottom:8px;}
+.rp-result{background:var(--surface,#fff);border:1px solid var(--border,#dde3ea);border-radius:6px;padding:14px 16px;margin-top:14px;}
+.rp-result-head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap;}
+.rp-result-head h3{font-size:14px;margin:0;}
+.rp-actions{display:flex;gap:8px;align-items:center;}
+.rp-none{color:#888;text-align:center;padding:18px;}
