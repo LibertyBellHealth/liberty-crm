@@ -461,3 +461,12 @@ body{font-family:Arial,sans-serif;font-size:14px;background:#f4f6f9;color:#222;}
 .dash-items li{padding:6px 0;border-bottom:1px solid #f0f2f5;font-size:13px;}
 .dash-items li span{color:#555;}
 .dash-hint{color:#666;font-size:13px;margin:0;}
+
+/* Clients list (Phase 4, slice 2) */
+.member-hit{font-size:11px;color:#1a6fc4;margin-top:1px;}
+.col-picker{position:relative;display:inline-block;}
+.col-picker>summary{list-style:none;cursor:pointer;}
+.col-picker>summary::-webkit-details-marker{display:none;}
+.col-menu{position:absolute;right:0;top:110%;z-index:20;background:#fff;border:1px solid #dde3ea;border-radius:6px;padding:8px 10px;box-shadow:0 4px 14px rgba(0,0,0,.12);min-width:170px;}
+.col-menu label{display:flex;align-items:center;gap:6px;font-size:13px;padding:3px 0;white-space:nowrap;}
+.col-menu input[type=checkbox]{width:auto;height:auto;margin:0;}

@@ -166,7 +166,7 @@
       </div>
       <div id="reminderBanner" class="reminder-banner calm" style="display:none;"></div>
       <div class="search-bar">
-        <input id="searchInput" placeholder="Search name, phone, email..." oninput="filterClients()">
+        <input id="searchInput" placeholder="Search name, household, phone, email, DOB..." oninput="filterClients()">
         <input id="searchSSN4" placeholder="Last 4 SSN" maxlength="4" oninput="filterClients()" style="width:90px;">
         <select id="filterAgent" onchange="filterClients()">
           <option value="">All Agents</option>
@@ -199,7 +199,13 @@
           <option>Referral</option>
           <option>Other</option>
         </select>
+        <select id="filterStatus" onchange="filterClients()">
+          <option value="">All Statuses</option>
+          <option>Active</option><option>Pending</option><option>Inactive</option><option>Terminated</option>
+          <option>Lost</option><option>Cancelled</option><option>Deceased</option>
+        </select>
         <button class="btn" onclick="clearFilters()">Clear</button>
+        <details class="col-picker"><summary class="btn" onclick="renderClientColMenu()">Columns</summary><div id="clientColMenu" class="col-menu"></div></details>
       </div>
       <div class="client-list">
         <table class="client-table entity-table" id="clientTable">
