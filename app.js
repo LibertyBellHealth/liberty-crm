@@ -514,6 +514,8 @@ function clientToDbRow(d){
     agent:d.f_agent, submitted_by:d.f_submittedBy, application_date:d.f_date,
     lead_source:d.f_leadSource, lead_date:d.f_leadDate, renewed:d.f_renewed,
     mothers_maiden:d.f_mothersMaiden, notes:d.f_notes,
+    // Their own columns on a newer server, which then takes the markers out of notes / lead_source.
+    status:clientStatus(d), referred_by:_referredByOf(d.f_leadSource),
     members_json:JSON.stringify(d.members||[]),
     doctors_json:JSON.stringify(d.doctors||[]),
     medications_json:JSON.stringify(d.meds||[]),
@@ -576,6 +578,11 @@ function dbRowToClient(row){
     f_homecareClientId:row.homecare_client_id||'',
     f_rowVersion:row.row_version_hex||'',
   };
+  // A newer server keeps status and referral name in their own columns. The page still carries them in
+  // the older form ("[STATUS:X]" on the notes, "Referral: name"), which every screen here reads.
+  if(row.status!=null&&String(row.status).trim()!=='')
+    c.f_notes='[STATUS:'+String(row.status).trim()+']\n'+String(row.notes||'').replace(_STATUS_PREFIX,'');
+  if(row.referred_by&&/^referral$/i.test(String(row.lead_source||'').trim()))c.f_leadSource='Referral: '+row.referred_by;
   // A list that can't be read shows as empty but is named in _unreadable, so the open blocks saving.
   c._unreadable=[];
   [['members','members_json','household members'],['doctors','doctors_json','doctors'],
@@ -1247,6 +1254,7 @@ function clearForm(){
 // Status is packed into notes as a leading "[STATUS:X]" marker (see getFormData); strip it for every
 // reader, exports included. Only a LEADING marker is structural; one mid-note is the client's text.
 var _STATUS_PREFIX=/^\[STATUS:([^\]]+)\]\n?/i;
+function _referredByOf(ls){var m=String(ls||'').match(/^referral\s*:\s*(.+)$/i);return m?m[1].trim():'';}
 function clientNotesText(c){return String((c&&c.f_notes)||'').replace(_STATUS_PREFIX,'');}
 function clientStatus(c){
   var m=String((c&&c.f_notes)||'').match(_STATUS_PREFIX);
