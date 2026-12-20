@@ -169,7 +169,7 @@ function resetSessionTimer(){
 // so a key added later is covered automatically; the rest comes back from AppSettings.
 // crm_todos is a temporary exception: until migrateLegacyTodos hands it to the server it is the only
 // copy of the agent's tasks. The migration deletes it once the server accepts every row.
-var _KEEP_ON_SIGNOUT = /(_col_widths|_page_size|_collapsed)$|^crm_display_name$|^crm_report_columns$|^crm_todos$|^lch_client_cols$/;
+var _KEEP_ON_SIGNOUT = /(_col_widths|_page_size|_collapsed)$|^crm_display_name$|^crm_report_columns$|^crm_todos$|^lch_client_cols$|^lch_task_who$/;
 function clearCRMStorage() {
   try {
     Object.keys(localStorage)
@@ -4469,8 +4469,9 @@ function saveTodo(){
   var due=document.getElementById('todoDueInput').value;
   var priority=document.getElementById('todoPriorityInput').value;
   var clientId=document.getElementById('todoClientId').value||'';
+  var assignedTo=(document.getElementById('todoAssignInput')||{}).value||'';
   // clientName deliberately NOT persisted — resolved from `clients` in renderTodos
-  var t={id:Date.now(),task:task,due:due,priority:priority,done:false,created:new Date().toISOString(),clientId:clientId};
+  var t={id:Date.now(),task:task,due:due,priority:priority,done:false,created:new Date().toISOString(),clientId:clientId,assignedTo:assignedTo};
   _todos.unshift(t);
   document.getElementById('todoAddSection').style.display='none';
   document.getElementById('todoClientInput').value='';
@@ -4885,7 +4886,6 @@ function exportAdvSearchExcel(){
 
 // ===================== TO-DO LIST =====================
 var _todos=[];
-var _todoFilter='all';
 // Only clientId is persisted; names resolve from the in-memory roster. The migration below strips old
 // clientName fields.
 // ── TASKS API (source='health') ─────────────────────────────────
@@ -4900,6 +4900,8 @@ function _taskToBody(t){
     due:t.due||null,
     client:t.clientId?String(t.clientId):'',   // ID, not name — see above
     priority:t.priority||'normal',
+    // Sent only once a task has an assignee, so ordinary saves don't depend on that column.
+    assigned_to:t.assignedTo||t._assignTouched?(t.assignedTo||''):undefined,
     source:'health'
   };
 }
@@ -4938,6 +4940,8 @@ function loadTasksAPI(){
           due:t.due_date?String(t.due_date).split('T')[0]:'',
           priority:t.priority||'normal',
           clientId:t.client_name||'',
+          assignedTo:t.assigned_to||'',
+          doneAt:t.done_at||'',
           created:t.created_at||'',
           version:t.version||''
         };
@@ -4983,6 +4987,9 @@ function openAddTodo(){
   document.getElementById('todoPriorityInput').value='normal';
   document.getElementById('todoClientInput').value='';
   document.getElementById('todoClientId').value='';
+  // A new task goes to whoever's tasks are on screen, else to nobody.
+  var as=document.getElementById('todoAssignInput');
+  if(as){var w=_taskWho();as.innerHTML=_agentOptions(w&&w!=='-'?w:'','Not assigned');}
 }
 function toggleTodo(id){
   var t=_todos.find(function(x){return x.id===id;});
@@ -4990,6 +4997,7 @@ function toggleTodo(id){
   var before=t.done;
   t.done=!t.done;
   var mine=t.done;
+  t.doneAt=t.done?new Date().toISOString():'';
   renderTodos();
   saveTaskAPI(t).catch(function(e){
     if(e&&e.status===409){
@@ -5034,57 +5042,92 @@ function clearCompletedTodos(){
     });
   },{title:'Clear Completed',okText:'Remove'});
 }
-function setTodoFilter(f){
-  _todoFilter=f;
-  ['All','Pending','High','Done'].forEach(function(n){var btn=document.getElementById('todoFilter'+n);if(btn)btn.style.cssText='font-size:11px;padding:4px 10px;';});
-  var active=document.getElementById('todoFilter'+f.charAt(0).toUpperCase()+f.slice(1));
-  if(active)active.style.cssText='font-size:11px;padding:4px 10px;background:#1a3a5c;color:#fff;border-color:#1a3a5c;';
-  renderTodos();
+// Tasks page (Phase 4, slice 3): grouped by when they are due, for one agent or everyone.
+var _TASK_GROUPS=[['overdue','Overdue'],['today','Due today'],['week','Next 7 days'],['later','Later'],['nodate','No due date'],['done','Done']];
+function _taskWho(){try{return localStorage.getItem('lch_task_who')||'';}catch(e){return '';}}
+function setTaskWho(v){try{localStorage.setItem('lch_task_who',v||'');}catch(e){}renderTodos();}
+function _addDays(day,n){var d=new Date(day+'T12:00:00');d.setDate(d.getDate()+n);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
+function taskGroup(t,today){
+  if(t.done)return 'done';
+  if(!t.due)return 'nodate';
+  if(t.due<today)return 'overdue';
+  if(t.due===today)return 'today';
+  return t.due<=_addDays(today,7)?'week':'later';
+}
+// '' = everyone, '-' = nobody assigned, else an agent's name.
+function _taskShown(t,who,highOnly){
+  if(who==='-'&&t.assignedTo)return false;
+  if(who&&who!=='-'&&t.assignedTo!==who)return false;
+  if(highOnly&&t.priority!=='high')return false;
+  return true;
+}
+function taskGroups(today,who,highOnly){
+  var by={};_TASK_GROUPS.forEach(function(g){by[g[0]]=[];});
+  (_todos||[]).forEach(function(t){if(_taskShown(t,who,highOnly))by[taskGroup(t,today)].push(t);});
+  Object.keys(by).forEach(function(k){
+    by[k].sort(function(a,b){return k==='done'?String(b.doneAt||'').localeCompare(String(a.doneAt||''))||(b.dbId||0)-(a.dbId||0):String(a.due||'').localeCompare(String(b.due||''))||(b.dbId||0)-(a.dbId||0);});
+  });
+  return _TASK_GROUPS.map(function(g){return {key:g[0],label:g[1],items:by[g[0]]};});
+}
+function _agentOptions(sel,blank){
+  var list=(_settingsAgents||[]).slice();
+  if(sel&&list.indexOf(sel)<0)list.push(sel);
+  return '<option value="">'+escHtml(blank)+'</option>'+list.map(function(a){return '<option'+(a===sel?' selected':'')+'>'+escHtml(a)+'</option>';}).join('');
 }
 function renderTodos(){
   var container=document.getElementById('todoListContainer');if(!container)return;
-  var filtered=_todos.filter(function(t){
-    if(_todoFilter==='pending')return !t.done;
-    if(_todoFilter==='high')return t.priority==='high'&&!t.done;
-    if(_todoFilter==='done')return t.done;
-    return true;
-  });
-  // The due date is a LOCAL calendar day, so compare against local today, not UTC (after 8pm in
-  // Michigan, UTC is already tomorrow).
-  var today=fmtToday();
-  document.getElementById('todoEmpty').style.display=filtered.length===0?'block':'none';
-  container.innerHTML='';
-  filtered.forEach(function(t){
-    var overdue=t.due&&t.due<today&&!t.done;
-    var dueSoon=t.due&&t.due===today&&!t.done;
-    var div=document.createElement('div');
-    div.style.cssText='display:flex;align-items:center;gap:10px;padding:10px 12px;border-bottom:1px solid #f0f0f0;'+(t.done?'opacity:0.55;':'');
-    var prioColor=t.priority==='high'?'#dc3545':t.priority==='low'?'#6c757d':'#1a3a5c';
-    var prioLabel=t.priority==='high'?'🔴 High':t.priority==='low'?'🔵 Low':'⚪ Normal';
-    var dueStr='';
-    if(t.due){
-      if(overdue)dueStr='<span style="color:#dc3545;font-size:10px;font-weight:bold;margin-left:6px;">⚠ Overdue: '+t.due+'</span>';
-      else if(dueSoon)dueStr='<span style="color:#e67e22;font-size:10px;font-weight:bold;margin-left:6px;">⏰ Due Today</span>';
-      else dueStr='<span style="color:#666;font-size:10px;margin-left:6px;">Due: '+t.due+'</span>';
-    }
-    var clientLink='';
-    if(t.clientId){
-      // Resolve the name from memory — it is deliberately not stored in localStorage.
-      var tc=(clients||[]).find(function(x){return String(x._id)===String(t.clientId);});
-      var tcName=tc?(((tc.f_firstName||'')+' '+(tc.f_lastName||'')).trim()||'Unnamed'):'';
-      if(tcName)clientLink='<span onclick="editClient(\''+escJsAttr(t.clientId)+'\')" style="font-size:10px;background:#dbeafe;color:#1a3a5c;padding:2px 8px;border-radius:10px;cursor:pointer;margin-left:6px;font-weight:600;" title="Open client record">&#128101; '+escHtml(tcName)+'</span>';
-    }
-    // A task the server never accepted is not coming back after a reload. Say so on the row
-    // itself, not only in a toast that has already gone.
-    var unsavedTag=t._unsaved?'<span style="font-size:10px;background:#fde2e2;color:#a01c1c;padding:2px 8px;border-radius:10px;margin-left:6px;font-weight:600;" title="This task was not saved to the server and will disappear when you reload.">NOT SAVED</span>':'';
-    div.innerHTML=
-      '<input type="checkbox" '+(t.done?'checked':'')+' style="width:16px;height:16px;cursor:pointer;flex-shrink:0;" onchange="toggleTodo('+t.id+')">'+
-      '<div style="flex:1;">'+
-        '<span style="font-size:13px;'+(t.done?'text-decoration:line-through;color:#999;':'')+'">'+escHtml(t.task)+'</span>'+dueStr+clientLink+unsavedTag+
-      '</div>'+
-      '<span style="font-size:10px;color:'+prioColor+';font-weight:600;white-space:nowrap;">'+prioLabel+'</span>'+
-      '<button class="btn btn-red" style="padding:2px 7px;font-size:11px;" onclick="deleteTodo('+t.id+')">✕</button>';
-    container.appendChild(div);
+  var whoSel=document.getElementById('taskWho'),who=_taskWho();
+  if(whoSel){
+    whoSel.innerHTML='<option value="">Everyone</option>'+(_settingsAgents||[]).map(function(a){return '<option'+(a===who?' selected':'')+'>'+escHtml(a)+'</option>';}).join('')+'<option value="-"'+(who==='-'?' selected':'')+'>Not assigned</option>';
+    whoSel.value=who;
+  }
+  var highOnly=!!(document.getElementById('taskHighOnly')||{}).checked;
+  var today=fmtToday(); // local calendar day: after 8pm in Michigan, UTC is already tomorrow
+  var groups=taskGroups(today,who,highOnly);
+  var total=groups.reduce(function(n,g){return n+g.items.length;},0);
+  document.getElementById('todoEmpty').style.display=total===0?'block':'none';
+  container.innerHTML=groups.filter(function(g){return g.items.length;}).map(function(g){
+    var open=g.key!=='done'||_taskDoneOpen;
+    return '<div class="task-group task-'+g.key+'"><h3 class="task-group-title"'+(g.key==='done'?' data-task-done-toggle':'')+'>'+escHtml(g.label)+' <span>('+g.items.length+')</span>'+(g.key==='done'?' <a>'+(open?'hide':'show')+'</a>':'')+'</h3>'+
+      (open?g.items.map(_taskRowHtml).join(''):'')+'</div>';
+  }).join('');
+}
+var _taskDoneOpen=false;
+function _taskRowHtml(t){
+  var prio=t.priority==='high'?'<span class="task-prio high">High</span>':t.priority==='low'?'<span class="task-prio low">Low</span>':'';
+  var due=t.due?'<span class="task-due">'+escHtml(_rvDate(t.due))+'</span>':'';
+  var clientLink='';
+  if(t.clientId){
+    // The name comes from memory; only the id is stored.
+    var tc=(clients||[]).find(function(x){return String(x._id)===String(t.clientId);});
+    var tcName=tc?(((tc.f_firstName||'')+' '+(tc.f_lastName||'')).trim()||'Unnamed'):'';
+    if(tcName)clientLink='<span class="task-client" onclick="editClient(\''+escJsAttr(t.clientId)+'\')">'+escHtml(tcName)+'</span>';
+  }
+  var unsaved=t._unsaved?'<span class="task-unsaved" title="Not saved to the server; it will be gone after a reload.">Not saved</span>':'';
+  return '<div class="task-row'+(t.done?' done':'')+'">'+
+    '<input type="checkbox" '+(t.done?'checked':'')+' onchange="toggleTodo('+t.id+')">'+
+    '<div class="task-main"><span class="task-text">'+escHtml(t.task)+'</span>'+due+clientLink+unsaved+'</div>'+
+    prio+
+    '<select class="task-assign" data-task-assign="'+t.id+'" title="Assigned to">'+_agentOptions(t.assignedTo||'','Not assigned')+'</select>'+
+    '<button class="btn btn-red task-del" onclick="deleteTodo('+t.id+')" title="Delete">✕</button></div>';
+}
+document.addEventListener('click',function(e){
+  if(e.target&&e.target.closest&&e.target.closest('[data-task-done-toggle]')){_taskDoneOpen=!_taskDoneOpen;renderTodos();}
+});
+document.addEventListener('change',function(e){
+  var s=e.target;if(!s||!s.getAttribute||!s.hasAttribute('data-task-assign'))return;
+  assignTodo(Number(s.getAttribute('data-task-assign')),s.value);
+});
+function assignTodo(id,who){
+  var t=_todos.find(function(x){return x.id===id;});if(!t)return;
+  var before=t.assignedTo||'';
+  t.assignedTo=who||'';t._assignTouched=true;
+  renderTodos();
+  saveTaskAPI(t).catch(function(e){
+    if(t.assignedTo===(who||''))t.assignedTo=before;
+    renderTodos();
+    if(e&&e.status===409){toast('That task was changed by someone else just now. The list has been reloaded.','error',12000);try{loadTasksAPI();}catch(_){}return;}
+    toast('Could not reassign that task: '+((e&&e.message)||e),'error',10000);
   });
 }
 

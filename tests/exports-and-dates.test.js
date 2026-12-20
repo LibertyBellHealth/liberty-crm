@@ -41,7 +41,7 @@ test('a task due today is not shown as overdue during the evening', () => {
   const html = w.document.getElementById('todoListContainer').textContent;
 
   assert.ok(!/Overdue/.test(html), 'a task due TODAY was flagged overdue');
-  assert.ok(/Due Today/.test(html), 'a task due today was not flagged as due today');
+  assert.ok(/Due today/.test(html), 'a task due today was not flagged as due today');
 });
 
 test('a task due tomorrow is not shown as due today during the evening', () => {
@@ -52,7 +52,7 @@ test('a task due tomorrow is not shown as due today during the evening', () => {
   w.eval('_todos=[{id:2,dbId:2,task:"Call Bo",done:false,priority:"normal",due:"2026-09-04",clientId:""}];');
   w.renderTodos();
   const html = w.document.getElementById('todoListContainer').textContent;
-  assert.ok(!/Due Today/.test(html), "tomorrow's task was flagged as due today");
+  assert.ok(!/Due today/.test(html), "tomorrow's task was flagged as due today");
 });
 
 test('the per-client task list uses the same local date', () => {
