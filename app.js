@@ -1205,6 +1205,7 @@ function _clearOffListOptions(){
   document.querySelectorAll('select[id^="f_"] option[data-offlist]').forEach(function(o){o.parentNode.removeChild(o);});
 }
 function clearForm(){
+  _loadedSecrets={};
   _syncContactFields();
   clearFormDirty();
   try{_attachRecords(null);}catch(e){}
@@ -1310,6 +1311,8 @@ function setFormData(data){
   FIELDS.forEach(function(f){var el=document.getElementById('f_'+f);if(!el||data['f_'+f]===undefined)return;if(el.type==='checkbox')el.checked=data['f_'+f]===true||data['f_'+f]==='true';else if(el.tagName==='SELECT'&&f!=='resCounty'&&f!=='billCounty')_setSelectValue(el,data['f_'+f]);else if(el.type==='date')el.value=_isoDate(data['f_'+f])||data['f_'+f]||'';else el.value=data['f_'+f]||'';});
   syncExtVisibility(); // reveal the Ext box only when this client actually has one
   _syncContactFields();
+  _loadedSecrets={};
+  Object.keys(_COPY_FIELDS).forEach(function(k){var v=data[k];if(v!==undefined&&v!==null)_loadedSecrets[k]=String(v);});
   document.getElementById('membersContainer').innerHTML='';
   if(data.members&&data.members.length)data.members.forEach(function(m){addMemberRow(m);});
   document.getElementById('doctorsContainer').innerHTML='';
@@ -2080,9 +2083,11 @@ function renderRecordView(row){
   out.push(_rvSection('dates','Agent & dates',_rvGrid([
     _rvField('Agent',c.f_agent),_rvField('Submitted by',c.f_submittedBy),_rvField('Application date',_rvDate(c.f_date)),_rvField('Renewed',c.f_renewed),
     _rvField('Health pay date',_rvDate(c.f_healthPayDate)),_rvField('Health effective',_rvDate(c.f_healthEffective)),
-    _rvField('Ancillary pay date',_rvDate(c.f_ancilPayDate)),_rvField('Ancillary effective',_rvDate(c.f_ancilEffective)),
-    _rvField('Dental pay date',_rvDate(c.f_dentalPayDate)),_rvField('Dental effective',_rvDate(c.f_dentalEffective)),
-    _rvField('Total monthly',c.f_totalMonthly),_rvField('Total first month',c.f_totalFirstMonth)])));
+    _rvField('Total monthly',c.f_totalMonthly)].concat(
+    // Older fields the form no longer has; shown only where a client still has a value.
+    [['Ancillary pay date',c.f_ancilPayDate,1],['Ancillary effective',c.f_ancilEffective,1],['Dental pay date',c.f_dentalPayDate,1],
+     ['Dental effective',c.f_dentalEffective,1],['Total first month',c.f_totalFirstMonth]].filter(function(x){return _rvText(x[1]);})
+      .map(function(x){return _rvField(x[0],x[2]?_rvDate(x[1]):x[1]);})))));
 
   var inc=[_rvField('Primary occupation / employer',c.f_primaryEmployer),_rvField('Primary income',c.f_primaryIncome),
     _rvField('Spouse occupation / employer',c.f_spouseEmployer),_rvField('Spouse income',c.f_spouseIncome)];
@@ -2378,7 +2383,21 @@ function calcMemberAge(dobEl,ageId){var v=dobEl.value;if(!v){var a0=document.get
 function toggleReveal(id,btn){var el=document.getElementById(id);if(el.type==='password'){el.type='text';btn.textContent='Hide';}else{el.type='password';btn.textContent='Show';}}
 function focusReveal(el){el.type='text';}
 function blurReveal(el){el.type='password';}
+// Card and bank numbers as loaded are copied through the server, which logs each copy (owner decision 4).
+// A number typed in this form and not saved yet is the agent's own: copied here. An older server has no
+// logged copy, so there the form copies as before.
+var _COPY_FIELDS={f_routing:'routing',f_account:'account_num',f_cardNumber:'card_number',f_cardExp:'card_exp'};
+var _loadedSecrets={};
+function _secretAsLoaded(id){
+  var el=document.getElementById(id),norm=function(v){return String(v||'').replace(/\s+/g,'');};
+  return !!(el&&_loadedSecrets[id]!==undefined&&norm(el.value)&&norm(el.value)===norm(_loadedSecrets[id]));
+}
 function copyField(id,btn){
+  if(_COPY_FIELDS[id]&&btn&&editingId!=null&&_readViewSupported===true&&_secretAsLoaded(id)){
+    btn.setAttribute('data-field',_COPY_FIELDS[id]);
+    copySecurely(btn);
+    return;
+  }
   var el=document.getElementById(id);var t=el.type;el.type='text';
   // Card number / exp: strip formatting spaces + slashes so it pastes cleanly
   // into other forms that expect raw digits.

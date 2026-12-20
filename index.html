@@ -443,6 +443,24 @@
             </div>
           </div>
 
+          <!-- 12. AGENT INFORMATION -->
+          <div class="form-section">
+            <div class="form-section-title">Agent Information</div>
+            <div class="fg" style="grid-template-columns:1fr 1.2fr 1.4fr 1fr;gap:10px;align-items:end;">
+              <div class="field"><label>Agent</label><select id="f_agent"><option>Thomas Jaboro</option><option>Paul Jaboro Jr.</option></select></div>
+              <div class="field"><label>Lead Source</label>
+                <input id="f_leadSource" list="leadSourceOptions" placeholder="Select or type..." autocomplete="off" oninput="toggleReferredBy()">
+                <datalist id="leadSourceOptions"></datalist>
+              </div>
+              <div class="field autocomplete-wrap" id="referredByField" style="display:none;">
+                <label>Referred By</label>
+                <input id="f_referredBy" placeholder="Pick or add a referrer" autocomplete="off" oninput="referrerAC(this)" onfocus="referrerAC(this)" onblur="setTimeout(referrerBlur,180);">
+                <div class="autocomplete-list" id="referrerPicker"></div>
+              </div>
+              <div class="field"><label>Lead Date</label><input type="date" id="f_leadDate" oninput="clampDate(this)"></div>
+            </div>
+          </div>
+
           <!-- 9. INCOME & EMPLOYMENT -->
           <div class="form-section">
             <div class="form-section-title">Income & Employment</div>
@@ -524,24 +542,6 @@
             </div>
           </div>
 
-          <!-- 12. AGENT INFORMATION -->
-          <div class="form-section">
-            <div class="form-section-title">Agent Information</div>
-            <div class="fg" style="grid-template-columns:1fr 1.2fr 1.4fr 1fr;gap:10px;align-items:end;">
-              <div class="field"><label>Agent</label><select id="f_agent"><option>Thomas Jaboro</option><option>Paul Jaboro Jr.</option></select></div>
-              <div class="field"><label>Lead Source</label>
-                <input id="f_leadSource" list="leadSourceOptions" placeholder="Select or type..." autocomplete="off" oninput="toggleReferredBy()">
-                <datalist id="leadSourceOptions"></datalist>
-              </div>
-              <div class="field autocomplete-wrap" id="referredByField" style="display:none;">
-                <label>Referred By</label>
-                <input id="f_referredBy" placeholder="Pick or add a referrer" autocomplete="off" oninput="referrerAC(this)" onfocus="referrerAC(this)" onblur="setTimeout(referrerBlur,180);">
-                <div class="autocomplete-list" id="referrerPicker"></div>
-              </div>
-              <div class="field"><label>Lead Date</label><input type="date" id="f_leadDate" oninput="clampDate(this)"></div>
-            </div>
-          </div>
-
           <!-- 12b. MOTHERS MAIDEN -->
           <div class="form-section">
             <div class="form-section-title">Additional Information</div>
@@ -558,7 +558,7 @@
                 </select>
               </div>
               <div class="field"><label>Renewed</label><select id="f_renewed"><option></option><option>2026 Renewed</option><option>Not Renewed</option></select></div>
-              <div class="field"><label>Mother's Maiden Name</label><input id="f_mothersMaiden"></div>
+              <div class="field"><label>Mother's Maiden Name</label><input id="f_mothersMaiden" type="password" maxlength="100" onfocus="focusReveal(this)" onblur="blurReveal(this)" autocomplete="off" data-lpignore="true" data-1p-ignore></div>
             </div>
           </div>
 
