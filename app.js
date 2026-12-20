@@ -583,6 +583,10 @@ function dbRowToClient(row){
   if(row.status!=null&&String(row.status).trim()!=='')
     c.f_notes='[STATUS:'+String(row.status).trim()+']\n'+String(row.notes||'').replace(_STATUS_PREFIX,'');
   if(row.referred_by&&/^referral$/i.test(String(row.lead_source||'').trim()))c.f_leadSource='Referral: '+row.referred_by;
+  // The client list's household summary (names, relation, birthday) and whether a bank account is on file.
+  if(Array.isArray(row.household))c.household=row.household;
+  if(row.has_bank!==undefined)c.f_hasBank=!!row.has_bank;
+  if(row.created_at)c.f_created=row.created_at;
   // A list that can't be read shows as empty but is named in _unreadable, so the open blocks saving.
   c._unreadable=[];
   [['members','members_json','household members'],['doctors','doctors_json','doctors'],
@@ -599,6 +603,7 @@ function loadClients(){
   .then(function(r){return r.json();})
   .then(function(data){
     clients=data.map(function(row){return dbRowToClient(row);});
+    _setDashSupported(!data.length||Object.prototype.hasOwnProperty.call(data[0],'household'));
     // Seed the filtered-results cache so sort/pagination work before any filter is applied
     _clientFilteredCache=clients.slice();
     _lastClientsFetch=Date.now();
@@ -608,7 +613,7 @@ function loadClients(){
       var el=document.getElementById(id);if(el&&el.value)anyFilter=true;
     });
     if(anyFilter)filterClients();else renderClientTable(clients);
-    renderReportCards();renderReminderBanner();refreshReferrerDatalist();
+    renderReportCards();renderReminderBanner();refreshReferrerDatalist();_dashRefresh();
     renderSidebarRecent(); // names only resolvable once clients are in memory
   }).catch(function(e){
     // Surface a failed reload. The roster already in memory is left alone: stale but labelled beats
@@ -667,8 +672,8 @@ function showView(v){
 function _doShowView(v){
   VIEWS.forEach(function(id){document.getElementById(id).style.display='none';});
   document.querySelectorAll('.nav-btn').forEach(function(b){b.classList.remove('active');});
-  var map={clients:'viewClients',new:'viewNew',form_edit:'viewForm',record:'viewRecord',import:'viewImport',reports:'viewReports',carriers:'viewCarriers',advSearch:'viewAdvSearch',todo:'viewTodo',settings:'viewSettings',recent:'viewRecent'};
-  var navMap={clients:'navClients',new:'navNew',reports:'navReports',carriers:'navCarriers',advSearch:'navAdvSearch',todo:'navTodo',settings:'navSettings',recent:'navRecent'};
+  var map={dashboard:'viewDashboard',clients:'viewClients',new:'viewNew',form_edit:'viewForm',record:'viewRecord',import:'viewImport',reports:'viewReports',carriers:'viewCarriers',advSearch:'viewAdvSearch',todo:'viewTodo',settings:'viewSettings',recent:'viewRecent'};
+  var navMap={dashboard:'navDashboard',clients:'navClients',new:'navNew',reports:'navReports',carriers:'navCarriers',advSearch:'navAdvSearch',todo:'navTodo',settings:'navSettings',recent:'navRecent'};
   var vid=map[v];if(vid)document.getElementById(vid).style.display='block';
   // Some views (new, recent) no longer have a sidebar button — guard against null.
   var nid=navMap[v];var nel=nid&&document.getElementById(nid);if(nel)nel.classList.add('active');
@@ -679,6 +684,7 @@ function _doShowView(v){
   if(v==='carriers')renderCarriers();
   if(v==='form_edit'||v==='new')setTimeout(wireCopyableFields,50);
   if(v==='todo')renderTodos();
+  if(v==='dashboard')renderDashboard();
   if(v==='settings'){renderSettings();populateDefaultAgentSelect();}
   if(v==='advSearch')populateAdvSearchCarriers();
   if(v==='recent')renderRecentRecords();
@@ -1026,7 +1032,9 @@ function toggleSidebar(){
 
 /* Reminder banner — surfaces client renewal + age-milestone actions.
    Called after every loadClients() so numbers stay fresh. */
-function renderReminderBanner(){
+// Until the server sends household birthdays and the bank flag, the dashboard would count wrongly,
+// so the clients page keeps its older banner and the dashboard stays hidden.
+function _legacyReminderBanner(){
   var el=document.getElementById('reminderBanner');if(!el)return;
   if(!clients||!clients.length){el.style.display='none';return;}
   var yr=new Date().getFullYear();
@@ -1050,6 +1058,24 @@ function renderReminderBanner(){
     el.innerHTML='<span class="rb-label">All caught up.</span> No renewals or age milestones need attention.';
   }
   el.style.display='flex';
+}
+
+function renderReminderBanner(){
+  if(!_dashSupported)return _legacyReminderBanner();
+  var el=document.getElementById('reminderBanner');if(!el)return;
+  if(!clients||!clients.length){el.style.display='none';return;}
+  // The same lists as the dashboard, so a number here is the number there.
+  var items=dashboardGroups().filter(function(g){return ['renew','turn26','turn65'].indexOf(g.key)>=0&&g.items.length;}).map(function(g){
+    return '<span class="rb-item"><a onclick="openDashboardGroup(\''+g.key+'\')">'+g.items.length+' · '+escHtml(g.label.toLowerCase())+'</a></span>';
+  });
+  if(items.length){
+    el.className='reminder-banner active';
+    el.innerHTML='<span class="rb-label">Attention:</span> '+items.join(' ');
+  } else {
+    el.className='reminder-banner calm';
+    el.innerHTML='<span class="rb-label">All caught up.</span> No renewals or age milestones need attention.';
+  }
+  el.style.display='';
 }
 function quickFilterRenewed(v){var s=document.getElementById('filterRenewed');if(s){s.value=v;filterClients();}}
 function quickFilterSpecial(v){var s=document.getElementById('filterSpecial');if(s){s.value=v;filterClients();}}
@@ -2055,31 +2081,143 @@ document.addEventListener('click',function(e){
   if(pc){e.preventDefault();recordPlanChange(pc.getAttribute('data-plan-change'),pc.getAttribute('data-plan-line'));}
 });
 
+// ── Dashboard (Phase 4, slice 1) ──────────────────────────────────────────────────────────────────
+// Every count is the length of the list it opens: both come from dashboardGroups, so they can't disagree.
+var _DASH_CLIENT_STATUSES=['Active','Pending'];
+function _dashName(c){return ((c.f_firstName||'')+' '+(c.f_lastName||'')).trim()||'Client';}
+function _dashDays(from,today){
+  var a=dobParts(from),b=dobParts(today);if(!a||!b)return null;
+  return Math.round((Date.UTC(b.y,b.m-1,b.d)-Date.UTC(a.y,a.m-1,a.d))/86400000);
+}
+function dashboardGroups(today){
+  today=today||fmtToday();
+  var yr=Number(today.slice(0,4));
+  var byId={};(clients||[]).forEach(function(c){byId[String(c._id)]=c;});
+  var current=(clients||[]).filter(function(c){return _DASH_CLIENT_STATUSES.indexOf(clientStatus(c))>=0;});
+  var taskItem=function(t){
+    var c=byId[String(t.clientId)];
+    return {clientId:c?c._id:null,taskId:t.dbId||t.id,name:t.task||'(no text)',detail:(c?_dashName(c)+' · ':'')+'due '+_rvDate(t.due)};
+  };
+  var open=(_todos||[]).filter(function(t){return !t.done&&t.due;});
+  var milestone=function(age){
+    var out=[];
+    current.forEach(function(c){
+      var people=[{first:c.f_firstName,last:c.f_lastName,rel:'Applicant',dob:c.f_dob}].concat((c.household||[]).map(function(m){
+        return {first:m.first_name,last:m.last_name,rel:m.relation||'Household member',dob:m.dob};
+      }));
+      people.forEach(function(p){
+        var d=dobParts(p.dob);
+        if(!d||yr-d.y!==age)return;
+        var who=[_rvText(p.first),_rvText(p.last)].filter(Boolean).join(' ')||'A household member';
+        out.push({clientId:c._id,name:_dashName(c),detail:who+' ('+p.rel+') turns '+age+' on '+_rvDate(yr+'-'+String(d.m).padStart(2,'0')+'-'+String(d.d).padStart(2,'0')),
+          sort:String(d.m).padStart(2,'0')+String(d.d).padStart(2,'0')});
+      });
+    });
+    return out.sort(function(a,b){return a.sort<b.sort?-1:a.sort>b.sort?1:0;});
+  };
+  var pending=current.filter(function(c){return clientStatus(c)==='Pending';}).map(function(c){
+    var since=_rvText(c.f_leadDate)||String(c.f_created||'').slice(0,10),days=since?_dashDays(since,today):null;
+    return {clientId:c._id,name:_dashName(c),detail:days==null?'no lead date':(days<=0?'came in today':'waiting '+days+' day'+(days===1?'':'s')),sort:days==null?-1:days};
+  }).sort(function(a,b){return b.sort-a.sort;});
+  var needs=current.map(function(c){
+    var n=_needsFrom(_needsFactsList(c));
+    return n.length?{clientId:c._id,name:_dashName(c),detail:n.map(function(x){return x.label;}).join(', ')}:null;
+  }).filter(Boolean);
+  return [
+    {key:'overdue',label:'Overdue tasks',tone:'bad',items:open.filter(function(t){return t.due<today;}).sort(function(a,b){return a.due<b.due?-1:1;}).map(taskItem)},
+    {key:'today',label:'Due today',tone:'warn',items:open.filter(function(t){return t.due===today;}).map(taskItem)},
+    {key:'pending',label:'Pending leads',tone:'info',items:pending},
+    {key:'needs',label:'Needs information',tone:'warn',items:needs},
+    {key:'renew',label:'Not renewed',tone:'info',items:current.filter(function(c){return c.f_renewed==='Not Renewed';}).map(function(c){
+      return {clientId:c._id,name:_dashName(c),detail:[_rvText(c.f_planCarrier),_rvText(c.f_planName)].filter(Boolean).join(' · ')||'no health plan on file'};})},
+    {key:'turn26',label:'Turning 26 in '+yr,tone:'info',items:milestone(26)},
+    {key:'turn65',label:'Turning 65 in '+yr,tone:'info',items:milestone(65)}
+  ];
+}
+var _dashOpen=null;
+var _dashSupported=false;
+// The page opens on the dashboard; an older server sends the clients page instead, and hides the link.
+function _setDashSupported(on){
+  _dashSupported=!!on;
+  var nav=document.getElementById('navDashboard');if(nav)nav.style.display=on?'':'none';
+  var v=document.getElementById('viewDashboard');
+  if(!on&&v&&v.style.display!=='none')showView('clients');
+}
+function renderDashboard(){
+  var host=document.getElementById('dashCards');if(!host)return;
+  var groups=dashboardGroups();
+  host.innerHTML=groups.map(function(g){
+    return '<button type="button" class="dash-card dash-'+g.tone+(g.key===_dashOpen?' open':'')+(g.items.length?'':' zero')+'" data-dash="'+g.key+'">'+
+      '<span class="dash-num">'+g.items.length+'</span><span class="dash-label">'+escHtml(g.label)+'</span></button>';
+  }).join('');
+  var list=document.getElementById('dashList');if(!list)return;
+  var g=groups.filter(function(x){return x.key===_dashOpen;})[0];
+  if(!g){list.innerHTML='<p class="dash-hint">Click a box to see who is in it. Counts include Active and Pending clients.</p>';return;}
+  list.innerHTML='<h3>'+escHtml(g.label)+' ('+g.items.length+')</h3>'+(g.items.length?'<ul class="dash-items">'+g.items.map(function(it){
+    var attr=it.clientId!=null?' data-client="'+escHtml(String(it.clientId))+'"':(it.taskId!=null?' data-task="1"':'');
+    return '<li><a href="#"'+attr+'><b>'+escHtml(it.name)+'</b></a> <span>'+escHtml(it.detail)+'</span></li>';
+  }).join('')+'</ul>':'<p class="dash-hint">Nothing here.</p>');
+}
+function openDashboardGroup(key){_dashOpen=key;showView('dashboard');renderDashboard();}
+document.addEventListener('click',function(e){
+  var card=e.target.closest&&e.target.closest('[data-dash]');
+  if(card){_dashOpen=card.getAttribute('data-dash')===_dashOpen?null:card.getAttribute('data-dash');renderDashboard();return;}
+  var a=e.target.closest&&e.target.closest('#dashList a');
+  if(!a)return;
+  e.preventDefault();
+  if(a.hasAttribute('data-client'))editClient(a.getAttribute('data-client'));
+  else if(a.hasAttribute('data-task'))showView('todo');
+});
+function _dashRefresh(){var v=document.getElementById('viewDashboard');if(v&&v.style.display!=='none')renderDashboard();}
+
 // ── Needs information, Print / Save PDF, quick lead (Phase 3, slice 7) ──────────────────────────
 // What an application still lacks, as a hint on the read view. It never blocks saving (owner brief).
 var _NEEDS_STATUSES=['Active','Pending'];
-function _needsInfo(row,c){
-  if(_NEEDS_STATUSES.indexOf(clientStatus(c))<0)return [];   // a lost or cancelled client needs nothing
+// One rule for the client page hint and the dashboard (owner brief: they must agree). It works on plain
+// facts, which _needsFactsFull (an opened client) and _needsFactsList (a client-list row) build.
+// A pending lead with no health plan yet only needs a birthday and a way to reach them.
+function _needsFrom(f){
+  if(_NEEDS_STATUSES.indexOf(f.status)<0)return [];   // a lost or cancelled client needs nothing
   var need=[],add=function(label,jump){need.push({label:label,jump:jump});};
-  if(!_rvText(c.f_dob))add('Date of birth','household');
-  if(!_rvText(row.ssn))add('SSN','household');
-  (row.members||[]).forEach(function(m){
-    var nm=[m.first_name,m.last_name].map(_rvText).filter(Boolean).join(' ')||'a household member';
-    if(!_rvText(m.dob))add('Date of birth for '+nm,'household');
-  });
-  if(!_rvText(c.f_phone)&&!_rvText(c.f_email))add('Phone or email','contact');
-  if(!_rvText(c.f_resAddress)||!_rvText(c.f_resZip))add('Residential address','contact');
-  var plans=Array.isArray(row.plans)?row.plans:null;
-  if(plans){
-    var h=plans.filter(function(p){return p.line==='Health';})[0];
-    if(!h)add('Health plan','coverage');
-    else if(!_rvText(h.effective_date))add('Health plan effective date','coverage');
-  }
-  if(!_rvText(row.account_num)&&!_rvText(row.card_number))add('Payment method (bank or card)','payment');
-  if(!_rvText(c.f_agent))add('Agent','dates');
-  if(!_rvText(c.f_leadSource))add('Lead source','lead');
+  if(!f.dob)add('Date of birth','household');
+  var quickLead=f.status==='Pending'&&!f.health;
+  if(!quickLead&&!f.hasSsn)add('SSN','household');
+  if(!quickLead)(f.members||[]).forEach(function(m){if(!m.dob)add('Date of birth for '+(m.name||'a household member'),'household');});
+  if(!f.contact)add('Phone or email','contact');
+  if(quickLead)return need;
+  if(!f.address)add('Residential address','contact');
+  if(!f.health)add('Health plan','coverage');
+  else if(!f.health.effective)add('Health plan effective date','coverage');
+  if(!f.hasPayment)add('Payment method (bank or card)','payment');
+  if(!f.agent)add('Agent','dates');
+  if(!f.leadSource)add('Lead source','lead');
   return need;
 }
+function _needsMember(first,last,dob){return {name:[first,last].map(_rvText).filter(Boolean).join(' '),dob:_rvText(dob)};}
+function _needsCommon(c){
+  return {status:clientStatus(c),dob:_rvText(c.f_dob),contact:!!(_rvText(c.f_phone)||_rvText(c.f_email)),
+    address:!!(_rvText(c.f_resAddress)&&_rvText(c.f_resZip)),agent:_rvText(c.f_agent),leadSource:_rvText(c.f_leadSource)};
+}
+function _needsFactsFull(row,c){
+  var f=_needsCommon(c);
+  f.hasSsn=!!_rvText(row.ssn);
+  f.members=(row.members||[]).map(function(m){return _needsMember(m.first_name,m.last_name,m.dob);});
+  if(Array.isArray(row.plans)){
+    var h=row.plans.filter(function(p){return p.line==='Health';})[0];
+    f.health=h?{effective:_rvText(h.effective_date)}:null;
+  }else f.health=(_rvText(c.f_planName)||_rvText(c.f_planCarrier))?{effective:_rvText(c.f_healthEffective)}:null;
+  f.hasPayment=!!(_rvText(row.account_num)||_rvText(row.card_number));
+  return f;
+}
+function _needsFactsList(c){
+  var f=_needsCommon(c);
+  f.hasSsn=!!_rvText(c.f_ssnLast4);
+  f.members=(c.household||[]).map(function(m){return _needsMember(m.first_name,m.last_name,m.dob);});
+  f.health=(_rvText(c.f_planName)||_rvText(c.f_planCarrier))?{effective:_rvText(c.f_healthEffective)}:null;
+  f.hasPayment=!!(c.f_hasBank||_rvText(c.f_cardLast4));
+  return f;
+}
+function _needsInfo(row,c){return _needsFrom(_needsFactsFull(row,c));}
 function _rvNeedsHtml(row,c){
   var n=_needsInfo(row,c);
   if(!n.length)return '';
@@ -4736,6 +4874,7 @@ function loadTasksAPI(){
       // Newest first, matching the order the unshift-based local list produced.
       _todos.sort(function(a,b){return (b.dbId||0)-(a.dbId||0);});
       renderTodos();
+      _dashRefresh();
     })
     .catch(function(e){
       // Never render an empty task list on a failed load — indistinguishable from having none.

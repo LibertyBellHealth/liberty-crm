@@ -443,3 +443,21 @@ body{font-family:Arial,sans-serif;font-size:14px;background:#f4f6f9;color:#222;}
   .pr-notes{white-space:pre-wrap;}
   .pr-omit{font-style:italic;color:#444;}
 }
+
+/* Dashboard (Phase 4, slice 1) */
+.dash-wrap{padding:16px 20px;}
+.dash-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px;margin-bottom:16px;}
+.dash-card{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:12px 14px;background:#fff;border:1px solid #dde3ea;border-left:4px solid #1a6fc4;border-radius:8px;cursor:pointer;text-align:left;font:inherit;}
+.dash-card:hover,.dash-card:focus-visible{border-color:#1a3a5c;}
+.dash-card.open{box-shadow:0 0 0 2px #1a6fc4 inset;}
+.dash-card.dash-bad{border-left-color:#c0392b;}
+.dash-card.dash-warn{border-left-color:#d68910;}
+.dash-card.zero{opacity:.65;}
+.dash-num{font-size:24px;font-weight:700;color:#1a3a5c;}
+.dash-label{font-size:12px;color:#444;}
+.dash-list{background:#fff;border:1px solid #dde3ea;border-radius:8px;padding:12px 16px;}
+.dash-list h3{font-size:14px;margin:0 0 8px;color:#1a3a5c;}
+.dash-items{list-style:none;margin:0;padding:0;}
+.dash-items li{padding:6px 0;border-bottom:1px solid #f0f2f5;font-size:13px;}
+.dash-items li span{color:#555;}
+.dash-hint{color:#666;font-size:13px;margin:0;}
