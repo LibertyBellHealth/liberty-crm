@@ -1585,9 +1585,10 @@ function _attachRecords(rec){
   }
   if(pp&&rec.past.length){
     pp.innerHTML='<details class="rv-past form-past"><summary>Past plans ('+rec.past.length+')</summary>'+rec.past.map(function(p){
-      return '<div class="rv-past-plan"><div class="rv-past-when">Removed '+escHtml(_rvDate(String(p.removed_at||'').slice(0,10)))+'</div>'+_rvPlan(p,p.line==='Health')+'</div>';
+      return '<div class="rv-past-plan"><div class="rv-past-when">Removed '+escHtml(_rvStamp(p.removed_at))+'</div>'+_rvPlan(p,p.line==='Health',{past:true})+'</div>';
     }).join('')+'</details>';
   }
+  if(rec)_focusPlanLine();
 }
 function ancilRemoveText(btn){
   var w=btn.closest('.ancil-row-wrap');
@@ -1890,17 +1891,159 @@ function _rvHouseholdLinks(row){
   if(row.came_from&&row.came_from.client_id){
     out+='<p class="rv-came-from">Came from the household of <a href="#" data-open-client="'+escHtml(row.came_from.client_id)+'">'+
       escHtml(row.came_from.name||('client '+row.came_from.client_id))+'</a>'+
-      (row.came_from.moved_at?' on '+escHtml(_rvDate(String(row.came_from.moved_at).slice(0,10))):'')+'.</p>';
+      (row.came_from.moved_at?' on '+escHtml(_rvStamp(row.came_from.moved_at)):'')+'.</p>';
   }
   var mv=Array.isArray(row.moved_members)?row.moved_members:[];
   if(mv.length){
     out+='<details class="rv-history rv-hh-history"><summary>Household history ('+mv.length+')</summary><ul>'+mv.map(function(m){
-      return '<li><b>'+escHtml(_rvDate(String(m.moved_at||'').slice(0,10)))+'</b> · '+escHtml(m.name||'A household member')+
+      return '<li><b>'+escHtml(_rvStamp(m.moved_at))+'</b> · '+escHtml(m.name||'A household member')+
         ' moved to their own application: <a href="#" data-open-client="'+escHtml(m.to_client_id)+'">open it</a></li>';
     }).join('')+'</ul></details>';
   }
   return out;
 }
+
+// ── Notes, contact log, tasks, plan history (Phase 3, slice 6) ─────────────────────────────────
+// Plan history: each version says what changed from it to the next one (the newest to the plan now).
+var _RV_PLAN_LABELS=[['plan_name','Plan'],['carrier','Carrier'],['coverage_type','Coverage'],['plan_type','Type'],['metal_level','Level'],
+  ['deductible','Deductible','money'],['moop','MOOP','money'],['total_premium','Total premium','money'],['subsidy','Subsidy','money'],
+  ['premium','Premium','money'],['effective_date','Effective','date'],['pay_date','Pay date','date'],['plan_year','Year'],
+  ['waive_dental','Dental waived','bool'],['prev_carrier','Previous carrier'],['prev_member_num','Previous member #']];
+function _rvShow(v,kind){
+  if(kind==='money')return _rvMoney(v);
+  if(kind==='date')return _rvDate(String(v==null?'':v).slice(0,10));
+  if(kind==='bool')return v?'Yes':'No';
+  return _rvText(v);
+}
+function _rvCoversText(cv,names){
+  if(!cv)return '';
+  var who=[];if(cv.applicant)who.push('Applicant');
+  (cv.member_ids||[]).forEach(function(id){who.push(names[id]||'a former household member');});
+  return who.join(', ')||'Nobody';
+}
+function _rvChanges(before,after,names){
+  before=before||{};after=after||{};
+  var out=[];
+  _RV_PLAN_LABELS.forEach(function(l){
+    var b=_rvShow(before[l[0]],l[2]),a=_rvShow(after[l[0]],l[2]);
+    if(l[2]==='bool'&&!before[l[0]]&&!after[l[0]])return;
+    if(b!==a)out.push(l[1]+': '+(b||'blank')+' → '+(a||'blank'));
+  });
+  var bc=before.covers?_rvCoversText(before.covers,names):null,ac=after.covers?_rvCoversText(after.covers,names):null;
+  if(bc!=null&&ac!=null&&bc!==ac)out.push('Covers: '+bc+' → '+ac);
+  return out;
+}
+function _rvHistory(p,names){
+  var hist=Array.isArray(p.history)?p.history:[];
+  if(!hist.length)return '';
+  return '<details class="rv-history"><summary>History ('+hist.length+')</summary><ul>'+hist.map(function(x,i){
+    var after=i===0?p:(hist[i-1].previous||{});
+    var ch=_rvChanges(x.previous,after,names);
+    return '<li><b>'+escHtml(_rvStamp(x.changed_at))+'</b>'+(x.changed_by?' · '+escHtml(x.changed_by):'')+': '+
+      (ch.length?escHtml(ch.join('; ')):'saved with no visible change')+'</li>';
+  }).join('')+'</ul></details>';
+}
+
+// "Record renewal / change plan": a renewal is an edit in place (owner decision 2), so this opens the
+// form at that plan; Save keeps the version it replaces in History.
+var _focusPlanAfterLoad=null;   // {client, plan} until that client's records are in the form
+function recordPlanChange(planId,line){
+  if(editingId==null)return;
+  _focusPlanAfterLoad={client:String(editingId),plan:planId!=null&&planId!==''?String(planId):null,line:line||''};
+  editRecord();
+}
+function _focusPlanLine(){
+  var f=_focusPlanAfterLoad;
+  if(!f||String(editingId)!==f.client)return;
+  _focusPlanAfterLoad=null;
+  var hl=document.getElementById('healthPlanRec'),target=null;
+  if(f.plan){
+    if(hl&&hl._plan&&String(hl._plan.plan_id)===f.plan)target=hl.closest('.form-section')||hl;
+    document.querySelectorAll('#ancilContainer .ancil-row-wrap').forEach(function(w){if(!target&&w._plan&&String(w._plan.plan_id)===f.plan)target=w;});
+  }
+  if(!target&&f.line==='Health'&&hl)target=hl.closest('.form-section')||hl;
+  if(!target)target=document.getElementById('ancilContainer');
+  if(!target)return;
+  var old=document.getElementById('planChangeNote');if(old)old.remove();
+  var n=document.createElement('div');n.id='planChangeNote';n.className='move-note';
+  n.textContent='Change what is new and Save. The version it replaces is kept in History. If this is a renewal, also set Renewed (Additional Information).';
+  target.insertBefore(n,target.firstChild);
+  setTimeout(function(){try{n.scrollIntoView({behavior:'smooth',block:'center'});}catch(e){}},0);
+}
+
+// Contact log, in the Notes section of the read view. Shown only when the server has one.
+var CL_KINDS=['Call','Email','Text','Other'];
+function _todayLocal(){var d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
+function _clItem(x){
+  var dir=x.direction==='In'?' (incoming)':x.direction==='Out'?' (outgoing)':'';
+  return '<li><b>'+escHtml(_rvStamp(x.contacted_at))+'</b> · '+escHtml(x.kind||'')+escHtml(dir)+
+    (x.created_by?' · '+escHtml(x.created_by):'')+'<div class="cl-note">'+escHtml(x.note||'')+'</div>'+
+    '<button type="button" class="link-btn cl-remove" data-cl-remove="'+escHtml(x.contact_id)+'">Remove</button></li>';
+}
+function _rvContactLog(row){
+  if(row.contacts_error)return '<h4 class="rv-sub-title">Contact log</h4><p class="rv-none">'+escHtml(row.contacts_error)+'</p>';
+  if(!Array.isArray(row.contacts))return '';
+  var today=_todayLocal();
+  return '<h4 class="rv-sub-title">Contact log</h4>'+
+    '<form class="cl-add" data-cl-add>'+
+      '<select name="kind" aria-label="How">'+CL_KINDS.map(function(k){return '<option>'+k+'</option>';}).join('')+'</select>'+
+      '<select name="direction" aria-label="Direction"><option value="Out">Outgoing</option><option value="In">Incoming</option><option value="">—</option></select>'+
+      '<input type="date" name="contacted_at" value="'+today+'" max="'+today+'" aria-label="Date">'+
+      '<input name="note" maxlength="2000" placeholder="What was it about?" aria-label="Note">'+
+      '<button type="submit" class="btn btn-blue">Add</button></form>'+
+    '<ul class="rv-list cl-list">'+row.contacts.map(_clItem).join('')+'</ul>'+
+    (row.contacts.length?'':'<p class="rv-none cl-empty">Nothing logged yet.</p>');
+}
+function _clRefresh(){
+  var row=_recordViewRow,sec=document.getElementById('rv-contact-log');
+  if(!row||!sec)return;
+  sec.innerHTML=_rvContactLog(row);
+}
+function addContactLog(form){
+  if(editingId==null||!_recordViewRow||form.dataset.busy)return;
+  var id=editingId,ref=recordRef(),row=_recordViewRow;
+  var el=function(n){return form.querySelector('[name="'+n+'"]');};
+  var body={kind:el('kind').value,direction:el('direction').value||null,contacted_at:el('contacted_at').value,note:el('note').value.trim()};
+  if(!body.note){toast('Say what it was about first.','info');el('note').focus();return;}
+  form.dataset.busy='1';
+  fetch(API_BASE+'/health-clients/'+encodeURIComponent(id)+'/contacts',{method:'POST',headers:apiHeaders(),body:JSON.stringify(body)})
+    .then(function(r){return r.json().catch(function(){return {};}).then(function(b){if(!r.ok)throw new Error(b.error||('HTTP '+r.status));return b;});})
+    .then(function(b){
+      delete form.dataset.busy;
+      if(!stillOnRef(ref)||_recordViewRow!==row)return;
+      row.contacts.unshift({contact_id:b.contact_id,kind:body.kind,direction:body.direction,contacted_at:body.contacted_at,note:body.note,created_by:currentUserEmail()});
+      row.contacts.sort(function(a,c){return String(c.contacted_at).slice(0,10)<String(a.contacted_at).slice(0,10)?-1:String(c.contacted_at).slice(0,10)>String(a.contacted_at).slice(0,10)?1:(c.contact_id||0)-(a.contact_id||0);});
+      _clRefresh();
+      toast('Added to the contact log.','success',2000);
+    })
+    .catch(function(err){delete form.dataset.busy;toast('Not added: '+((err&&err.message)||'try again'),'error');});
+}
+function removeContactLog(contactId){
+  if(editingId==null||!_recordViewRow)return;
+  var id=editingId,ref=recordRef(),row=_recordViewRow;
+  showConfirm('Remove this entry from the contact log? It is kept in the record history.',function(){
+    if(!stillOnRef(ref)||_recordViewRow!==row)return;
+    fetch(API_BASE+'/health-clients/'+encodeURIComponent(id)+'/contacts/'+encodeURIComponent(contactId)+'/remove',{method:'POST',headers:apiHeaders()})
+      .then(function(r){return r.json().catch(function(){return {};}).then(function(b){if(!r.ok&&r.status!==404)throw new Error(b.error||('HTTP '+r.status));return b;});})
+      .then(function(){
+        if(!stillOnRef(ref)||_recordViewRow!==row)return;
+        row.contacts=row.contacts.filter(function(x){return String(x.contact_id)!==String(contactId);});
+        _clRefresh();
+      })
+      .catch(function(err){toast('Not removed: '+((err&&err.message)||'try again'),'error');});
+  },{title:'Remove entry',okText:'Remove'});
+}
+document.addEventListener('submit',function(e){
+  var f=e.target&&e.target.closest&&e.target.closest('[data-cl-add]');
+  if(f){e.preventDefault();addContactLog(f);}
+});
+document.addEventListener('click',function(e){
+  var t=e.target;if(!t||!t.closest)return;
+  var rm=t.closest('[data-cl-remove]');
+  if(rm){e.preventDefault();removeContactLog(rm.getAttribute('data-cl-remove'));return;}
+  var pc=t.closest('[data-plan-change]');
+  if(pc){e.preventDefault();recordPlanChange(pc.getAttribute('data-plan-change'),pc.getAttribute('data-plan-line'));}
+});
 
 // ── Read view (Phase 3, slice 1) ─────────────────────────────────────────────
 // Opening a client shows the application read-only, in the order of the paper application, with
@@ -1971,6 +2114,15 @@ function cancelEdit(){
 
 var RV_DASH='<span class="rv-empty">—</span>';
 function _rvText(v){return v==null?'':String(v).trim();}
+// When something happened (a save, a move, a removal), on the local calendar: a stamp from the server is
+// UTC, so an evening change would otherwise show as tomorrow. Plain dates (effective, DOB) use _rvDate.
+function _rvStamp(v){
+  if(v==null||v==='')return '';
+  if(/^\d{4}-\d{2}-\d{2}$/.test(String(v)))return _rvDate(String(v));
+  var d=new Date(v);
+  if(isNaN(d.getTime()))return _rvDate(String(v).slice(0,10));
+  return _rvDate(d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'));
+}
 function _rvMoney(v){
   if(v==null||v==='')return '';
   if(typeof v==='number')return '$'+v.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -1999,7 +2151,7 @@ function _rvSection(id,title,inner){
 function _rvGrid(fields){return '<div class="rv-grid">'+fields.join('')+'</div>';}
 
 var RV_SECTIONS=[['lead','Lead'],['coverage','Coverage'],['household','Household'],['contact','Address & contact'],
-  ['payment','Payment'],['dates','Agent & dates'],['income','Income'],['doctors','Doctors & medications'],['notes','Notes'],['files','Documents']];
+  ['payment','Payment'],['dates','Agent & dates'],['income','Income'],['doctors','Doctors & medications'],['notes','Notes'],['tasks','Tasks'],['files','Documents']];
 
 function renderRecordView(row){
   var c=dbRowToClient(row);
@@ -2027,19 +2179,23 @@ function renderRecordView(row){
   // Coverage: the health plan line, Medicare/Medicaid, then the other lines, as on the application.
   var health=row.plans.filter(function(p){return p.line==='Health';})[0];
   var others=row.plans.filter(function(p){return p!==health;});
+  var names={};(row.members||[]).forEach(function(m){if(m.member_id!=null)names[m.member_id]=[m.first_name,m.last_name].map(_rvText).filter(Boolean).join(' ')||'a household member';});
+  // Someone who moved to their own application is still named in older versions.
+  (row.moved_members||[]).forEach(function(m){if(m.member_id!=null&&!names[m.member_id])names[m.member_id]=_rvText(m.name)||'a former household member';});
+  var po={names:names,canChange:true};
   var cov=[];
   cov.push('<h4 class="rv-sub-title">Health plan</h4>');
-  cov.push(health?_rvPlan(health,true):'<p class="rv-none">No health plan on file.</p>');
+  cov.push(health?_rvPlan(health,true,po):'<p class="rv-none">No health plan on file.</p>');
   if(c.f_hasMedicare||c.f_medicareNum||c.f_hasMedicaid||c.f_medicaid){
     cov.push('<h4 class="rv-sub-title">Medicare / Medicaid</h4>'+_rvGrid([
       _rvField('Medicare #',c.f_medicareNum),_rvField('Part A effective',_rvDate(c.f_medicareA)),_rvField('Part B effective',_rvDate(c.f_medicareB)),
       _rvField('Medicaid #',c.f_medicaid),_rvField('Medicaid effective',_rvDate(c.f_medicaidEff))]));
   }
   cov.push('<h4 class="rv-sub-title">Other plans</h4>');
-  cov.push(others.length?others.map(function(p){return _rvPlan(p,false);}).join(''):'<p class="rv-none">None.</p>');
+  cov.push(others.length?others.map(function(p){return _rvPlan(p,false,po);}).join(''):'<p class="rv-none">None.</p>');
   if(row.past_plans&&row.past_plans.length){
     cov.push('<details class="rv-past"><summary>Past plans ('+row.past_plans.length+')</summary>'+
-      row.past_plans.map(function(p){return '<div class="rv-past-plan"><div class="rv-past-when">Removed '+escHtml(_rvDate(String(p.removed_at||'').slice(0,10)))+'</div>'+_rvPlan(p,p.line==='Health')+'</div>';}).join('')+'</details>');
+      row.past_plans.map(function(p){return '<div class="rv-past-plan"><div class="rv-past-when">Removed '+escHtml(_rvStamp(p.removed_at))+'</div>'+_rvPlan(p,p.line==='Health',{past:true,names:names})+'</div>';}).join('')+'</details>');
   }
   out.push(_rvSection('coverage','Coverage',cov.join('')));
 
@@ -2102,17 +2258,21 @@ function renderRecordView(row){
     '<h4 class="rv-sub-title">Medications</h4>'+(meds.length?'<ul class="rv-list">'+meds.map(function(x){return '<li><span class="rv-val" data-copy="'+escHtml(x)+'">'+escHtml(x)+'</span></li>';}).join('')+'</ul>':'<p class="rv-none">None.</p>')));
 
   var notes=clientNotesText(c);
-  out.push(_rvSection('notes','Notes',notes.trim()?'<div class="rv-notes">'+escHtml(notes)+'</div>':'<p class="rv-none">No notes.</p>'));
+  out.push(_rvSection('notes','Notes',(notes.trim()?'<div class="rv-notes">'+escHtml(notes)+'</div>':'<p class="rv-none">No notes.</p>')+
+    '<div id="rv-contact-log">'+_rvContactLog(row)+'</div>'));
+  out.push(_rvSection('tasks','Tasks','<div id="rv-tasks-list"></div>'));
   out.push('<section class="rv-section" id="rv-files"><div class="form-section" id="clientDocsSection"></div><div class="form-section" id="clientAuditSection"></div></section>');
   out.push('</div>');
   var view=document.getElementById('viewRecord');
   view.innerHTML=out.join('');
   loadClientDocs(c._id);
   loadClientAudit(_auditName(c),c._id);
+  try{renderClientTodos(c._id);}catch(e){}
 }
 
 // One plan line. Health shows the full set; other lines show what the application asks for.
-function _rvPlan(p,isHealth){
+function _rvPlan(p,isHealth,opts){
+  opts=opts||{};
   var f=[_rvField(isHealth?'Plan':p.line,p.plan_name),_rvField('Carrier',p.carrier)];
   if(isHealth)f.push(_rvField('Coverage',p.coverage_type),_rvField('Type',p.plan_type),_rvField('Level',p.metal_level),
     _rvField('Deductible',_rvMoney(p.deductible)),_rvField('MOOP',_rvMoney(p.moop)),_rvField('Total premium',_rvMoney(p.total_premium)),_rvField('Subsidy',_rvMoney(p.subsidy)));
@@ -2121,13 +2281,9 @@ function _rvPlan(p,isHealth){
   if(!isHealth&&(p.prev_carrier||p.prev_member_num))f.push(_rvField('Previous carrier',p.prev_carrier),_rvField('Previous member #',p.prev_member_num));
   var typed=p.unreadable_values&&typeof p.unreadable_values==='object'?Object.keys(p.unreadable_values):[];
   if(typed.length)f.push(_rvField('Kept as typed',typed.map(function(k){return k.replace(/_/g,' ')+': '+String(p.unreadable_values[k]);}).join('; '),{wide:true}));
-  var hist=Array.isArray(p.history)?p.history:[];
-  var h=hist.length?'<details class="rv-history"><summary>History ('+hist.length+')</summary><ul>'+hist.map(function(x){
-    var pv=x.previous||{};
-    return '<li><b>'+escHtml(_rvDate(String(x.changed_at||'').slice(0,10)))+'</b>'+(x.changed_by?' · '+escHtml(x.changed_by):'')+': was '+
-      escHtml([pv.plan_name,pv.carrier,pv.premium!=null?_rvMoney(pv.premium):'',pv.plan_year].map(_rvText).filter(Boolean).join(', ')||'(no details)')+'</li>';
-  }).join('')+'</ul></details>':'';
-  return '<div class="rv-plan'+(isHealth?' rv-plan-health':'')+'">'+_rvGrid(f)+h+'</div>';
+  var h=_rvHistory(p,opts.names||{});
+  var btn=!opts.canChange?'':'<button type="button" class="link-btn rv-plan-change" data-plan-change="'+escHtml(p.plan_id!=null?p.plan_id:'')+'" data-plan-line="'+escHtml(p.line||'')+'">Record renewal / change plan</button>';
+  return '<div class="rv-plan'+(isHealth?' rv-plan-health':'')+'">'+_rvGrid(f)+btn+h+'</div>';
 }
 
 // Clicks inside the read view: copy, copy securely, jump.
@@ -4589,8 +4745,11 @@ function renderClientTodos(clientId){
   if(existing)existing.remove();
   if(!clientId)return;
   var tasks=_todos.filter(function(t){return String(t.clientId)===String(clientId);});
+  // On the read view the tasks go in its Tasks section; on the form, above Notes as before.
+  var rvHost=document.getElementById('rv-tasks-list'),rv=document.getElementById('viewRecord');
+  var inRead=!!(rvHost&&rv&&rv.style.display!=='none');
   var formCard=document.querySelector('#viewForm .form-card');
-  if(!formCard)return;
+  if(!inRead&&!formCard)return;
   var sec=document.createElement('div');sec.className='form-section';sec.id='clientTodoSection';
   var pendingCount=tasks.filter(function(t){return !t.done;}).length;
   sec.innerHTML='<div class="form-section-title">&#9989; Tasks for this Client <span style="font-weight:normal;color:#999;">('+tasks.length+' total, '+pendingCount+' pending)</span></div>';
@@ -4617,6 +4776,7 @@ function renderClientTodos(clientId){
     addBtn.onclick=function(){openAddTodoForClient(clientId);};
     sec.appendChild(addBtn);
   }
+  if(inRead){rvHost.innerHTML='';rvHost.appendChild(sec);return;}
   // Insert before the Notes section (last form-section before form-actions)
   var actions=formCard.querySelector('.form-actions');
   formCard.insertBefore(sec,actions);

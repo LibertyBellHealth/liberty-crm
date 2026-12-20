@@ -64,7 +64,7 @@ test('opening a client shows the read view in application order, with masked val
   assert.match(calls.fetches[0].url, /\/health-clients\/7\?masked=1$/);
   const view = w.document.getElementById('viewRecord');
   const ids = Array.from(view.querySelectorAll('section.rv-section')).map((s) => s.id);
-  assert.deepStrictEqual(ids, ['rv-lead', 'rv-coverage', 'rv-household', 'rv-contact', 'rv-payment', 'rv-dates', 'rv-income', 'rv-doctors', 'rv-notes', 'rv-files']);
+  assert.deepStrictEqual(ids, ['rv-lead', 'rv-coverage', 'rv-household', 'rv-contact', 'rv-payment', 'rv-dates', 'rv-income', 'rv-doctors', 'rv-notes', 'rv-tasks', 'rv-files']);
   const text = view.textContent;
   assert.ok(text.includes('•••-••-2222') && text.includes('•••-••-4444') && text.includes('••••4242'));
   assert.ok(!/12\/29/.test(text), 'card expiry shown masked');
