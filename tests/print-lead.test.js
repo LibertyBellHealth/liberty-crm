@@ -129,3 +129,16 @@ test('a quick lead needs a name, then saves as a Pending client through the norm
   assert.strictEqual(String(b.lead_date).slice(0, 10), w.fmtToday());
   assert.strictEqual(w.document.getElementById('quickLeadModal').style.display, 'none');
 });
+
+test('a quick lead with a new lead source adds it to the shared list', async () => {
+  const w = loadApp();
+  const calls = setup(w, FULL);
+  w.eval('_settingsLeadSources=["Next Gen","Referral"];_settingsLoaded=true;');
+  w.openQuickLead();
+  w.document.getElementById('ql_first').value = 'Zzlead';
+  w.document.getElementById('ql_source').value = 'Zz New Vendor';
+  w.saveQuickLead(); await ticks(6);
+  assert.ok(calls.posts[0], 'saved');
+  assert.deepStrictEqual(JSON.parse(w.eval('JSON.stringify(_settingsLeadSources)')), ['Next Gen', 'Zz New Vendor', 'Referral']);
+  w.eval('_settingsLoaded=false;');
+});
