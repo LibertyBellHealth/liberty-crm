@@ -509,3 +509,27 @@ body{font-family:Arial,sans-serif;font-size:14px;background:#f4f6f9;color:#222;}
 .rp-result-head h3{font-size:14px;margin:0;}
 .rp-actions{display:flex;gap:8px;align-items:center;}
 .rp-none{color:#888;text-align:center;padding:18px;}
+
+/* Carriers (Phase 4, slice 5) */
+.cd-wrap{padding:16px;}
+.cd-tools{display:flex;gap:12px;align-items:center;margin-bottom:12px;}
+.cd-tools input#carrierSearch{flex:0 1 380px;min-width:220px;}
+.cd-check{display:flex;align-items:center;gap:6px;font-size:13px;}
+.cd-check input{width:auto;margin:0;}
+.cd-table td{vertical-align:top;}
+.cd-notes{font-size:11px;color:#777;margin-top:2px;}
+.cd-inactive td{color:#999;}
+.cd-actions{display:flex;flex-direction:column;gap:4px;align-items:stretch;}
+.cd-actions .btn{padding:3px 8px;font-size:12px;}
+.cd-table td,.cd-table th{text-align:left;}
+.cd-empty,.cd-hint{color:#888;font-size:12px;}
+.cd-empty{text-align:center;padding:20px;}
+.cd-modal{max-width:620px;width:100%;}
+.cd-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:8px;}
+.cd-grid label{display:flex;flex-direction:column;gap:3px;font-size:11px;font-weight:600;color:#555;}
+.cd-grid label.cd-check{flex-direction:row;font-weight:normal;font-size:13px;align-self:end;}
+.cd-wide{grid-column:1 / -1;}
+.cd-error{color:#c0392b;font-size:12px;min-height:16px;margin-bottom:6px;}
+.cd-modal{max-height:90vh;overflow:auto;}
+.cd-grid textarea{min-height:0;height:76px;font:inherit;font-size:13px;}
+.cd-grid textarea#cm_notes{height:48px;}

@@ -435,6 +435,8 @@ function loadSettingsAPI(){
       // Re-read into memory and repaint, or the running page keeps the pre-sync values.
       try{loadSettings();}catch(err){}
       try{loadCarriers();}catch(err){}
+      try{loadSettingsExtras();}catch(err){}
+      try{if(document.getElementById('viewCarriers').style.display!=='none')renderCarriers();}catch(err){}
       try{loadCustomMeds();}catch(err){}
       try{applySettingsToDropdowns();}catch(err){}
       try{if(document.getElementById('viewSettings').style.display!=='none')renderSettings();}catch(err){}
@@ -1832,7 +1834,12 @@ function refreshPlanNameList(){
   var dl=document.getElementById('planNameList');if(!dl)return;
   var seen={};
   (clients||[]).forEach(function(c){var n=String(c.f_planName||'').trim();if(n)seen[n.toLowerCase()]=n;});
-  dl.innerHTML=Object.keys(seen).sort().map(function(k){return '<option value="'+escHtml(seen[k])+'">';}).join('');
+  // The chosen carrier's known plans come first, then plans other clients have.
+  var k=_carrierKey((document.getElementById('f_planCarrier')||{}).value);
+  var car=(carriers||[]).filter(function(x){return k&&_carrierKey(x.name)===k;})[0];
+  var known=(car&&car.plans||[]).slice();
+  known.forEach(function(p){delete seen[String(p).toLowerCase()];});
+  dl.innerHTML=known.concat(Object.keys(seen).sort().map(function(x){return seen[x];})).map(function(n){return '<option value="'+escHtml(n)+'">';}).join('');
 }
 function planCarrierMemory(){
   var nm=document.getElementById('f_planName'),ca=document.getElementById('f_planCarrier');
@@ -3240,7 +3247,7 @@ function carrierAC(el){
   var q=(el.value||'').toLowerCase().trim();
   var list=document.getElementById('carrierACList');if(!list)return;
   if(!q){list.style.display='none';return;}
-  var matches=carriers.filter(function(c){return (c.name||'').toLowerCase().indexOf(q)!==-1;}).slice(0,10);
+  var matches=carriers.filter(function(c){return carrierActive(c)&&(c.name||'').toLowerCase().indexOf(q)!==-1;}).slice(0,10);
   if(!matches.length){list.style.display='none';return;}
   // Rank: exact prefix first, then substring
   matches.sort(function(a,b){
@@ -4357,14 +4364,7 @@ function loadCarriers(){
 function saveCarriers(){
   _syncedSetItem('crmCarriers',JSON.stringify(carriers));
 }
-function addCarrier(){
-  showPrompt('Add Carrier','Carrier name:','',function(name){
-    if(!name||!name.trim())return;
-    carriers.push({name:name.trim(),contact:'',phone:'',email:''});
-    saveCarriers();
-    renderCarriers();
-  });
-}
+function addCarrier(){openCarrierModal(null);}
 /* Universal quick-search modal (Cmd+K / Ctrl+K). Fuzzy-searches clients by name,
    phone, email, DOB, plan carrier. Keyboard nav + Enter to open. */
 var _quickSearchIdx=0;
@@ -4528,6 +4528,90 @@ function showPrompt(title,message,defaultVal,onOk,opts){
   modal.style.display='flex';
   setTimeout(function(){input.focus();input.select();},50);
 }
+// ── Carrier directory (Phase 4, slice 5) ─────────────────────────────────────────────────────────
+// Kept in the shared "carriers" setting. A carrier is deactivated rather than deleted once clients use
+// it, so old plans keep their name. No portal passwords here, ever.
+function _carrierKey(n){return String(n||'').trim().replace(/\s+/g,' ').toLowerCase();}
+function _carrierStates(v){return String(v||'').toUpperCase().split(/[^A-Z]+/).filter(function(s){return s.length===2;}).filter(function(s,i,a){return a.indexOf(s)===i;});}
+function carrierActive(c){return c&&c.active!==false;}
+function carrierPolicyCount(name){
+  var k=_carrierKey(name);
+  return (clients||[]).filter(function(c){
+    return clientStatus(c)==='Active'&&reportPlans(c).some(function(p){return !p.removed_at&&_carrierKey(p.carrier)===k;});
+  }).length;
+}
+function _carrierUsed(name){
+  var k=_carrierKey(name);
+  return (clients||[]).some(function(c){return reportPlans(c).some(function(p){return _carrierKey(p.carrier)===k;});});
+}
+function carrierMatches(c,q){
+  q=_rlo(q);if(!q)return true;
+  return [c.name,c.contact,c.phone,c.email,(c.states||[]).join(' '),c.notes,(c.plans||[]).join(' ')].some(function(v){return _rlo(v).indexOf(q)>=0;});
+}
+// Checks a carrier as typed; returns {error} or the cleaned carrier.
+function cleanCarrier(d,editing){
+  var name=String(d.name||'').trim().replace(/\s+/g,' ');
+  if(!name)return {error:'Give the carrier a name.'};
+  var clash=(carriers||[]).filter(function(c){return c!==editing&&_carrierKey(c.name)===_carrierKey(name);})[0];
+  if(clash)return {error:'There is already a carrier called "'+clash.name+'".'};
+  var portal=String(d.portal||'').trim();
+  if(portal&&!/^https:\/\/[^\s/$.?#][^\s]*$/i.test(portal))return {error:'The portal link must start with https://'};
+  var email=String(d.email||'').trim();
+  if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return {error:'That broker email doesn\'t look right.'};
+  var plans=String(d.plans||'').split(/\n/).map(function(s){return s.trim();}).filter(Boolean).filter(function(s,i,a){return a.map(_rlo).indexOf(_rlo(s))===i;});
+  return {carrier:{name:name,contact:String(d.contact||'').trim(),phone:String(d.phone||'').trim(),email:email,portal:portal,
+    states:_carrierStates(d.states),notes:String(d.notes||'').trim(),active:d.active!==false,plans:plans}};
+}
+var _carrierEditing=null;
+function openCarrierModal(idx){
+  var c=idx==null?null:carriers[idx];
+  _carrierEditing=c;
+  var m=document.getElementById('carrierModal');if(!m)return;
+  var set=function(id,v){var el=document.getElementById(id);if(el){if(el.type==='checkbox')el.checked=!!v;else el.value=v==null?'':v;}};
+  document.getElementById('carrierModalTitle').textContent=c?'Edit carrier':'Add carrier';
+  set('cm_name',c&&c.name);set('cm_contact',c&&c.contact);set('cm_phone',c&&c.phone);set('cm_email',c&&c.email);
+  set('cm_portal',c&&c.portal);set('cm_states',c?(c.states||[]).join(', '):'');set('cm_notes',c&&c.notes);
+  set('cm_plans',c?(c.plans||[]).join('\n'):'');set('cm_active',c?carrierActive(c):true);
+  document.getElementById('cm_error').textContent='';
+  var rm=document.getElementById('cm_remove');if(rm)rm.style.display=c?'':'none';
+  m.style.display='flex';
+  setTimeout(function(){var n=document.getElementById('cm_name');if(n)n.focus();},30);
+}
+function closeCarrierModal(){var m=document.getElementById('carrierModal');if(m)m.style.display='none';_carrierEditing=null;}
+function saveCarrierModal(){
+  var g=function(id){var el=document.getElementById(id);return el?(el.type==='checkbox'?el.checked:el.value):'';};
+  var r=cleanCarrier({name:g('cm_name'),contact:g('cm_contact'),phone:g('cm_phone'),email:g('cm_email'),portal:g('cm_portal'),
+    states:g('cm_states'),notes:g('cm_notes'),plans:g('cm_plans'),active:g('cm_active')},_carrierEditing);
+  if(r.error){document.getElementById('cm_error').textContent=r.error;return;}
+  var old=_carrierEditing;
+  if(old){
+    // Renaming a carrier that plans already use would split them under two names.
+    if(_carrierKey(old.name)!==_carrierKey(r.carrier.name)&&_carrierUsed(old.name)){
+      document.getElementById('cm_error').textContent='Clients already have plans with "'+old.name+'". Add the new name as its own carrier and mark this one inactive instead.';
+      return;
+    }
+    Object.keys(old).forEach(function(k){delete old[k];});
+    Object.assign(old,r.carrier);
+  } else carriers.push(r.carrier);
+  carriers.sort(function(a,b){return String(a.name).localeCompare(String(b.name));});
+  saveCarriers();closeCarrierModal();renderCarriers();
+}
+function removeCarrierFromModal(){
+  var c=_carrierEditing;if(!c)return;
+  if(_carrierUsed(c.name)){
+    document.getElementById('cm_error').textContent='Clients have plans with this carrier, so it can\'t be removed. Untick "Active" instead.';
+    return;
+  }
+  closeCarrierModal();
+  showConfirm('Remove carrier "'+c.name+'"?',function(){
+    var j=carriers.indexOf(c);if(j<0)return;
+    carriers.splice(j,1);saveCarriers();renderCarriers();
+  },{title:'Remove Carrier',okText:'Remove'});
+}
+function viewCarrierPolicies(idx){
+  var c=carriers[idx];if(!c)return;
+  openReport({carrier:c.name});
+}
 function renderCarriers(){
   var container=document.getElementById('carrierList');
   if(!container)return;
@@ -4544,28 +4628,22 @@ function renderCarriers(){
     localStorage.removeItem('crm_carriers_seed_version');
     localStorage.setItem('crm_carriers_seed_purged','1');
   }
-  container.innerHTML='';
-  if(carriers.length===0){
-    container.innerHTML='<p style="text-align:center;padding:20px;color:#999;">No carriers yet. Click "+ Add Carrier" to add one.</p>';
-    return;
-  }
-  carriers.forEach(function(c,idx){
-    var div=document.createElement('div');
-    div.style.cssText='display:grid;grid-template-columns:1.5fr 1fr 0.8fr 30px;gap:8px;align-items:end;margin-bottom:8px;';
-    div.innerHTML='<div class="field"><label>Carrier Name</label><input value="'+escHtml(c.name||'')+'" oninput="carriers['+idx+'].name=this.value;saveCarriers();"></div>'+
-      '<div class="field"><label>Contact Person</label><input value="'+escHtml(c.contact||'')+'" oninput="carriers['+idx+'].contact=this.value;saveCarriers();"></div>'+
-      '<div class="field"><label>Phone</label><input value="'+escHtml(c.phone||'')+'" oninput="carriers['+idx+'].phone=this.value;saveCarriers();"></div>'+
-      '<button type="button" class="icon-btn" onclick="confirmRemoveCarrier('+idx+')" title="Remove"><svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>';
-    container.appendChild(div);
-  });
-}
-function confirmRemoveCarrier(idx){
-  var c=carriers[idx];if(!c)return;
-  showConfirm('Remove carrier "'+c.name+'"?',function(){
-    // By identity, not by the position it held when the dialog opened.
-    var j=carriers.indexOf(c);if(j<0)return;
-    carriers.splice(j,1);saveCarriers();renderCarriers();
-  },{title:'Remove Carrier',okText:'Remove'});
+  var q=(document.getElementById('carrierSearch')||{}).value||'';
+  var showInactive=!!(document.getElementById('carrierShowInactive')||{}).checked;
+  var rows=(carriers||[]).map(function(c,i){return {c:c,i:i};}).filter(function(x){return (showInactive||carrierActive(x.c))&&carrierMatches(x.c,q);});
+  if(!(carriers||[]).length){container.innerHTML='<p class="cd-empty">No carriers yet. Click "+ Add Carrier" to add one.</p>';return;}
+  if(!rows.length){container.innerHTML='<p class="cd-empty">No carriers match.</p>';return;}
+  container.innerHTML='<table class="client-table entity-table cd-table"><thead><tr><th>Carrier</th><th>Broker support</th><th>Portal</th><th>States</th><th>Known plans</th><th>Active policies</th><th>Status</th><th></th></tr></thead><tbody>'+
+    rows.map(function(x){
+      var c=x.c;
+      var support=[c.contact,c.phone,c.email].filter(Boolean).map(escHtml).join(' · ');
+      var portal=c.portal?'<a href="'+escHtml(c.portal)+'" target="_blank" rel="noopener noreferrer">Open</a> <button class="icon-btn" title="Copy link" onclick="copyText(\''+escJsAttr(c.portal)+'\',this)">'+SVG_COPY+'</button>':'';
+      return '<tr'+(carrierActive(c)?'':' class="cd-inactive"')+'><td><b>'+escHtml(c.name)+'</b>'+(c.notes?'<div class="cd-notes">'+escHtml(c.notes)+'</div>':'')+'</td>'+
+        '<td>'+support+'</td><td>'+portal+'</td><td>'+escHtml((c.states||[]).join(', '))+'</td>'+
+        '<td title="'+escHtml((c.plans||[]).join('\n'))+'">'+(c.plans||[]).length+'</td>'+
+        '<td>'+carrierPolicyCount(c.name)+'</td><td>'+(carrierActive(c)?'Active':'Inactive')+'</td>'+
+        '<td class="cd-actions"><button class="btn" onclick="viewCarrierPolicies('+x.i+')">View policies</button> <button class="btn" onclick="openCarrierModal('+x.i+')">Edit</button></td></tr>';
+    }).join('')+'</tbody></table>';
 }
 
 function loadCarriersToSelect(){
@@ -4868,14 +4946,14 @@ function saveDefaultAgent(){
 function addPlanTypeSetting(){
   var v=document.getElementById('newPlanTypeInput').value.trim();if(!v)return;
   if(_settingsPlanTypes.indexOf(v)!==-1){toast('Already exists.','info');return;}
-  _settingsPlanTypes.push(v);_syncedSetItem('crm_plan_types',JSON.stringify(_settingsPlanTypes));
+  _settingsPlanTypes.push(v);_syncedSetItem('crm_plan_types',JSON.stringify(_settingsPlanTypes));applySettingsToDropdowns();
   document.getElementById('newPlanTypeInput').value='';renderSettings();
 }
 function removePlanTypeSetting(i){
   var v=_settingsPlanTypes[i];
   showConfirm('Remove this plan type?',function(){
     if(!_removeByValue(_settingsPlanTypes,v))return;
-    _syncedSetItem('crm_plan_types',JSON.stringify(_settingsPlanTypes));renderSettings();
+    _syncedSetItem('crm_plan_types',JSON.stringify(_settingsPlanTypes));renderSettings();applySettingsToDropdowns();
   },{title:'Remove',okText:'Remove'});
 }
 function addProjectCodeSetting(){
@@ -5499,6 +5577,10 @@ function applySettingsToDropdowns(){
   repopSel('filterAgent',_settingsAgents,'<option value="">All Agents</option>');
   repopSel('filterLeadSource',_settingsLeadSources,'<option value="">All Lead Sources</option>');
   repopSel('filterRenewed',_settingsRenewals,'<option value="">All Renewal Status</option>');
+  repopSel('as_agent',_settingsAgents,'<option value="">All Agents</option>');
+  repopSel('f_planType',_settingsPlanTypes,'<option value="">Select</option>');
+  repopSel('filterPlan',_settingsPlanTypes,'<option value="">All Plan Types</option>');
+  repopSel('as_planType',_settingsPlanTypes,'<option value="">All</option>');
 }
 function renderSettingsList(arr,containerId,removeFunc){
   var el=document.getElementById(containerId);if(!el)return;
@@ -5519,7 +5601,6 @@ function renderSettings(){
   renderSettingsList(_customMeds,'customMedSettingsList','removeCustomMedSetting');
   renderSettingsList(_settingsRenewals,'renewalSettingsList','removeRenewalSetting');
   renderSettingsList(_settingsPlanTypes,'planTypeSettingsList','removePlanTypeSetting');
-  renderSettingsList(_settingsProjectCodes,'projectCodeSettingsList','removeProjectCodeSetting');
   var nameEl=document.getElementById('settingsCrmName');
   if(nameEl)nameEl.value=localStorage.getItem('crm_display_name')||'Liberty Bell Health';
 }
