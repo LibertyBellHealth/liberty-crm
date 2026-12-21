@@ -86,17 +86,17 @@ test('report templates', () => {
   assert.deepStrictEqual(ids(w, { template: 'turn65' }), [1]);
 });
 
-test('the screen and the export show the same rows and columns; the audit row has no names', () => {
+test('the screen and the export show the same rows and columns; the audit row has no names', async () => {
   const w = loadApp(); setup(w);
   const logged = [], files = [];
-  stub(w, { logActivity: (type, text) => logged.push(text), dlXLSX: (rows, name) => files.push({ rows, name }) });
+  stub(w, { _postAuditRecord: (b) => { logged.push(b.action); return Promise.resolve(true); }, dlXLSX: (rows, name) => files.push({ rows, name }) });
   w.renderReportCards();
   w.setReportFilter('carrier', 'Zz Blue');
   w.setReportColumn('sourceId', true);
   const heads = Array.from(w.document.querySelectorAll('#reportTableHead th'), (t) => t.textContent);
   const body = Array.from(w.document.querySelectorAll('#reportTableBody tr'), (tr) => Array.from(tr.children, (td) => td.textContent));
   assert.match(w.document.getElementById('reportTitle').textContent, /Results · 3 households/);
-  w.exportReportExcel();
+  await w.exportReportExcel();
   assert.deepStrictEqual(JSON.parse(JSON.stringify(files[0].rows)), [heads].concat(body));
   assert.ok(heads.includes('AgencyBloc ID') && body[0].includes('AB-1'));
   assert.match(logged[0], /3 households, \d+ columns \(carrier=Zz Blue\)/);

@@ -19,7 +19,7 @@ function setup(w, { server = true } = {}) {
     fetch: (url, opts) => { calls.posts.push({ url: String(url), body: JSON.parse((opts && opts.body) || '{}') }); return resp(200, { value: '4111111111111111' }); } });
   w.eval('editingId=7;_readViewSupported=' + (server ? 'true' : 'false') + ';');
   w.setFormData({ f_cardNumber: '4111111111111111', f_routing: '011000015', f_account: '000123456', f_cardExp: '12/29', members: [], doctors: [], meds: [], ancilPlans: [] });
-  w.eval('editingId=7;');
+  w.eval('editingId=7;_rowVersion="00000000000000AA";');
   return calls;
 }
 const btn = (w) => { const b = w.document.createElement('button'); w.document.body.appendChild(b); return b; };
@@ -31,7 +31,7 @@ test('a saved card or bank number is copied through the server, which logs it', 
   w.copyField('f_cardNumber', btn(w)); await tick(); await tick();
   assert.strictEqual(calls.posts.length, 1);
   assert.match(calls.posts[0].url, /\/health-clients\/7\/reveal$/);
-  assert.deepStrictEqual(calls.posts[0].body, { field: 'card_number' });
+  assert.deepStrictEqual(calls.posts[0].body, { field: 'card_number', expected_version: '00000000000000AA' });
   assert.ok(calls.toasts.some((t) => /logged/.test(t)));
   for (const [id, field] of [['f_routing', 'routing'], ['f_account', 'account_num'], ['f_cardExp', 'card_exp']]) {
     w.copyField(id, btn(w)); await tick();

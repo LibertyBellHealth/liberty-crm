@@ -9,7 +9,7 @@ const { loadApp, resetStorage, stub, formDom } = require('./harness');
 function captureExport(w) {
   const captured = { rows: null, name: null };
   stub(w, {
-    logActivity: () => {},
+    _postAuditRecord: () => Promise.resolve(true),
     XLSX: {
       utils: {
         aoa_to_sheet: (rows) => { captured.rows = rows; return {}; },
@@ -21,14 +21,14 @@ function captureExport(w) {
   return captured;
 }
 
-test('an exported Notes column carries the note, not the status marker', () => {
+test('an exported Notes column carries the note, not the status marker', async () => {
   const w = loadApp();
   resetStorage(w);
   const cap = captureExport(w);
   w.eval('clients=[{_id:1,f_firstName:"Ada",f_lastName:"Lovelace",' +
          'f_notes:"[STATUS:Pending]\\nPrefers morning calls."}];');
 
-  w.exportFullBackup();
+  await w.exportFullBackup();
 
   const header = cap.rows[0], row = cap.rows[1];
   const notes = row[header.indexOf('Notes')];

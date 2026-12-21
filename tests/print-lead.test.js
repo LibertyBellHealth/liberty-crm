@@ -33,6 +33,7 @@ function setup(w, row) {
     showView: (v) => { w.document.getElementById('viewRecord').style.display = v === 'record' ? 'block' : 'none'; },
     aiTrack: () => {}, trackRecentRecord: () => {}, loadCarriersToSelect: () => {}, loadClients: () => {},
     addAuditEntry: (n, what, id) => calls.audits.push({ what, id }),
+    _postAuditRecord: (b) => { calls.audits.push({ what: b.action, id: b.client_id }); return Promise.resolve(calls.auditOk !== false); },
     toast: (m) => calls.toasts.push(String(m)), restoreCounty: () => {}, wireCopyableFields: () => {}, loadClientDocs: () => {}, loadClientAudit: () => {},
     print: () => { calls.printed++; calls.atPrint = { cls: w.document.body.classList.contains('printing'), html: w.document.getElementById('printArea').innerHTML }; },
     fetch: (url, o) => {
@@ -94,7 +95,7 @@ test('print shows the application on two pages, without SSNs or bank and card de
   const w = loadApp();
   const calls = setup(w, Object.assign(clone(FULL), { notes: 'Zz <b>likes</b> mornings' }));
   await openRead(w);
-  w.printRecord();
+  await w.printRecord();
   assert.strictEqual(calls.printed, 1);
   assert.strictEqual(calls.atPrint.cls, true, 'only the print area shows while printing');
   const h = calls.atPrint.html;
