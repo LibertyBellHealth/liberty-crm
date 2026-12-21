@@ -180,3 +180,21 @@ test('the sign-out wipe spares the un-migrated task list but takes everything el
   assert.strictEqual(w.localStorage.getItem('crm_recent'), null, 'recent records survived the wipe');
   assert.strictEqual(w.localStorage.getItem('lch_client_page_size'), '25', 'a plain preference was wiped');
 });
+
+test('ticking or reassigning a task the other agent deleted says so and reloads the list (final check)', async () => {
+  const w = loadApp();
+  resetStorage(w);
+  todoDom(w);
+  let loads = 0;
+  w.eval('_apiToken="fake"; _todos=[{id:1,dbId:9,task:"Zz t",done:false,priority:"normal",due:"",clientId:""}];');
+  stub(w, { loadTasksAPI: () => { loads++; return Promise.resolve(); },
+    fetch: () => Promise.resolve({ ok: false, status: 404, json: () => Promise.resolve({ error: 'Task not found' }) }) });
+  w.toggleTodo(1);
+  for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0));
+  assert.match(toasts(w).join(' '), /Someone else deleted that task/);
+  assert.ok(!/Task not found/.test(toasts(w).join(' ')));
+  assert.strictEqual(loads, 1);
+  w.assignTodo(1, 'Zz Paul');
+  for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0));
+  assert.strictEqual(loads, 2);
+});
