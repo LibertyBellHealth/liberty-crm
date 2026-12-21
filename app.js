@@ -2869,6 +2869,9 @@ function saveClient(onSuccess,allowDuplicate){
 // Everyone sees the list; only an agent gets Restore and Delete permanently (the server checks too).
 function loadDeletedClients(){
   var host=document.getElementById('deletedClientsList');if(!host)return Promise.resolve();
+  var sec=document.getElementById('deletedClientsSection');
+  if(sec)sec.style.display=_serverRecords?'':'none';
+  if(!_serverRecords)return Promise.resolve();
   host.textContent='Loading…';
   return fetch(API_BASE+'/health-clients-deleted',{headers:apiHeaders()})
     .then(_apiOk).then(function(r){return r.json();})
@@ -2923,7 +2926,10 @@ function deleteClient(){
   var name=c?((c.f_firstName||'')+' '+(c.f_lastName||'')).trim():'this client';
   // The version on screen now, before the dialog: anything saved since makes the delete a 409.
   var ver=_rowVersion||(c&&c.f_rowVersion);
-  showConfirm('Delete '+(name||'this client')+'?\n\nThey leave every list and report. An agent can restore them from Settings → Deleted clients.',function(){
+  // Only a server with Round B keeps deleted clients; the older one still removes them for good.
+  var msg=_serverRecords?'Delete '+(name||'this client')+'?\n\nThey leave every list and report. An agent can restore them from Settings → Deleted clients.'
+    :'Delete '+(name||'this client')+'? This cannot be undone.';
+  showConfirm(msg,function(){
     // The name was resolved above, while the record still exists; logged only once the delete succeeds.
     deleteClientAPI(id,ver).then(function(){
       addAuditEntry(name,'CLIENT RECORD DELETED by '+currentUserEmail(),id);

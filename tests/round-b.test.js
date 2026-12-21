@@ -72,14 +72,30 @@ test('deleting says the client can be restored', () => {
   const w = loadApp(); resetStorage(w);
   let msg = '';
   stub(w, { showConfirm: (m) => { msg = m; } });
-  w.eval('editingId=7;clients=[{_id:7,f_firstName:"Zzann",f_lastName:"Zztest"}];');
+  w.eval('editingId=7;clients=[{_id:7,f_firstName:"Zzann",f_lastName:"Zztest"}];_serverRecords=true;');
   w.deleteClient();
   assert.match(msg, /restore them from Settings → Deleted clients/);
   assert.ok(!/cannot be undone/.test(msg));
+  w.eval('_serverRecords=false');
+  w.deleteClient();
+  assert.match(msg, /cannot be undone/, 'the live server until cleanup night still erases');
+});
+
+test('Deleted clients is hidden, and not asked for, on a server without it', async () => {
+  const w = loadApp(); const calls = deletedPage(w, ZZ, true);
+  w.document.body.insertAdjacentHTML('beforeend', '<div id="deletedClientsSection" style="display:none"></div>');
+  w.eval('_serverRecords=false');
+  await w.loadDeletedClients();
+  assert.strictEqual(calls.reqs.length, 0);
+  assert.strictEqual(w.document.getElementById('deletedClientsSection').style.display, 'none');
+  w.eval('_serverRecords=true');
+  await w.loadDeletedClients();
+  assert.strictEqual(w.document.getElementById('deletedClientsSection').style.display, '');
 });
 
 function deletedPage(w, list, canRestore) {
   resetStorage(w);
+  w.eval('_serverRecords=true');
   w.document.body.insertAdjacentHTML('beforeend', '<div id="deletedClientsList"></div>' + piece('purgeModal'));
   const calls = { reqs: [], toasts: [] };
   stub(w, { toast: (m) => calls.toasts.push(String(m)), loadClients: () => {},
@@ -163,6 +179,7 @@ test('opening Settings loads the deleted clients', () => {
   const urls = [];
   stub(w, { renderSettings: () => {}, populateDefaultAgentSelect: () => {},
     fetch: (url) => { urls.push(String(url)); return resp(200, { can_restore: false, clients: [] }); } });
+  w.eval('_serverRecords=true');
   w.showView('settings');
   assert.ok(urls.some((u) => /\/health-clients-deleted$/.test(u)));
 });
