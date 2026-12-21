@@ -187,6 +187,14 @@ function clearCRMStorage() {
       if (el.type !== 'checkbox' && el.type !== 'radio' && el.type !== 'button') el.value = '';
     });
   } catch (e) {}
+  // Every other copy of client data, and any answer still on its way (a new generation drops it).
+  try { _recordGen++; editingId = null; _rowVersion = null; _recordViewRow = null; _formRecords = null; _loadedSecrets = {}; } catch (e) {}
+  try { csvHeaders = []; csvData = []; _reportLast = null; _advSearchResults = []; } catch (e) {}
+  try {
+    ['viewRecord', 'printArea', 'membersContainer', 'clientDocsSection', 'clientAuditSection', 'deletedClientsList', 'reportTableBody', 'advSearchResults', 'clientTableBody']
+      .forEach(function(id){ var el = document.getElementById(id); if (el) el.innerHTML = ''; });
+    document.body.classList.add('signed-out');
+  } catch (e) {}
 }
 
 var msalInstance=null,_apiTokenTimer=null,clients=[],editingId=null,csvHeaders=[],csvData=[],carriers=[];
@@ -312,27 +320,27 @@ function _auditName(c){
 // The audit trail is server-side only. Purge the old localStorage mirror on startup: nothing read
 // it, and it left patient names on disk.
 function purgeLegacyAuditLog(){try{localStorage.removeItem('crm_audit');}catch(e){}}
-function _postAuditRecord(body){
+// Resolves true once the row is written. With `stopped` (an export or print waiting on it), a failure
+// says the output was stopped instead.
+function _postAuditRecord(body,stopped){
   // A failure here must be VISIBLE. A silently-dropped audit row is worse than a failed save:
   // the action still happened, and nothing records it.
-  if(!_apiToken){
-    toast('Not signed in — this action was NOT written to the audit log.','error',15000);
-    return;
-  }
-  fetch(API_BASE+'/audit',{
+  var fail=function(why){toast(stopped?stopped+' The audit log could not be written'+why+'. Try again.':'Audit log write failed'+why+' — this action was not recorded.','error',15000);return false;};
+  if(!_apiToken)return Promise.resolve(fail(' (not signed in)'));
+  return fetch(API_BASE+'/audit',{
     method:'POST',headers:apiHeaders(),
     body:JSON.stringify(Object.assign({scope:'health'},body)),
     keepalive:true   // survives a sign-out redirect or tab close
-  }).then(function(r){
-    if(!r.ok)toast('Audit log write failed ('+r.status+') — this action was not recorded.','error',15000);
-  }).catch(function(){
-    toast('Audit log write failed — this action was not recorded.','error',15000);
-  });
+  }).then(function(r){return r.ok?true:fail(' ('+r.status+')');},function(){return fail('');});
+}
+// Exports and prints: the file or print dialog only after the audit row is written.
+function _logThen(type,text,go){
+  return _postAuditRecord({event_type:type,client_name:'',action:text},'Nothing was exported.').then(function(ok){if(ok)go();});
 }
 // clientId is what the row is FOUND by; the name is kept as what the record was called at the time.
 // Two patients can share a name, and a rename used to orphan a patient's whole history.
 function addAuditEntry(clientName,action,clientId){
-  _postAuditRecord({event_type:'audit',client_name:clientName,action:action,client_id:(clientId==null?'':clientId)});
+  return _postAuditRecord({event_type:'audit',client_name:clientName,action:action,client_id:(clientId==null?'':clientId)});
 }
 // Global (non-client) events — exports, sign-in/out, denied access. client_name:'' keeps them
 // out of any one client's tab while still being in the trail.
@@ -1514,6 +1522,14 @@ function _lockFormWhileLoading(on){
   }
 }
 // opts.row: the full record, already fetched (and its access already logged) by openRecordView.
+// The form opens masked too, so stored SSN, card and bank values never reach the page; a masked value
+// saves as "unchanged". A record still in the old storage gets full values until cleanup night switches it.
+function _fetchFormRow(id){
+  var get=function(q){return fetch(API_BASE+'/health-clients/'+encodeURIComponent(id)+q,{headers:apiHeaders()})
+    .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();});};
+  if(_readViewSupported!==true)return get('');
+  return get('?masked=1').then(function(row){return row.masked===true&&row.records_v2===true?row:get('');});
+}
 function _openClient(id,opts){
   opts=opts||{};
   var c=clients.find(function(x){return String(x._id)===String(id);});
@@ -1541,8 +1557,7 @@ function _openClient(id,opts){
   // Typing before the full record lands would be overwritten by it, so the form is locked until then.
   _lockFormWhileLoading(true);
   var openRef=recordRef(); // id alone can't tell this open from a later re-open of the same client
-  (opts.row?Promise.resolve(opts.row):fetch(API_BASE+'/health-clients/'+encodeURIComponent(id),{headers:apiHeaders()})
-    .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();}))
+  (opts.row?Promise.resolve(opts.row):_fetchFormRow(id))
     .then(function(row){
       if(!stillOnRef(openRef))return;
       _fullRecordLoading=false;
@@ -2373,13 +2388,16 @@ function printRecord(){
   if(!row||editingId==null)return;
   var area=document.getElementById('printArea');
   if(!area){area=document.createElement('div');area.id='printArea';document.body.appendChild(area);}
-  area.innerHTML=buildPrintHtml(row);
-  var c=dbRowToClient(row);
-  try{addAuditEntry(_auditName(c),'Printed / saved the application as PDF (no SSN or payment details)',editingId);}catch(e){}
-  document.body.classList.add('printing');
-  var done=function(){document.body.classList.remove('printing');area.innerHTML='';window.removeEventListener('afterprint',done);};
-  window.addEventListener('afterprint',done);
-  try{window.print();}catch(e){done();}
+  var c=dbRowToClient(row),ref=recordRef();
+  return _postAuditRecord({event_type:'audit',client_name:_auditName(c),action:'Printed / saved the application as PDF (no SSN or payment details)',client_id:editingId},'Not printed.')
+    .then(function(ok){
+      if(!ok||!stillOnRef(ref))return;
+      area.innerHTML=buildPrintHtml(row);
+      document.body.classList.add('printing');
+      var done=function(){document.body.classList.remove('printing');area.innerHTML='';window.removeEventListener('afterprint',done);};
+      window.addEventListener('afterprint',done);
+      try{window.print();}catch(e){done();}
+    });
 }
 
 // Quick lead: a name and a way to reach them, saved as a Pending client through the normal Save.
@@ -2694,10 +2712,16 @@ document.addEventListener('click',function(e){
 });
 function _rvFlash(el){el.classList.add('rv-copied');setTimeout(function(){el.classList.remove('rv-copied');},900);}
 var RV_FIELD_NAMES={ssn:'SSN',member_ssn:'SSN',card_number:'card number',card_exp:'card expiry',routing:'routing number',account_num:'account number',mothers_maiden:"mother's maiden name"};
+function _versionOnScreen(){
+  var rv=document.getElementById('viewRecord');
+  if(rv&&rv.style.display!=='none'&&_recordViewRow)return _recordViewRow.row_version_hex||null;
+  return _rowVersion||null;
+}
 function copySecurely(btn){
   if(editingId==null||btn.disabled)return;
   var id=editingId,ref=recordRef();
-  var body={field:btn.getAttribute('data-field')};
+  var body={field:btn.getAttribute('data-field'),expected_version:_versionOnScreen()};
+  if(!body.expected_version){toast('Reopen this client, then copy again.','info');return;}
   if(btn.hasAttribute('data-member-id'))body.member_id=parseInt(btn.getAttribute('data-member-id'),10);
   else if(btn.hasAttribute('data-member-index'))body.member_index=parseInt(btn.getAttribute('data-member-index'),10);
   btn.disabled=true;
@@ -2991,12 +3015,13 @@ function formatMedicare(el){var v=el.value.toUpperCase().replace(/[^A-Z0-9]/g,''
 function calcAge(){var v=document.getElementById('f_dob').value;if(!v){document.getElementById('f_age').value='';return;}var a=ageFromDob(v);if(a!==null)document.getElementById('f_age').value=a;}
 function calcMemberAge(dobEl,ageId){var v=dobEl.value;if(!v){var a0=document.getElementById(ageId);if(a0)a0.value='';return;}var a=ageFromDob(v);var el=document.getElementById(ageId);if(el&&a!==null)el.value=a;}
 function toggleReveal(id,btn){var el=document.getElementById(id);if(el.type==='password'){el.type='text';btn.textContent='Hide';}else{el.type='password';btn.textContent='Show';}}
-function focusReveal(el){el.type='text';}
+function focusReveal(el){el.type='text';if(_isMaskedVal(el.value))try{el.select();}catch(e){}}
+function _isMaskedVal(v){return /•/.test(String(v||''));}
 function blurReveal(el){el.type='password';}
 // Card and bank numbers as loaded are copied through the server, which logs each copy (owner decision 4).
 // A number typed in this form and not saved yet is the agent's own: copied here. An older server has no
 // logged copy, so there the form copies as before.
-var _COPY_FIELDS={f_routing:'routing',f_account:'account_num',f_cardNumber:'card_number',f_cardExp:'card_exp'};
+var _COPY_FIELDS={f_routing:'routing',f_account:'account_num',f_cardNumber:'card_number',f_cardExp:'card_exp',f_ssn:'ssn',f_mothersMaiden:'mothers_maiden'};
 var _loadedSecrets={};
 function _secretAsLoaded(id){
   var el=document.getElementById(id),norm=function(v){return String(v||'').replace(/\s+/g,'');};
@@ -3008,7 +3033,9 @@ function copyField(id,btn){
     copySecurely(btn);
     return;
   }
-  var el=document.getElementById(id);var t=el.type;el.type='text';
+  var el=document.getElementById(id);
+  if(_isMaskedVal(el.value)){toast('Reopen this client to copy the stored value.','info');return;}
+  var t=el.type;el.type='text';
   // Card number / exp: strip formatting spaces + slashes so it pastes cleanly
   // into other forms that expect raw digits.
   var val=el.value;
@@ -3362,6 +3389,20 @@ function carrierAC(el){
 }
 /* Add hover-only copy button to every text/email/tel/password input. Runs after
    any dynamic content is inserted. Skips: no id, existing copyables, hidden inputs. */
+// SSNs, the maiden name, card and bank numbers: a stored value is copied through the server, which
+// logs it. Never copies a masked value.
+function _copySensitive(inp,btn){
+  if(_COPY_FIELDS[inp.id]){copyField(inp.id,btn);return true;}
+  var row=inp.dataset.field==='ssn'&&inp.closest('.member-row-data');
+  if(!row)return false;
+  var asLoaded=String(row.dataset.ssnLoaded||'')!==''&&inp.value===row.dataset.ssnLoaded;
+  if(asLoaded&&row.dataset.memberId&&editingId!=null&&_readViewSupported===true){
+    btn.setAttribute('data-field','member_ssn');btn.setAttribute('data-member-id',row.dataset.memberId);
+    copySecurely(btn);return true;
+  }
+  if(_isMaskedVal(inp.value)){toast('Save first, then copy this SSN from the client page.','info');return true;}
+  return false;
+}
 function wireCopyableFields(){
   document.querySelectorAll('#viewForm input:not([type="checkbox"]):not([type="date"]):not([type="hidden"]):not([data-copyable])').forEach(function(inp){
     if(!inp.id)return;
@@ -3373,7 +3414,7 @@ function wireCopyableFields(){
     var btn=document.createElement('button');
     btn.type='button';btn.className='copy-hover-btn';btn.title='Copy';
     btn.innerHTML='<svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
-    btn.addEventListener('click',function(e){e.preventDefault();e.stopPropagation();if(!inp.value)return;navigator.clipboard.writeText(inp.value);btn.classList.add('copied');btn.innerHTML='<svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';setTimeout(function(){btn.classList.remove('copied');btn.innerHTML='<svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';},1200);});
+    btn.addEventListener('click',function(e){e.preventDefault();e.stopPropagation();if(!inp.value)return;if(_copySensitive(inp,btn))return;navigator.clipboard.writeText(inp.value);btn.classList.add('copied');btn.innerHTML='<svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';setTimeout(function(){btn.classList.remove('copied');btn.innerHTML='<svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';},1200);});
     field.appendChild(btn);
   });
 }
@@ -3962,17 +4003,19 @@ document.addEventListener('click',function(e){
   var a=e.target&&e.target.closest&&e.target.closest('[data-rp-open]');
   if(a){e.preventDefault();editClient(a.getAttribute('data-rp-open'));}
 });
+// Typed filters can be a client's or referrer's name: the log says which were used, not what was typed.
+var _REPORT_TEXT_FILTERS=['name','planName','county','zip','referrer'];
 function _reportSummary(f){
   return _REPORT_FIELDS.filter(function(k){return f[k]&&!(k==='template'&&f[k]==='all')&&!(k==='scope'&&f[k]==='current')&&!(k==='dateType'&&f[k]==='effective');})
-    .map(function(k){return k+'='+f[k];}).join(', ')||'no filters';
+    .map(function(k){return _REPORT_TEXT_FILTERS.indexOf(k)>=0?k+' (typed)':k+'='+f[k];}).join(', ')||'no filters';
 }
 // Exactly the rows and columns on screen. The audit row says what was exported, never who was in it.
 function exportReportExcel(){
   var res=_reportLast||runReportSpec(_reportSpec);
   if(!res.rows.length){toast('There is nothing to export.','info');return;}
-  try{logActivity('export','report export: '+res.rows.length+' households, '+res.columns.length+' columns ('+_reportSummary(res.spec)+') downloaded by '+currentUserEmail());}catch(e){}
   var rows=[res.columns.map(_colLabel)].concat(res.rows.map(function(r){return res.columns.map(function(k){return reportCell(k,r);});}));
-  dlXLSX(rows,'report-'+fmtToday()+'.xlsx');
+  return _logThen('export','report export: '+res.rows.length+' households, '+res.columns.length+' columns ('+_reportSummary(res.spec)+') downloaded by '+currentUserEmail(),
+    function(){dlXLSX(rows,'report-'+fmtToday()+'.xlsx');});
 }
 
 // ── Saved reports (shared, on the server) ──
@@ -4033,10 +4076,9 @@ function saveCurrentReport(){
 }
 function exportExcel(){
   // §164.528: a bulk export of client records is a disclosure and must leave an audit record.
-  try{logActivity('export','client list export downloaded by '+currentUserEmail());}catch(e){}
   var rows=[['First Name','Last Name','DOB','Phone','Email','Plan Type','Plan Name','Premium','Subsidy','Agent','Lead Source','Renewed']];
   clients.forEach(function(c){rows.push([c.f_firstName||'',c.f_lastName||'',c.f_dob||'',c.f_phone||'',c.f_email||'',c.f_planType||'',c.f_planName||'',c.f_premium||'',c.f_subsidy||'',c.f_agent||'',c.f_leadSource||'',c.f_renewed||'']);});
-  dlXLSX(rows,'clients.xlsx');
+  return _logThen('export','client list export downloaded by '+currentUserEmail(),function(){dlXLSX(rows,'clients.xlsx');});
 }
 function dlXLSX(rows,filename){
   var ws=XLSX.utils.aoa_to_sheet(rows);
@@ -5070,7 +5112,6 @@ function removeProjectCodeSetting(i){
 }
 function exportFullBackup(){
   // §164.528: a bulk export of client records is a disclosure and must leave an audit record.
-  try{logActivity('export','full backup export downloaded by '+currentUserEmail());}catch(e){}
   if(!clients.length){toast('No clients to export.','error');return;}
   var rows=[['First Name','Last Name','DOB','Phone','Email','Plan Type','Plan Name','Carrier','Premium','Subsidy','Total Monthly','App Fee','Agent','Lead Source','Renewed','State','City','ZIP','County','Medicare','Medicaid','Notes','App Date']];
   clients.forEach(function(c){
@@ -5078,7 +5119,7 @@ function exportFullBackup(){
   });
   // fmtToday(), not toISOString(): the latter is UTC, so a backup taken after 8pm in Michigan
   // was filed under tomorrow's date — a disclosure record dated to the wrong day.
-  dlXLSX(rows,'liberty_crm_backup_'+fmtToday()+'.xlsx');
+  return _logThen('export','full backup export downloaded by '+currentUserEmail(),function(){dlXLSX(rows,'liberty_crm_backup_'+fmtToday()+'.xlsx');});
 }
 function clearPreviewData(){
   showConfirm('This will permanently delete all client data saved in Preview Mode. Are you sure?',function(){
@@ -5124,10 +5165,12 @@ function renderClientDocs(clientId,docs){
       var ext=(d.name||'').split('.').pop().toLowerCase();
       var icon=(['jpg','jpeg','png','gif','webp'].indexOf(ext)>=0)?'&#128247;':(['pdf'].indexOf(ext)>=0)?'&#128196;':'&#128196;';
       var kb=d.size?Math.round(d.size/1024)+'KB':'';
-      // Only emit an https URL — never let a stored value inject a javascript: scheme.
+      // Only emit an https URL — never let a stored value inject a javascript: scheme. A Health server
+      // sends no links: each file is opened through openClientDoc, which the server logs.
       var safeUrl=/^https:\/\//i.test(d.url||'')?escHtml(d.url):'';
-      row.innerHTML=icon+' <a href="'+safeUrl+'" target="_blank" rel="noopener noreferrer" style="flex:1;color:#1a3a5c;text-decoration:none;word-break:break-all;">'+escHtml(d.name)+'</a>'+
+      row.innerHTML=icon+' <a href="'+(safeUrl||'#')+'" target="_blank" rel="noopener noreferrer" style="flex:1;color:#1a3a5c;text-decoration:none;word-break:break-all;">'+escHtml(d.displayName||d.name)+'</a>'+
         '<span style="color:#999;font-size:10px;">'+kb+'</span>';
+      if(!safeUrl)row.querySelector('a').addEventListener('click',function(e){e.preventDefault();openClientDoc(clientId,d.name);});
       // The filename comes from outside the app and could break out of an onclick string attribute. A real
       // element with a listener never parses it as code.
       var delBtn=document.createElement('button');
@@ -5197,6 +5240,16 @@ function uploadClientDoc(clientId){
     }
     if(okCount&&stillOpen)loadClientDocs(clientId);
   });
+}
+function openClientDoc(clientId,name){
+  // Opened now, while the click still counts, so a pop-up blocker allows it; pointed at the file once
+  // the server has logged the open.
+  var w=window.open('about:blank','_blank');
+  if(w)try{w.opener=null;}catch(e){}
+  return fetch(API_BASE+'/documents/open',{method:'POST',headers:apiHeaders(),body:JSON.stringify({clientType:'health',clientId:clientId,name:name})})
+    .then(function(r){return r.json().catch(function(){return {};}).then(function(b){if(!r.ok||!/^https:\/\//i.test(b.url||''))throw new Error(b.error||('HTTP '+r.status));return b.url;});})
+    .then(function(url){if(w)w.location.href=url;else toast('Allow pop-ups for this site to open files.','info');})
+    .catch(function(err){if(w)try{w.close();}catch(e){}toast('Could not open the file: '+((err&&err.message)||'try again'),'error');});
 }
 function deleteClientDoc(clientId,encodedName){
   showConfirm('Delete this document?',function(){
@@ -5314,7 +5367,6 @@ document.addEventListener('change',function(e){if(e.target&&e.target.id&&e.targe
 
 function exportAdvSearchExcel(){
   // §164.528: a bulk export of client records is a disclosure and must leave an audit record.
-  try{logActivity('export','advanced-search export downloaded by '+currentUserEmail());}catch(e){}
   if(!_advSearchResults.length)return;
   var chosen=REPORT_FIELDS.filter(function(f){var el=document.getElementById('rpt_'+f[0]);return el?el.checked:f[2];});
   if(!chosen.length){toast('Select at least one column in "Columns to Include"','error');return;}
@@ -5322,7 +5374,7 @@ function exportAdvSearchExcel(){
   _advSearchResults.forEach(function(c){
     rows.push(chosen.map(function(f){return reportFieldValue(c,f[0]);}));
   });
-  dlXLSX(rows,'advanced_search_results.xlsx');
+  return _logThen('export','advanced-search export downloaded by '+currentUserEmail(),function(){dlXLSX(rows,'advanced_search_results.xlsx');});
 }
 
 // ===================== TO-DO LIST =====================

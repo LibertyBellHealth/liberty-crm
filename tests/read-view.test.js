@@ -87,7 +87,8 @@ test('Copy securely asks the server for that one value and says the copy is logg
   await tick(); await tick(); await tick();
   const post = calls.fetches.find((f) => /\/reveal$/.test(f.url));
   assert.match(post.url, /\/health-clients\/7\/reveal$/);
-  assert.deepStrictEqual(JSON.parse(post.opts.body), { field: 'member_ssn', member_id: 31 });
+  assert.deepStrictEqual(JSON.parse(post.opts.body), { field: 'member_ssn', expected_version: '00000000000000AA', member_id: 31 },
+    'the version on screen goes with it, so an older screen copies nothing');
   assert.deepStrictEqual(calls.copied, ['900-44-4444']);
   assert.ok(calls.toasts.some((t) => /logged/.test(t)));
 });
@@ -121,16 +122,31 @@ test('an older server (no masked reply) opens the form with the record it alread
   assert.match(calls.fetches[1].url, /\/health-clients\/7$/);
 });
 
-test('Edit application loads the full record into the form; Cancel goes back to the read view', async () => {
+test('Edit application opens the form masked: no stored SSN, card or bank value reaches the page (Round C)', async () => {
   const w = loadApp();
   const calls = setup(w, (url) => resp(200, /masked=1/.test(url) ? MASKED : { id: 7, first_name: 'Zzann', ssn: '900-11-2222', row_version_hex: 'AB', members_json: '[]' }));
   w.editClient(7); await tick(); await tick();
-  w.editRecord(); await tick(); await tick();
-  assert.match(calls.fetches[1].url, /\/health-clients\/7$/, 'the form fetches the full record');
+  w.editRecord(); await tick(); await tick(); await tick();
+  assert.strictEqual(calls.fetches.length, 2);
+  assert.match(calls.fetches[1].url, /\/health-clients\/7\?masked=1$/, 'the form asks for masked values too');
+  assert.ok(!w.document.documentElement.outerHTML.includes('900-11-2222'));
+  assert.strictEqual(w.document.getElementById('f_ssn').value, '•••-••-2222');
+  assert.strictEqual(w.document.getElementById('f_cardNumber').value, '••••4242');
+  assert.strictEqual(w.eval('_rowVersion'), '00000000000000AA');
   assert.strictEqual(calls.views[calls.views.length - 1], 'form_edit');
   assert.strictEqual(w.eval('_fullRecordFailed'), false, 'the form can be saved');
   w.cancelEdit(); await tick(); await tick();
   assert.strictEqual(calls.views[calls.views.length - 1], 'record');
+});
+
+test('a record still in the old storage gets full values in the form, to save safely until it is switched', async () => {
+  const w = loadApp();
+  const old = Object.assign({}, MASKED, { records_v2: false });
+  const calls = setup(w, (url) => resp(200, /masked=1/.test(url) ? old : { id: 7, first_name: 'Zzann', ssn: '900-11-2222', row_version_hex: 'AB', members_json: '[]' }));
+  w.editClient(7); await tick(); await tick();
+  w.editRecord(); await tick(); await tick(); await tick(); await tick();
+  assert.match(calls.fetches[2].url, /\/health-clients\/7$/);
+  assert.strictEqual(w.document.getElementById('f_ssn').value, '900-11-2222');
 });
 
 test('nothing can be saved from the read view, or while it loads', async () => {

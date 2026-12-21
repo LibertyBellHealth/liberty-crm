@@ -72,19 +72,19 @@ test('the per-client task list uses the same local date', () => {
 });
 
 // ── §164.528: a bulk extract of client records leaving the application is a disclosure.
-test('every bulk export leaves a disclosure record', () => {
+test('every bulk export leaves a disclosure record', async () => {
   const w = loadApp();
   resetStorage(w);
   const logged = [];
   const files = [];
   stub(w, {
-    logActivity: (type, text) => logged.push({ type, text }),
+    _postAuditRecord: (b) => { logged.push({ type: b.event_type, text: b.action }); return Promise.resolve(true); },
     XLSX: { utils: { aoa_to_sheet: () => ({}), book_new: () => ({}), book_append_sheet: () => {} },
             writeFile: (wb, name) => files.push(name) },
   });
   w.eval('clients=[{_id:1,f_firstName:"Ada",f_lastName:"Lovelace",f_dob:"1990-01-01",f_phone:"5550100"}];');
 
-  w.exportExcel();
+  await w.exportExcel();
 
   assert.strictEqual(logged.length, 1,
     'exportExcel sent the whole roster out with no disclosure record');
@@ -92,19 +92,19 @@ test('every bulk export leaves a disclosure record', () => {
   assert.strictEqual(files.length, 1);
 });
 
-test('a backup filename is dated by the local day, not UTC', () => {
+test('a backup filename is dated by the local day, not UTC', async () => {
   const w = loadApp();
   resetStorage(w);
   freezeClock(w);
   const files = [];
   stub(w, {
-    logActivity: () => {},
+    _postAuditRecord: () => Promise.resolve(true),
     XLSX: { utils: { aoa_to_sheet: () => ({}), book_new: () => ({}), book_append_sheet: () => {} },
             writeFile: (wb, name) => files.push(name) },
   });
   w.eval('clients=[{_id:1,f_firstName:"Ada",f_lastName:"Lovelace"}];');
 
-  w.exportFullBackup();
+  await w.exportFullBackup();
 
   assert.strictEqual(files.length, 1);
   assert.match(files[0], /2026-09-03/,

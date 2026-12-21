@@ -542,3 +542,6 @@ body{font-family:Arial,sans-serif;font-size:14px;background:#f4f6f9;color:#222;}
 .deleted-table td:nth-child(2),.deleted-table td:nth-child(3){white-space:nowrap;}
 .deleted-table td:nth-child(4){overflow-wrap:anywhere;}
 .deleted-actions .btn{display:block;width:100%;margin:2px 0;font-size:11px;padding:4px 8px;white-space:nowrap;}
+
+/* After sign-out, nothing of the last screen stays visible while the sign-out page loads. */
+body.signed-out .sidebar,body.signed-out .main,body.signed-out .modal-backdrop{visibility:hidden;}
