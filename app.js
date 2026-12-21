@@ -703,7 +703,8 @@ function saveClientAPI(data,id,allowDuplicate){
   if(allowDuplicate)body.allow_duplicate=true;
   // Every update carries the version it was edited from; the server refuses one without it.
   if(id&&_rowVersion)body.expected_version=_rowVersion;
-  if(data._records){body.plans=data._records.plans;body.members=data._records.members;}
+  // The server rebuilds the old copies from the records; sent, members_json would carry masked SSNs.
+  if(data._records){body.plans=data._records.plans;body.members=data._records.members;delete body.members_json;delete body.ancil_plans_json;}
   if(!id&&data._opId)body.op_id=data._opId;
   if(!id&&_moveFrom){
     body.from_member={client_id:_moveFrom.client_id,member_id:_moveFrom.member_id,expected_version:_moveFrom.expected_version};
@@ -5708,6 +5709,13 @@ function openAddTodo(){
   var as=document.getElementById('todoAssignInput');
   if(as){var w=_taskWho();as.innerHTML=_agentOptions(w&&w!=='-'?w:'','Not assigned');}
 }
+// The other agent deleted it: say so and drop it, rather than "Task not found" with the row still showing.
+function _taskGone(e){
+  if(!(e&&e.status===404))return false;
+  toast('Someone else deleted that task, so it has been taken off your list.','info',10000);
+  try{loadTasksAPI();}catch(_){}
+  return true;
+}
 function toggleTodo(id){
   var t=_todos.find(function(x){return x.id===id;});
   if(!t)return;
@@ -5726,6 +5734,7 @@ function toggleTodo(id){
     // Put the tick back. A checkbox that stays ticked after a failed save is a lie the agent
     // acts on — the task reappears as outstanding at the next load with no explanation.
     if(t.done===mine)t.done=before;renderTodos();
+    if(_taskGone(e))return;
     toast('Could not update that task: '+((e&&e.message)||e),'error',10000);
   });
 }
@@ -5845,6 +5854,7 @@ function assignTodo(id,who){
     if(t.assignedTo===(who||''))t.assignedTo=before;
     renderTodos();
     if(e&&e.status===409){toast('That task was changed by someone else just now. The list has been reloaded.','error',12000);try{loadTasksAPI();}catch(_){}return;}
+    if(_taskGone(e))return;
     toast('Could not reassign that task: '+((e&&e.message)||e),'error',10000);
   });
 }

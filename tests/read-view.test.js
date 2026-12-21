@@ -238,3 +238,17 @@ test('Files and History exist once as the client goes read view → edit → rea
   assert.deepStrictEqual(count(), [1, 1]);
   assert.ok(w.document.getElementById('viewRecord').contains(w.document.getElementById('clientDocsSection')), 'and the read view after');
 });
+
+test('saving the masked form with a household member sends records only, never a masked SSN (final check)', async () => {
+  const w = loadApp();
+  const calls = setup(w, (url, o) => o && o.method === 'POST' ? resp(200, { id: 7, row_version_hex: '00000000000000AB' }) : resp(200, MASKED));
+  w.editClient(7); await tick(); await tick();
+  w.editRecord(); for (let i = 0; i < 4; i++) await tick();
+  w.saveClient(); for (let i = 0; i < 6; i++) await tick();
+  const post = calls.fetches.find((f) => f.opts && f.opts.method === 'POST');
+  assert.ok(post, 'a save went out');
+  const body = JSON.parse(post.opts.body);
+  assert.ok(Array.isArray(body.members) && body.members.length === 1 && body.members[0].member_id === 31);
+  assert.ok(!('members_json' in body) && !('ancil_plans_json' in body), 'the server rebuilds those from the records');
+  assert.ok(!post.opts.body.includes('•••-••-4444') || body.members[0].ssn === '•••-••-4444', 'masked SSN only as the unchanged-marker on its record');
+});
