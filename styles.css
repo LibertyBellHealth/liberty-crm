@@ -533,3 +533,12 @@ body{font-family:Arial,sans-serif;font-size:14px;background:#f4f6f9;color:#222;}
 .cd-modal{max-height:90vh;overflow:auto;}
 .cd-grid textarea{min-height:0;height:76px;font:inherit;font-size:13px;}
 .cd-grid textarea#cm_notes{height:48px;}
+
+/* Deleted clients (Settings): scrolls sideways on a narrow window instead of cutting off the buttons. */
+.deleted-wrap{overflow-x:auto;}
+.deleted-table{width:100%;min-width:0;font-size:12px;}
+.deleted-table td,.deleted-table th{padding:6px 8px;text-align:left;}
+.deleted-table td{white-space:normal;}
+.deleted-table td:nth-child(2),.deleted-table td:nth-child(3){white-space:nowrap;}
+.deleted-table td:nth-child(4){overflow-wrap:anywhere;}
+.deleted-actions .btn{display:block;width:100%;margin:2px 0;font-size:11px;padding:4px 8px;white-space:nowrap;}
