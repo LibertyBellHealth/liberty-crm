@@ -180,3 +180,19 @@ test('after the read view, nothing saves even if it is closed without opening th
   assert.deepStrictEqual(saves, [], 'masked or list-only values were sent as a save');
   assert.ok(calls.toasts.length >= 1);
 });
+
+test('a past plan names someone who has since left the household (Round A)', async () => {
+  const w = loadApp();
+  const row = Object.assign(JSON.parse(JSON.stringify(MASKED)), {
+    past_plans: [{ plan_id: 3, line: 'Dental', plan_name: 'Zz Dental', removed_at: '2026-12-19T02:00:00Z', covers: { applicant: true, member_ids: [41] }, history: [] }],
+    former_members: [{ member_id: 41, first_name: 'Zzformer', last_name: 'Zztest' }] });
+  row.plans[1].covers = { applicant: false, member_ids: [] };
+  setup(w, () => resp(200, row));
+  w.editClient(7); await tick(); await tick();
+  const past = w.document.querySelector('#viewRecord .rv-past').textContent;
+  assert.match(past, /Zzformer Zztest/);
+  assert.ok(!/a former household member/.test(past));
+  const plans = Array.from(w.document.querySelectorAll('#viewRecord .rv-plan')).map((p) => p.textContent);
+  assert.ok(/Covers\s*Applicant, Zzkid/.test(plans[0]), 'the health plan names who it covers');
+  assert.ok(!/Covers/.test(plans[1]), 'never-recorded coverage is not shown as "Nobody"');
+});

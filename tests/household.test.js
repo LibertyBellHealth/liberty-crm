@@ -95,7 +95,7 @@ test('Move fills a new application from the person and the household; Save names
   assert.strictEqual(b.id, undefined);
   assert.deepStrictEqual(b.from_member, { client_id: 7, member_id: 31, expected_version: '00000000000000AA' });
   assert.ok(!JSON.stringify(b).includes('900-44-4444'));
-  assert.strictEqual(b.plans, undefined);
+  assert.deepStrictEqual([b.plans, b.members], [[], []], 'sent as records; plans are not moved');
   assert.ok(calls.toasts.some((t) => /Zzkid Zztest now has their own application and has left the household of Zzann Zztest/.test(t)));
   assert.strictEqual(w.eval('_moveFrom'), null);
 });
@@ -163,7 +163,7 @@ test('age follows the date of birth; CHIP is an Insured choice; Married is Yes o
   assert.ok(opts(rows(w)[rows(w).length - 1].querySelector('[data-field="insured"]')).includes('CHIP'));
 });
 
-test('typing while the new application saves: the next save is an edit of the new client, not a second move', async () => {
+test('typing while the new application saves: the next save never becomes a second move', async () => {
   const w = loadApp();
   const calls = setup(w, V2);
   await open(w);
@@ -175,9 +175,10 @@ test('typing while the new application saves: the next save is an edit of the ne
   assert.ok(calls.posts[0].from_member);
   assert.strictEqual(w.eval('editingId'), 99);
   assert.strictEqual(w.document.getElementById('moveFromNote'), null);
+  // Saved as records: the form doesn't hold the new IDs, so it asks for a reopen rather than a second move.
   w.saveClient(); await tick(); await tick(); await tick();
-  assert.strictEqual(calls.posts[1].id, 99);
-  assert.strictEqual(calls.posts[1].from_member, undefined);
+  assert.strictEqual(calls.posts.length, 1, 'never a second move');
+  assert.ok(calls.toasts.some((t) => /Reopen this client/.test(t)));
 });
 
 test('after saving a new client, its read view opens even before the list has reloaded', async () => {

@@ -16,7 +16,7 @@ const ROWS = [
     household: [{ first_name: 'Zzkid', last_name: 'Zztest', relation: 'Child', dob: '2000-03-04' }],
     plans: [H({ line: 'Dental', carrier: 'Zz Blue', effective_date: '2026-03-01' }), H({ carrier: 'Zz Old', coverage_type: 'Medicare', removed_at: '2025-12-31', effective_date: '2025-01-01' })] }),
   Object.assign({}, BASE, { id: 3, first_name: 'Zzthree', status: 'Pending', phone: '', dob: '1990-01-01', plans: [] }),
-  Object.assign({}, BASE, { id: 4, first_name: 'Zzfour', status: 'Lost', dob: '1970-01-01', renewed: 'Not Renewed', plans: [], plan_name: 'Zz Legacy', plan_carrier: 'Zz Blue', plan_type: 'ACA/Marketplace' }),
+  Object.assign({}, BASE, { id: 4, first_name: 'Zzfour', status: 'Lost', dob: '1970-01-01', renewed: 'Not Renewed', plans: undefined, plan_name: 'Zz Legacy', plan_carrier: 'Zz Blue', plan_type: 'ACA/Marketplace' }),
 ];
 function setup(w) {
   resetStorage(w);
