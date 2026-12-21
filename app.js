@@ -375,8 +375,12 @@ function _syncedSetItem(k,v){
 // True once the server copy has been read this session (an empty read counts). Until then this
 // device holds defaults, and pushing them would overwrite the agency's real lists.
 var _settingsLoaded=false;
+// One settings save at a time: a second quick change waits and goes out after the first, against the
+// version the first produced. Sent together they both claimed the old version and one came back a conflict.
+var _settingsPushing=false,_settingsPushAgain=false;
 function _pushSettings(){
   if(!_apiToken)return;
+  if(_settingsPushing){_settingsPushAgain=true;return;}
   if(!_settingsLoaded){
     toast('Settings are not syncing — the saved list could not be loaded. This change stays on this device only. Reload to try again.','error',15000);
     return;
@@ -394,6 +398,7 @@ function _pushSettings(){
   if(!changed)return;
   body._expected=expected;
   _settingsPushInFlight++;
+  _settingsPushing=true;
   fetch(API_BASE+'/settings',{method:'POST',headers:apiHeaders(),body:JSON.stringify(body),keepalive:true})
     .then(_apiOk)
     .then(function(){Object.keys(expected).forEach(function(k){_settingsBase[k]=JSON.stringify(body[k]);});})
@@ -402,7 +407,11 @@ function _pushSettings(){
       // Loud, because the local value LOOKS saved. Silence here is how two machines drift apart.
       toast('Settings saved on this device but did NOT sync: '+((e&&e.message)||e),'error',10000);
     })
-    .then(function(){_settingsPushInFlight=Math.max(0,_settingsPushInFlight-1);});
+    .then(function(){
+      _settingsPushInFlight=Math.max(0,_settingsPushInFlight-1);
+      _settingsPushing=false;
+      if(_settingsPushAgain){_settingsPushAgain=false;_pushSettings();}
+    });
 }
 // The other agent changed these lists first: show their version and ask for the change again.
 function _takeServerSettings(conflicts){
@@ -526,6 +535,7 @@ function clientToDbRow(d){
     mothers_maiden:d.f_mothersMaiden, notes:d.f_notes,
     // Their own columns on a newer server, which then takes the markers out of notes / lead_source.
     status:clientStatus(d), referred_by:_referredByOf(d.f_leadSource),
+    app_state:_appTrackSupported?(d.f_appState||null):undefined,
     members_json:JSON.stringify(d.members||[]),
     doctors_json:JSON.stringify(d.doctors||[]),
     medications_json:JSON.stringify(d.meds||[]),
@@ -598,6 +608,11 @@ function dbRowToClient(row){
   if(row.has_bank!==undefined)c.f_hasBank=!!row.has_bank;
   if(Array.isArray(row.plans))c.plans=row.plans;
   if(row.source_id)c.f_sourceId=row.source_id;
+  // The "Application complete" tracker, where the server has it (Round E).
+  if(Object.prototype.hasOwnProperty.call(row,'app_state')){
+    _appTrackSupported=true;
+    c.f_appState=row.app_state||'';c.f_appReviewedBy=row.app_reviewed_by||'';c.f_appReviewedAt=row.app_reviewed_at||'';c.f_appPdfAt=row.app_pdf_at||'';
+  }
   if(row.created_at)c.f_created=row.created_at;
   // A list that can't be read shows as empty but is named in _unreadable, so the open blocks saving.
   c._unreadable=[];
@@ -725,7 +740,7 @@ function _doShowView(v){
   if(vid)document.querySelector('.main').scrollTop=0;
   // Clear the deep-link hash when leaving the edit form so URL matches the view
   if(v!=='form_edit'&&v!=='record'&&window.location.hash){try{history.replaceState(null,'','#');}catch(e){window.location.hash='';}}
-  if(v==='clients')maybeRevalidateClients();
+  if(_SHARED_VIEWS[v])_refreshShared(v);
   if(v==='carriers')renderCarriers();
   if(v==='form_edit'||v==='new')setTimeout(wireCopyableFields,50);
   if(v==='todo')renderTodos();
@@ -1136,11 +1151,20 @@ function maybeRevalidateClients(){
   // so this whole SWR-on-tab-return path was dead and the list never refreshed.
   if(age>30000&&_apiToken){loadClients();}
 }
+// Pages built from the shared client and task lists re-read them when opened or returned to, so the
+// other agent's changes show up. Not the edit form: a refresh there could disturb typing.
+var _SHARED_VIEWS={clients:'viewClients',dashboard:'viewDashboard',reports:'viewReports',todo:'viewTodo'};
+var _lastTasksFetch=0;
+function _refreshShared(v){
+  maybeRevalidateClients();
+  if((v==='todo'||v==='dashboard')&&_apiToken&&Date.now()-_lastTasksFetch>30000)loadTasksAPI();
+}
 document.addEventListener('visibilitychange',function(){
-  if(document.visibilityState==='visible'){
-    var cur=document.getElementById('viewClients');
-    if(cur&&cur.style.display!=='none')maybeRevalidateClients();
-  }
+  if(document.visibilityState!=='visible')return;
+  Object.keys(_SHARED_VIEWS).forEach(function(v){
+    var el=document.getElementById(_SHARED_VIEWS[v]);
+    if(el&&el.style.display==='block')_refreshShared(v);
+  });
 });
 
 // ── Clients list (Phase 4, slice 2) ──────────────────────────────────────────────────────────────
@@ -1338,7 +1362,7 @@ var FIELDS=['firstName','mi','lastName','relation','marital','gender','tobacco',
   'healthPayDate','healthEffective','ancilPayDate','ancilEffective','dentalPayDate','dentalEffective','totalFirstMonth',
   'primaryEmployer','primaryIncome','spouseEmployer','spouseIncome',
   'otherIncome1','otherIncomeAmt1','otherIncome2','otherIncomeAmt2','otherIncome3','otherIncomeAmt3','totalIncome',
-  'agent','submittedBy','date','leadSource','leadDate','renewed','notes'];
+  'agent','submittedBy','date','leadSource','leadDate','renewed','notes','appState'];
 
 // A stored value missing from a dropdown (an old plan type, "Male", a former agent, a status like
 // "Lapsed") used to display blank and be saved blank. Add it as a marked option so it survives.
@@ -1363,15 +1387,15 @@ function clearForm(){
   _clearOffListOptions();
   // Documents, access history and tasks belong to the record that was open; a new application must
   // never inherit them (an upload there would be filed under the previous patient).
-  ['clientDocsSection','clientAuditSection','clientTodoSection'].forEach(function(id){
-    var el=document.getElementById(id);if(el)el.remove();
-  });
+  _dropRecordSections();
+  document.querySelectorAll('[id="clientTodoSection"]').forEach(function(el){el.remove();});
   document.querySelectorAll('[data-autofilled]').forEach(function(el){delete el.dataset.autofilled;});
   FIELDS.forEach(function(f){
     var el=document.getElementById('f_'+f);if(!el)return;
     if(el.type==='checkbox')el.checked=false;else el.value='';
   });
   syncExtVisibility(); // fields are now empty, so this re-hides both Ext boxes
+  try{_renderAppTrack(null);}catch(e){}
   ['membersContainer','doctorsContainer','medsContainer','ancilContainer','otherIncomeContainer'].forEach(function(id){
     var el=document.getElementById(id);if(el)el.innerHTML='';
   });
@@ -1458,9 +1482,23 @@ function getFormData(){
   }
   return data;
 }
+// "Application complete" tracker, apart from status: needs_completion (imports start here) or complete.
+// Who marked it complete, and whether a PDF is attached, are set by the server.
+var _appTrackSupported=false;
+var APP_STATES={needs_completion:'Needs completion',complete:'Complete'};
+function _renderAppTrack(c){
+  var f=document.getElementById('appStateField');if(f)f.style.display=_appTrackSupported?'':'none';
+  var n=document.getElementById('appTrackNote');if(!n)return;
+  if(!_appTrackSupported||!c||c._id==null&&!c.f_appState){n.textContent='';return;}
+  var parts=[];
+  if(c.f_appState==='complete'&&c.f_appReviewedBy)parts.push('Marked complete by '+c.f_appReviewedBy+(c.f_appReviewedAt?' on '+_rvDate(String(c.f_appReviewedAt).slice(0,10)):''));
+  parts.push(c.f_appPdfAt?'PDF attached':'No PDF attached yet');
+  n.textContent=parts.join(' · ');
+}
 function setFormData(data){
   FIELDS.forEach(function(f){var el=document.getElementById('f_'+f);if(!el||data['f_'+f]===undefined)return;if(el.type==='checkbox')el.checked=data['f_'+f]===true||data['f_'+f]==='true';else if(el.tagName==='SELECT'&&f!=='resCounty'&&f!=='billCounty')_setSelectValue(el,data['f_'+f]);else if(el.type==='date')el.value=_isoDate(data['f_'+f])||data['f_'+f]||'';else el.value=data['f_'+f]||'';});
   syncExtVisibility(); // reveal the Ext box only when this client actually has one
+  try{_renderAppTrack(data);}catch(e){}
   _syncContactFields();
   _loadedSecrets={};
   Object.keys(_COPY_FIELDS).forEach(function(k){var v=data[k];if(v!==undefined&&v!==null)_loadedSecrets[k]=String(v);});
@@ -1629,8 +1667,7 @@ function _openClient(id,opts){
   showView('form_edit');
   // Inject document upload section
   var formCard=document.querySelector('#viewForm .form-card');
-  var existing=document.getElementById('clientDocsSection');
-  if(existing)existing.remove();
+  _dropRecordSections();
   var docSec=document.createElement('div');
   docSec.className='form-section';
   docSec.id='clientDocsSection';
@@ -1638,8 +1675,6 @@ function _openClient(id,opts){
   formCard.insertBefore(docSec,actions);
   loadClientDocs(id);
 
-  var exAudit=document.getElementById('clientAuditSection');
-  if(exAudit)exAudit.remove();
   var audSec=document.createElement('div');
   audSec.className='form-section';
   audSec.id='clientAuditSection';
@@ -1647,6 +1682,13 @@ function _openClient(id,opts){
   loadClientAudit(_auditName(c),id);
 }
 
+// Files and History exist once, in whichever view is showing. getElementById finds only the first copy,
+// so a copy left in the hidden view could be the one that got filled.
+function _dropRecordSections(){
+  ['clientDocsSection','clientAuditSection'].forEach(function(id){
+    document.querySelectorAll('[id="'+id+'"]').forEach(function(el){el.remove();});
+  });
+}
 // ── Coverage as plan records (Phase 3, slice 2) ──────────────────────────────
 // When the server sends plans[] and members[] (Phase 2), each plan line and household row on the form
 // is tied to its record, and Save sends them as records: an edit keeps the old version in History,
@@ -2267,11 +2309,13 @@ function dashboardGroups(today){
     {key:'today',label:'Due today',tone:'warn',items:open.filter(function(t){return t.due===today;}).map(taskItem)},
     {key:'pending',label:'Pending leads',tone:'info',items:pending},
     {key:'needs',label:'Needs information',tone:'warn',items:needs},
+    _appTrackSupported?{key:'appfinish',label:'Applications to finish',tone:'warn',items:current.filter(function(c){return c.f_appState==='needs_completion';}).map(function(c){
+      return {clientId:c._id,name:_dashName(c),detail:c.f_appPdfAt?'PDF attached':'no PDF yet'};})}:null,
     {key:'renew',label:'Not renewed',tone:'info',items:current.filter(function(c){return c.f_renewed==='Not Renewed';}).map(function(c){
       return {clientId:c._id,name:_dashName(c),detail:[_rvText(c.f_planCarrier),_rvText(c.f_planName)].filter(Boolean).join(' · ')||'no health plan on file'};})},
     {key:'turn26',label:'Turning 26 in '+yr,tone:'info',items:milestone(26)},
     {key:'turn65',label:'Turning 65 in '+yr,tone:'info',items:milestone(65)}
-  ];
+  ].filter(Boolean);
 }
 var _dashOpen=null;
 var _dashSupported=false;
@@ -2577,6 +2621,7 @@ function renderRecordView(row){
   var head='<div class="rv-head">'+
     '<div class="rv-title"><h2>'+escHtml(name)+'</h2>'+
       '<span class="rv-status rv-status-'+escHtml(status.toLowerCase())+'">'+escHtml(status)+'</span>'+
+      (_appTrackSupported&&APP_STATES[c.f_appState]?'<span class="rv-app rv-app-'+escHtml(c.f_appState)+'">Application: '+escHtml(APP_STATES[c.f_appState])+(c.f_appPdfAt?' · PDF attached':' · no PDF')+'</span>':'')+
       '<span class="rv-sub">'+[age!=null?('Age '+age):'',_rvText(c.f_phone),_rvText(c.f_agent)?('Agent: '+c.f_agent):''].filter(Boolean).map(escHtml).join(' · ')+'</span></div>'+
     '<div class="rv-actions"><button class="btn btn-blue" onclick="editRecord()">Edit application</button>'+
       '<button class="btn" onclick="printRecord()" title="Prints without SSNs or bank and card details">Print / Save PDF</button>'+
@@ -2683,6 +2728,7 @@ function renderRecordView(row){
   out.push('<section class="rv-section" id="rv-files"><div class="form-section" id="clientDocsSection"></div><div class="form-section" id="clientAuditSection"></div></section>');
   out.push('</div>');
   var view=document.getElementById('viewRecord');
+  _dropRecordSections();
   view.innerHTML=out.join('');
   loadClientDocs(c._id);
   loadClientAudit(_auditName(c),c._id);
@@ -3812,7 +3858,7 @@ var REPORT_COLUMNS=[
   ['name','Name'],['dob','DOB'],['phone','Phone'],['email','Email'],['planType','Plan type'],['planName','Plan name'],['carrier','Carrier'],
   ['ancillary','Other plans'],['premium','Premium'],['subsidy','Subsidy'],['agent','Agent'],['status','Status'],['renewal','Renewal'],
   ['effective','Effective date'],['city','City'],['state','State'],['county','County'],['zip','ZIP'],['language','Preferred language'],
-  ['leadSource','Lead source'],['referredBy','Referred by'],['milestones','Age milestones'],['matching','Matching plans'],['sourceId','AgencyBloc ID']];
+  ['leadSource','Lead source'],['referredBy','Referred by'],['application','Application'],['milestones','Age milestones'],['matching','Matching plans'],['sourceId','AgencyBloc ID']];
 var REPORT_DEFAULT_COLUMNS=['name','phone','planType','carrier','agent','status','renewal'];
 var _PLAN_FILTERS=['planType','carrier','planName','policyStatus','from','to'];
 
@@ -3878,9 +3924,14 @@ function _ageOk(c,f,today){
     return (f.minAge===''||a>=+f.minAge)&&(f.maxAge===''||a<=+f.maxAge);
   });
 }
+function _appFilterOk(c,want){
+  if(want==='none')return !c.f_appState;
+  if(want==='nopdf')return !c.f_appPdfAt;
+  return c.f_appState===want;
+}
 function reportSpecDefaults(){
   return {template:'all',agent:'',planType:'',carrier:'',state:'',name:'',planName:'',policyStatus:'',scope:'current',dateType:'effective',
-    from:'',to:'',language:'',county:'',zip:'',minAge:'',maxAge:'',renewed:'',leadSource:'',referrer:'',columns:REPORT_DEFAULT_COLUMNS.slice()};
+    from:'',to:'',language:'',county:'',zip:'',minAge:'',maxAge:'',renewed:'',leadSource:'',referrer:'',application:'',columns:REPORT_DEFAULT_COLUMNS.slice()};
 }
 function runReportSpec(spec,today){
   var f=Object.assign(reportSpecDefaults(),spec||{});
@@ -3899,6 +3950,7 @@ function runReportSpec(spec,today){
     if(f.leadSource&&_rlo(canonicalLeadSource(/^referral\s*:/i.test(c.f_leadSource||'')?'Referral':c.f_leadSource))!==_rlo(f.leadSource))return;
     if(f.referrer&&(_rlo(c.f_leadSource)+' '+_rlo(_referredByOf(c.f_leadSource))).indexOf(_rlo(f.referrer))<0)return;
     if(!_ageOk(c,f,today))return;
+    if(f.application&&!_appFilterOk(c,f.application))return;
     var plans=reportPlans(c),matching=[];
     if(f.policyStatus==='None'){if(plans.length)return;}
     else if(planFilter){matching=plans.filter(function(p){return _planMatches(p,f);});if(!matching.length)return;}
@@ -3930,6 +3982,7 @@ function reportCell(key,r){
     case 'subsidy':return h&&h.subsidy!=null?moneyShow(h.subsidy):'';
     case 'agent':return c.f_agent||'';
     case 'status':return clientStatus(c);
+    case 'application':return (APP_STATES[c.f_appState]||'')+(c.f_appState?(c.f_appPdfAt?' (PDF attached)':' (no PDF)'):'');
     case 'renewal':return c.f_renewed||'';
     case 'effective':return h&&h.effective_date?_rvDate(h.effective_date):'';
     case 'city':return c.f_resCity||'';
@@ -3949,7 +4002,7 @@ function _colLabel(k){var x=REPORT_COLUMNS.filter(function(c){return c[0]===k;})
 
 // ── The page ──
 var _reportSpec=null,_reportLast=null,_savedReports=[];
-var _REPORT_FIELDS=['template','agent','planType','carrier','state','name','planName','policyStatus','scope','dateType','from','to','language','county','zip','minAge','maxAge','renewed','leadSource','referrer'];
+var _REPORT_FIELDS=['template','agent','planType','carrier','state','name','planName','policyStatus','scope','dateType','from','to','language','county','zip','minAge','maxAge','renewed','leadSource','referrer','application'];
 function _reportOptions(list,blank,sel){
   return (blank!=null?'<option value="">'+escHtml(blank)+'</option>':'')+list.map(function(o){
     var v=Array.isArray(o)?o[0]:o,l=Array.isArray(o)?o[1]:o;
@@ -3991,11 +4044,12 @@ function renderReportCards(){
       sel('renewed','Renewal',_reportOptions(_uniqSorted(['2026 Renewed','Not Renewed'].concat(_settingsRenewals||[])),'Any',f.renewed))+
       sel('leadSource','Lead source',_reportOptions(_settingsLeadSources||[],'Any',f.leadSource))+
       inp('referrer','Lead source / referrer contains')+
+      (_appTrackSupported?sel('application','Application',_reportOptions([['needs_completion','Needs completion'],['complete','Complete'],['none','Not tracked'],['nopdf','No PDF attached']],'Any',f.application)):'')+
     '</div></details>';
   _renderSavedReportsBar();
   runReportScreen();
 }
-function _reportMoreOpen(){var f=_reportSpec||{};return ['planName','policyStatus','from','to','language','county','zip','minAge','maxAge','renewed','leadSource','referrer'].some(function(k){return f[k];})||f.scope==='history';}
+function _reportMoreOpen(){var f=_reportSpec||{};return ['planName','policyStatus','from','to','language','county','zip','minAge','maxAge','renewed','leadSource','referrer','application'].some(function(k){return f[k];})||f.scope==='history';}
 function runReportScreen(){
   if(!document.getElementById('reportTableBody'))return;
   if(!_reportSpec)_reportSpec=reportSpecDefaults();
@@ -4898,7 +4952,8 @@ function removeCarrierFromModal(){
 }
 function viewCarrierPolicies(idx){
   var c=carriers[idx];if(!c)return;
-  openReport({carrier:c.name});
+  // The same clients the count shows: Active, with a current plan from this carrier.
+  openReport({template:'active',carrier:c.name});
 }
 function renderCarriers(){
   var container=document.getElementById('carrierList');
@@ -4921,7 +4976,7 @@ function renderCarriers(){
   var rows=(carriers||[]).map(function(c,i){return {c:c,i:i};}).filter(function(x){return (showInactive||carrierActive(x.c))&&carrierMatches(x.c,q);});
   if(!(carriers||[]).length){container.innerHTML='<p class="cd-empty">No carriers yet. Click "+ Add Carrier" to add one.</p>';return;}
   if(!rows.length){container.innerHTML='<p class="cd-empty">No carriers match.</p>';return;}
-  container.innerHTML='<table class="client-table entity-table cd-table"><thead><tr><th>Carrier</th><th>Broker support</th><th>Portal</th><th>States</th><th>Known plans</th><th>Active policies</th><th>Status</th><th></th></tr></thead><tbody>'+
+  container.innerHTML='<table class="client-table entity-table cd-table"><thead><tr><th>Carrier</th><th>Broker support</th><th>Portal</th><th>States</th><th>Known plans</th><th title="Active clients with a current plan from this carrier">Active clients</th><th>Status</th><th></th></tr></thead><tbody>'+
     rows.map(function(x){
       var c=x.c;
       var support=[c.contact,c.phone,c.email].filter(Boolean).map(escHtml).join(' · ');
@@ -4930,7 +4985,7 @@ function renderCarriers(){
         '<td>'+support+'</td><td>'+portal+'</td><td>'+escHtml((c.states||[]).join(', '))+'</td>'+
         '<td title="'+escHtml((c.plans||[]).join('\n'))+'">'+(c.plans||[]).length+'</td>'+
         '<td>'+carrierPolicyCount(c.name)+'</td><td>'+(carrierActive(c)?'Active':'Inactive')+'</td>'+
-        '<td class="cd-actions"><button class="btn" onclick="viewCarrierPolicies('+x.i+')">View policies</button> <button class="btn" onclick="openCarrierModal('+x.i+')">Edit</button></td></tr>';
+        '<td class="cd-actions"><button class="btn" onclick="viewCarrierPolicies('+x.i+')">View clients</button> <button class="btn" onclick="openCarrierModal('+x.i+')">Edit</button></td></tr>';
     }).join('')+'</tbody></table>';
 }
 
@@ -5266,7 +5321,7 @@ function exportFullBackup(){
   });
   // fmtToday(), not toISOString(): the latter is UTC, so a backup taken after 8pm in Michigan
   // was filed under tomorrow's date — a disclosure record dated to the wrong day.
-  return _logThen('export','full backup export downloaded by '+currentUserEmail(),function(){dlXLSX(rows,'liberty_crm_backup_'+fmtToday()+'.xlsx');});
+  return _logThen('export','client summary export downloaded by '+currentUserEmail(),function(){dlXLSX(rows,'health_client_summary_'+fmtToday()+'.xlsx');});
 }
 function clearPreviewData(){
   showConfirm('This will permanently delete all client data saved in Preview Mode. Are you sure?',function(){
@@ -5609,6 +5664,7 @@ function loadTasksAPI(){
       });
       // Newest first, matching the order the unshift-based local list produced.
       _todos.sort(function(a,b){return (b.dbId||0)-(a.dbId||0);});
+      _lastTasksFetch=Date.now();
       renderTodos();
       _dashRefresh();
     })

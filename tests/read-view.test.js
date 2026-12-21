@@ -223,3 +223,18 @@ test('the record view shows household History (Round B)', async () => {
   assert.match(hh, /Household member changes \(1\)/);
   assert.match(hh, /Relation was Spouse; SSN changed/);
 });
+
+test('Files and History exist once as the client goes read view → edit → read view (Round E)', async () => {
+  const w = loadApp();
+  setup(w, () => resp(200, MASKED));
+  const count = () => ['clientDocsSection', 'clientAuditSection'].map((id) => w.document.querySelectorAll('[id="' + id + '"]').length);
+  w.editClient(7); await tick(); await tick();
+  assert.deepStrictEqual(count(), [1, 1]);
+  w.editRecord(); for (let i = 0; i < 6; i++) await tick();
+  assert.deepStrictEqual(count(), [1, 1]);
+  assert.ok(w.document.getElementById('viewForm').contains(w.document.getElementById('clientDocsSection')), 'the form has them now');
+  w.clearFormDirty();
+  w.editClient(7); for (let i = 0; i < 4; i++) await tick();
+  assert.deepStrictEqual(count(), [1, 1]);
+  assert.ok(w.document.getElementById('viewRecord').contains(w.document.getElementById('clientDocsSection')), 'and the read view after');
+});

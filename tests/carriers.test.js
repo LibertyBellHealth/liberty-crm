@@ -96,12 +96,14 @@ test('a carrier clients use can be edited and deactivated, not renamed or remove
   assert.ok(!w.carriers.some((c) => c.name === 'Zz Unused'));
 });
 
-test('View policies opens Reports on that carrier; inactive carriers are not suggested on the client form', () => {
+test('View clients opens Reports on the clients the count shows; inactive carriers are not suggested on the client form', () => {
   const w = loadApp(); setup(w);
   const opened = [];
   stub(w, { openReport: (f) => opened.push(JSON.parse(JSON.stringify(f))) });
   w.viewCarrierPolicies(0);
-  assert.deepStrictEqual(opened, [{ carrier: 'Zz Blue' }]);
+  assert.deepStrictEqual(opened, [{ template: 'active', carrier: 'Zz Blue' }]);
+  w.eval('clients.push(Object.assign({}, clients[0], {_id: 991, f_status: "Cancelled"}))');
+  assert.strictEqual(w.carrierPolicyCount('Zz Blue'), w.runReportSpec(opened[0]).rows.length, 'the count and the list agree (Round E)');
   w.document.body.insertAdjacentHTML('beforeend', '<input id="f_planCarrier"><div id="carrierACList"></div><input id="f_planName"><datalist id="planNameList"></datalist>');
   const inp = w.document.getElementById('f_planCarrier');
   inp.value = 'zz'; w.carrierAC(inp);

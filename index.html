@@ -7,7 +7,8 @@
 <script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@3.10.0/lib/msal-browser.min.js" integrity="sha384-yXVL3cgcbuPa1TOmTYdr5MVOeFWnnXoYXcSIPBJ4lrnGHn8EZrbyurhG/xZMygBB" crossorigin="anonymous"></script>
 <!-- SheetJS 0.20.3 from cdn.sheetjs.com (the npm copy is outdated), kept here and pinned by hash. -->
 <script src="vendor/xlsx-0.20.3.full.min.js" integrity="sha384-EnyY0/GSHQGSxSgMwaIPzSESbqoOLSexfnSMN2AP+39Ckmn92stwABZynq1JyzdT"></script>
-<script src="https://js.monitor.azure.com/scripts/b/ai.2.min.js" crossorigin="anonymous"></script>
+<!-- Application Insights 2.8.18 from js.monitor.azure.com, kept here and pinned by hash (the b/ai.2 URL updates itself). -->
+<script src="vendor/ai-2.8.18.min.js" integrity="sha384-NMTx35FegQUj4iCNho0Q1G7MTXs0r67C/0js2JVvb9nPvz0N41FwaUHJ5zKgDZet"></script>
 <script type="text/javascript">
 /* Application Insights, initialised explicitly instead of through the loader snippet.
 
@@ -46,7 +47,8 @@
     // escape unscrubbed; the old retry loop could only attach after the SDK was already running.
     ai.addTelemetryInitializer(function(env){
       try{
-        var strip=function(u){ return typeof u==='string' ? u.split('#')[0].split('?')[0] : u; };
+        // Record numbers in a path (/health-clients/7, /tasks/12) are identifiers too: replaced with {id}.
+        var strip=function(u){ return typeof u==='string' ? u.split('#')[0].split('?')[0].replace(/\/\d+(?=\/|$)/g,'/{id}') : u; };
         var b=env&&env.baseData;
         if(b){ ['uri','name','data','target'].forEach(function(f){ if(b[f]) b[f]=strip(b[f]); }); }
       }catch(e){}
@@ -606,6 +608,10 @@
                   <option value="Deceased">Deceased</option>
                 </select>
               </div>
+              <div class="field" id="appStateField" style="display:none;"><label>Application</label>
+                <select id="f_appState"><option value="">Not tracked</option><option value="needs_completion">Needs completion</option><option value="complete">Complete</option></select>
+                <div id="appTrackNote" style="font-size:11px;color:#666;margin-top:3px;"></div>
+              </div>
               <div class="field"><label>Renewed</label><select id="f_renewed"><option></option><option>2026 Renewed</option><option>Not Renewed</option></select></div>
               <div class="field"><label>Mother's Maiden Name</label><input id="f_mothersMaiden" type="password" maxlength="100" onfocus="focusReveal(this)" onblur="blurReveal(this)" autocomplete="off" data-lpignore="true" data-1p-ignore></div>
             </div>
@@ -1021,14 +1027,14 @@
           </div>
           <div class="form-section">
             <div class="form-section-title">&#8593; Import CSV</div>
-            <p style="font-size:11px;color:#666;margin-bottom:12px;">Import clients from a CSV file. First row should be column headers. Export from your previous system or Adobe Pro.</p>
-            <button class="btn btn-blue" onclick="showView('import')">Open the CSV importer</button>
+            <p style="font-size:11px;color:#666;margin-bottom:12px;">Import clients from an Excel (.xlsx) or CSV file, one row per client, with column headers in the first row.</p>
+            <button class="btn btn-blue" onclick="showView('import')">Open the importer</button>
           </div>
           <div class="form-section">
             <div class="form-section-title">&#128465; Data Management</div>
-            <p style="font-size:11px;color:#666;margin-bottom:12px;">Export a full backup of all client data.</p>
+            <p style="font-size:11px;color:#666;margin-bottom:12px;">A spreadsheet of the client list (names, contact, plan and agent). It is not a backup: the full records, plans, households and files are backed up automatically by the server.</p>
             <div style="display:flex;gap:10px;flex-wrap:wrap;">
-              <button class="btn btn-blue" onclick="exportFullBackup()">&#8595; Export Full Backup (Excel)</button>
+              <button class="btn btn-blue" onclick="exportFullBackup()">&#8595; Export client summary (Excel)</button>
             </div>
           </div>
         </div>
