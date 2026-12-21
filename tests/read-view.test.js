@@ -204,6 +204,6 @@ test('the record view shows household History (Round B)', async () => {
   setup(w, () => resp(200, row));
   w.editClient(7); await tick(); await tick();
   const hh = w.document.getElementById('rv-household').textContent;
-  assert.match(hh, /Household history \(1\)/);
+  assert.match(hh, /Household member changes \(1\)/);
   assert.match(hh, /Relation was Spouse; SSN changed/);
 });

@@ -2657,7 +2657,7 @@ function _rvMemberHistory(members){
       items.push('<li><b>'+escHtml(_rvStamp(h.changed_at))+'</b>'+(h.changed_by?' · '+escHtml(h.changed_by):'')+' · '+escHtml(nm)+': '+escHtml(was.join('; ')||'saved')+'</li>');
     });
   });
-  return items.length?'<details class="rv-history"><summary>Household history ('+items.length+')</summary><ul>'+items.join('')+'</ul></details>':'';
+  return items.length?'<details class="rv-history"><summary>Household member changes ('+items.length+')</summary><ul>'+items.join('')+'</ul></details>':'';
 }
 function _rvPlan(p,isHealth,opts){
   opts=opts||{};
@@ -2881,13 +2881,13 @@ function loadDeletedClients(){
 function _renderDeletedClients(list,canRestore){
   var host=document.getElementById('deletedClientsList');if(!host)return;
   if(!list.length){host.innerHTML='<p class="muted-note">No deleted clients.</p>';return;}
-  host.innerHTML='<table class="entity-table deleted-table"><thead><tr><th>Name</th><th>DOB</th><th>Deleted</th><th>By</th>'+(canRestore?'<th></th>':'')+'</tr></thead><tbody>'+
+  host.innerHTML='<div class="deleted-wrap"><table class="entity-table deleted-table"><thead><tr><th>Name</th><th>DOB</th><th>Deleted</th><th>By</th>'+(canRestore?'<th></th>':'')+'</tr></thead><tbody>'+
     list.map(function(c){
       var nm=[c.first_name,c.last_name].filter(Boolean).join(' ')||'(no name)';
       return '<tr><td>'+escHtml(nm)+'</td><td>'+escHtml(_rvDate(String(c.dob||'').slice(0,10)))+'</td><td>'+escHtml(_rvStamp(c.deleted_at))+'</td><td>'+escHtml(c.deleted_by||'')+'</td>'+
         (canRestore?'<td class="deleted-actions"><button type="button" class="btn btn-blue" data-restore="'+escHtml(c.id)+'">Restore</button> '+
           '<button type="button" class="btn btn-red" data-purge="'+escHtml(c.id)+'" data-name="'+escHtml(nm)+'">Delete permanently</button></td>':'')+'</tr>';
-    }).join('')+'</tbody></table>';
+    }).join('')+'</tbody></table></div>';
 }
 function restoreDeletedClient(id){
   return fetch(API_BASE+'/health-clients/'+encodeURIComponent(id)+'/restore',{method:'POST',headers:apiHeaders()})

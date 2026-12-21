@@ -143,7 +143,7 @@ test('household History says what each value was, and never shows an SSN', () =>
   const html = w._rvMemberHistory([{ member_id: 3, first_name: 'Zzkid', last_name: 'Zznew',
     history: [{ changed_at: '2026-12-21T15:00:00Z', changed_by: 'agent@example.com', previous: { last_name: 'Zzold', dob: '2015-06-07', ssn_changed: true } }] },
     { member_id: 4, first_name: 'Zzother', history: [] }]);
-  assert.match(html, /Household history \(1\)/);
+  assert.match(html, /Household member changes \(1\)/);
   assert.match(html, /Zzkid Zznew: Last name was Zzold; DOB was 06\/07\/2015; SSN changed/);
   assert.strictEqual(w._rvMemberHistory([{ member_id: 4, history: [] }]), '');
 });
