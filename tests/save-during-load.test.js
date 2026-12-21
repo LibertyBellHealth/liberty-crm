@@ -60,7 +60,7 @@ test('saving while the full record is still loading is refused', async () => {
   resetStorage(w);
   const h = open(w);
 
-  w.editClient(7);          // detail fetch is in flight
+  w._openClient(7);   // the edit form (opening a client shows the read view first)          // detail fetch is in flight
   w.saveClient();
   await tick();
 
@@ -74,13 +74,13 @@ test('saving works once the full record has arrived', async () => {
   resetStorage(w);
   const h = open(w);
 
-  w.editClient(7);
+  w._openClient(7);   // the edit form (opening a client shows the read view first)
   h.release();
   await tick(); await tick();
   w.saveClient();
   await tick();
 
-  assert.strictEqual(h.saves.length, 1, 'the block must lift once the real values are on screen');
+  assert.strictEqual(h.saves.length, 1, 'the block must lift once the real values are on screen: ' + h.toasts.join(' | '));
 });
 
 test('a failed detail fetch still blocks the save', async () => {
@@ -88,7 +88,7 @@ test('a failed detail fetch still blocks the save', async () => {
   resetStorage(w);
   const h = open(w);
 
-  w.editClient(7);
+  w._openClient(7);   // the edit form (opening a client shows the read view first)
   h.fail();
   await tick(); await tick();
   w.saveClient();
@@ -102,7 +102,7 @@ test('starting a new record clears the loading block', async () => {
   resetStorage(w);
   const h = open(w);
 
-  w.editClient(7);           // leaves _fullRecordLoading set, fetch never resolves
+  w._openClient(7);   // the edit form (opening a client shows the read view first)           // leaves _fullRecordLoading set, fetch never resolves
   w.startNewApp('health');   // operator abandons it and starts a fresh record
   w.document.getElementById('f_firstName').value = 'Grace';
   w.saveClient();

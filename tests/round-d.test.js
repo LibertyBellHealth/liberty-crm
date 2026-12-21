@@ -28,7 +28,7 @@ test('a save with a damaged SSN or a mistyped card is refused before it is sent,
   const app = loadApp(); resetStorage(app); formDom(app);
   const calls = { toasts: [], posts: [] };
   stub(app, { toast: (m) => calls.toasts.push(String(m)), aiTrack: () => {}, addAuditEntry: () => {}, loadClients: () => {},
-    showView: () => {}, fetch: (url, o) => { calls.posts.push(o && o.body); return resp(201, { id: 5 }); } });
+    showView: () => {}, openRecordView: () => {}, fetch: (url, o) => { if (o && o.method === 'POST') calls.posts.push(o.body); return resp(201, { id: 5 }); } });
   app.eval('editingId=null;_formDirty=false;_saveInFlight=false;');
   const set = (id, v) => { const el = app.document.getElementById(id); if (el) el.value = v; };
   set('f_firstName', 'Zzsave'); set('f_ssn', '1.23E+08');
@@ -98,7 +98,7 @@ test('every batch is checked before any is written; a problem anywhere writes no
     ? resp(400, { error: '1 problem', row_errors: [{ index: 0, field: 'email', msg: 'is not a valid email' }] })
     : resp(200, { dry_run: true, ok: true, row_errors: [], duplicates: [] })) });
   w.importClients(); await settle(); confirmOk(w); await settle(20);
-  assert.deepStrictEqual(log.map((x) => x.dry), [true, true, true, true], 'the empty check, then all three batches, and no write');
+  assert.deepStrictEqual(log.map((x) => x.dry), [true, true, true], 'all three batches checked, and no write');
   assert.match(status(w), /^Nothing was imported\. Fix these in the file and choose it again:\nLine 6: email is not a valid email/);
 });
 
@@ -107,7 +107,7 @@ test('a clean file is checked whole, then written batch by batch', async () => {
   load(w, ['First Name', 'Email'], five());
   const log = server(w, {});
   w.importClients(); await settle(); confirmOk(w); await settle(30);
-  assert.deepStrictEqual(log.map((x) => (x.dry ? 'check' : 'write') + x.n), ['check0', 'check2', 'check2', 'check1', 'write2', 'write2', 'write1']);
+  assert.deepStrictEqual(log.map((x) => (x.dry ? 'check' : 'write') + x.n), ['check2', 'check2', 'check1', 'write2', 'write2', 'write1']);
   const ids = log.filter((x) => x.n).map((x) => (x.url.match(/batch_id=([0-9a-f]{64})/) || [])[1]);
   assert.ok(ids.every(Boolean));
   assert.deepStrictEqual(ids.slice(0, 3), ids.slice(3), 'the check and the write name the same batch');
@@ -122,13 +122,29 @@ test('duplicates the server finds in the check stop the import, unless "Import a
   assert.match(status(w), /Nothing was imported[\s\S]*Already in the CRM or repeated in this file: line 3\./);
 });
 
-test('a server without the check (the live one today) imports as before', async () => {
+test('a check that fails (an old server, a cold start, an expired session) imports nothing', async () => {
+  for (const code of [400, 401, 503]) {
+    const w = importApp();
+    load(w, ['First Name'], [{ 'First Name': 'Zza' }]);
+    const log = server(w, { check: () => resp(code, { error: 'Expected array of clients' }) });
+    w.importClients(); await settle(); confirmOk(w); await settle(20);
+    assert.deepStrictEqual(log.map((x) => (x.dry ? 'check' : 'write') + x.n), ['check1'], code + ': no write');
+    assert.match(status(w), /^Nothing was imported/, String(code));
+  }
+});
+
+test('the batch id depends on the rows alone, not on what the screen has loaded', async () => {
   const w = importApp();
   load(w, ['First Name'], [{ 'First Name': 'Zza' }]);
-  const log = server(w, { old: true });
-  w.importClients(); await settle(); confirmOk(w); await settle(20);
-  assert.deepStrictEqual(log.map((x) => (x.dry ? 'check' : 'write') + x.n), ['check0', 'write1']);
-  assert.match(status(w), /Imported 1 client/);
+  const ids = [];
+  for (const flag of [false, true]) {
+    w.eval('_appTrackSupported=' + flag);
+    const log = server(w, {});
+    await w._importBatch(w.eval('csvData'), w._importMappings(), false, true);
+    ids.push((log[0].url.match(/batch_id=([0-9a-f]{64})/) || [])[1]);
+  }
+  assert.ok(ids[0]);
+  assert.strictEqual(ids[0], ids[1]);
 });
 
 test('if the check cannot run, nothing is imported', async () => {

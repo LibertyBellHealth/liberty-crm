@@ -5,15 +5,18 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 const {loadApp, resetStorage, confirmOk, stub: stubBase, formDom} = require('./harness');
-// Stands in for a server without the whole-file check (the live one before Round D).
+// Every server now has the whole-file check (dry_run=1); these tests are about what happens after it passes.
 const stub = (w, o) => {
   if (o && o.fetch) {
     const f = o.fetch;
-    o.fetch = (url, opts) => (/dry_run=1/.test(String(url)) && opts && opts.body === '[]'
-      ? Promise.resolve({ ok: false, status: 400, json: () => Promise.resolve({ error: 'Expected array of clients' }) })
+    o.fetch = (url, opts) => (/dry_run=1/.test(String(url))
+      ? Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ dry_run: true, ok: true, row_errors: [], duplicates: [] }) })
       : f(url, opts));
   }
-  if (o && o._importBatch && !o._serverChecksImports) o._serverChecksImports = () => Promise.resolve(false);
+  if (o && o._importBatch) {
+    const ib = o._importBatch;
+    o._importBatch = (rows, mapping, dup, dry) => (dry ? Promise.resolve({ dry_run: true, ok: true, row_errors: [], duplicates: [] }) : ib(rows, mapping, dup, dry));
+  }
   return stubBase(w, o);
 };
 

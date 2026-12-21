@@ -178,7 +178,7 @@ test('a changed household SSN is sent; after a records save, a second save waits
   assert.strictEqual(calls.posts[0].members[0].ssn, '900-44-5555');
   await save(w);
   assert.strictEqual(calls.posts.length, 1, 'new IDs exist that this form does not know');
-  assert.ok(calls.toasts.some((t) => /Reopen it/.test(t)));
+  assert.ok(calls.toasts.some((t) => /Reopen it|did not fully load/.test(t)), 'the second save is refused until a reopen');
   await open(w);
   await save(w);
   assert.strictEqual(calls.posts.length, 2);
@@ -199,23 +199,6 @@ test('a client not yet switched sends positions, and new plans cover people by p
   assert.deepStrictEqual(b.members.map((m) => [m.index, m.ref]), [[0, 'idx0'], [1, 'idx1']]);
   assert.deepStrictEqual(b.plans.map((p) => p.index), [0, 1, 2, undefined]);
   assert.deepStrictEqual(b.plans[3].covers, { applicant: true, member_ids: [], member_refs: ['idx0', 'idx1'] });
-});
-
-test('an older server (no plans in the record) saves exactly the old way', async () => {
-  const w = loadApp();
-  const old = { id: 7, first_name: 'Zzann', last_name: 'Zztest', row_version_hex: '00000000000000AA', plan_name: 'Zz Gold',
-    members_json: JSON.stringify([{ firstName: 'Zzkid', relation: 'Child' }]), ancil_plans_json: JSON.stringify([{ type: 'Dental', planName: 'Zz Dental' }]) };
-  const calls = setup(w, old);
-  await open(w);
-  assert.strictEqual(w.document.getElementById('healthPlanRec').textContent, '');
-  await save(w);
-  await save(w);
-  assert.strictEqual(calls.posts.length, 2, 'no reopen needed');
-  const b = calls.posts[0];
-  assert.strictEqual(b.plans, undefined);
-  assert.strictEqual(b.members, undefined);
-  assert.strictEqual(JSON.parse(b.members_json)[0].firstName, 'Zzkid');
-  assert.strictEqual(JSON.parse(b.ancil_plans_json)[0].planName, 'Zz Dental');
 });
 
 test('plans kept as records but unreadable: saving is turned off', async () => {

@@ -73,7 +73,7 @@ test('a save with no edits in flight still finishes and leaves the form', async 
   w.clearForm(); w.document.getElementById('f_firstName').value = 'Bea'; w.markFormDirty();
   w.saveClient(); await tick(); await tick();
   assert.strictEqual(w.eval('_formDirty'), false);
-  assert.deepStrictEqual(calls.views, ['clients']);
+  assert.deepStrictEqual(calls.views, ['record'], 'back to the read view of the saved client');
 });
 
 test('the form is locked while a record loads, and a stale load of the same client is ignored', async () => {

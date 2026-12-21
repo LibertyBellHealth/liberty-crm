@@ -1593,13 +1593,12 @@ function _lockFormWhileLoading(on){
   }
 }
 // opts.row: the full record, already fetched (and its access already logged) by openRecordView.
-// The form opens masked too, so stored SSN, card and bank values never reach the page; a masked value
-// saves as "unchanged". A record still in the old storage gets full values until cleanup night switches it.
+// The form opens masked, so stored SSN, card and bank values never reach the page; a masked value saves
+// as "unchanged". A record that comes back unmasked is refused: there is no full-values mode any more.
 function _fetchFormRow(id){
-  var get=function(q){return fetch(API_BASE+'/health-clients/'+encodeURIComponent(id)+q,{headers:apiHeaders()})
-    .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();});};
-  if(_readViewSupported!==true)return get('');
-  return get('?masked=1').then(function(row){return row.masked===true&&row.records_v2===true?row:get('');});
+  return fetch(API_BASE+'/health-clients/'+encodeURIComponent(id)+'?masked=1',{headers:apiHeaders()})
+    .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+    .then(function(row){if(row.masked!==true)throw new Error('unmasked record');return row;});
 }
 function _openClient(id,opts){
   opts=opts||{};
@@ -2511,7 +2510,6 @@ function saveQuickLead(){
 // click-to-copy. Sensitive values arrive masked (GET ?masked=1) and are copied one at a time through
 // /reveal, which logs each copy. "Edit application" opens the form as before.
 // A server without Phase 2 ignores ?masked=1 and sends full values: then the form opens instead.
-var _readViewSupported=null;   // null = not known yet; false = this server can't
 var _recordViewRow=null;
 function openRecordView(id,justCreated){
   var c=clients.find(function(x){return String(x._id)===String(id);});
@@ -2519,7 +2517,7 @@ function openRecordView(id,justCreated){
   if(!c&&justCreated)c=justCreated;
   if(!c){toast('Could not find client record. Please refresh and try again.','error');return;}
   var view=document.getElementById('viewRecord');
-  if(_readViewSupported===false||!view){_openClient(id);return;}
+  if(!view){_openClient(id);return;}
   aiTrack('ClientRecordOpened',{clientId:id});
   addAuditEntry(_auditName(c),'Client record opened',id);
   trackRecentRecord(id,c);
@@ -2538,14 +2536,11 @@ function openRecordView(id,justCreated){
     .then(_apiOk).then(function(r){return r.json();})
     .then(function(row){
       if(!stillOnRef(ref))return;
-      if(row.masked!==true||!Array.isArray(row.plans)||!Array.isArray(row.members)){
-        // Older server: it ignored ?masked=1 and sent the full record, which is what the form needs.
-        // Hand it over rather than fetch (and log) the same record twice.
-        _readViewSupported=false;
-        _openClient(id,{row:row});
-        return;
-      }
-      _readViewSupported=true;
+      // Never fall back to a full-values read: an unmasked answer is an error, and unreadable plans are
+      // shown as such (the read view never saves).
+      if(row.masked!==true)throw new Error('unmasked record');
+      if(!Array.isArray(row.plans))row.plans=[];
+      if(!Array.isArray(row.members))row.members=[];
       _fullRecordLoading=false;
       _fullRecordFailed=true;   // the read view holds masked values only: never a source for a save
       _recordViewRow=row;
@@ -2567,7 +2562,7 @@ function editRecord(){
 }
 // Cancel on the form: back to the read view of the same client, or to the list for a new one.
 function cancelEdit(){
-  if(editingId!=null&&_readViewSupported===true){
+  if(editingId!=null){
     var id=editingId;
     guardUnsavedChanges(function(){clearFormDirty();openRecordView(id);});
   } else showView('clients');
@@ -2934,7 +2929,7 @@ function saveClient(onSuccess,allowDuplicate){
     if(still){
       if(typeof onSuccess==='function')onSuccess();
       // Back to the read view of what was just saved, where the server supports it.
-      else if(_readViewSupported===true&&(savedId||(res&&res.id!=null)))openRecordView(savedId||res.id,isNew?{_id:res.id,f_firstName:data.f_firstName,f_lastName:data.f_lastName}:null);
+      else if((savedId||(res&&res.id!=null)))openRecordView(savedId||res.id,isNew?{_id:res.id,f_firstName:data.f_firstName,f_lastName:data.f_lastName}:null);
       else showView('clients');
     }
     // The report of what happened is never suppressed, only named — by now the operator may be
@@ -3122,7 +3117,7 @@ function _secretAsLoaded(id){
   return !!(el&&_loadedSecrets[id]!==undefined&&norm(el.value)&&norm(el.value)===norm(_loadedSecrets[id]));
 }
 function copyField(id,btn){
-  if(_COPY_FIELDS[id]&&btn&&editingId!=null&&_readViewSupported===true&&_secretAsLoaded(id)){
+  if(_COPY_FIELDS[id]&&btn&&editingId!=null&&_secretAsLoaded(id)){
     btn.setAttribute('data-field',_COPY_FIELDS[id]);
     copySecurely(btn);
     return;
@@ -3490,7 +3485,7 @@ function _copySensitive(inp,btn){
   var row=inp.dataset.field==='ssn'&&inp.closest('.member-row-data');
   if(!row)return false;
   var asLoaded=String(row.dataset.ssnLoaded||'')!==''&&inp.value===row.dataset.ssnLoaded;
-  if(asLoaded&&row.dataset.memberId&&editingId!=null&&_readViewSupported===true){
+  if(asLoaded&&row.dataset.memberId&&editingId!=null){
     btn.setAttribute('data-field','member_ssn');btn.setAttribute('data-member-id',row.dataset.memberId);
     copySecurely(btn);return true;
   }
@@ -4490,7 +4485,8 @@ function _sha256Hex(text){
   },function(){return null;});
 }
 function _importBatch(rows,mapping,allowDuplicates,dryRun){
-  var payload=rows.map(function(r){return clientToDbRow(_importRowToData(r,mapping));});
+  // The batch id is a hash of this body, so it must depend on the rows alone: the server sets app_state on imports.
+  var payload=rows.map(function(r){var b=clientToDbRow(_importRowToData(r,mapping));delete b.app_state;return b;});
   var body=JSON.stringify(payload);
   return _sha256Hex((allowDuplicates?'dup:':'')+body).then(function(id){
     var q=[];if(dryRun)q.push('dry_run=1');if(allowDuplicates)q.push('allow_duplicates=1');if(id)q.push('batch_id='+id);
@@ -4607,10 +4603,7 @@ function retryFailedImportRows(){
   _doImportClients(rows,mapping,_importFailedAllowDup);   // as confirmed, not whatever is on screen now
 }
 // Whether this server checks a file without writing (an older one refuses the empty check, writing nothing).
-function _serverChecksImports(){
-  return fetch(API_BASE+'/health-clients/bulk?dry_run=1',{method:'POST',headers:apiHeaders(),body:'[]'})
-    .then(function(r){return r.ok?r.json().then(function(b){return !!(b&&b.dry_run);},function(){return false;}):false;});
-}
+
 // Every batch is checked by the server before any is written: problems come back by file line.
 function _checkWholeImport(batches,mapping,allowDuplicates){
   var problems=[];
@@ -4635,13 +4628,11 @@ function _doImportClients(rows,mapping,allowDuplicates){
   for(var i=0;i<total;i+=IMPORT_BATCH_SIZE)batches.push({start:i,rows:rows.slice(i,i+IMPORT_BATCH_SIZE)});
   var stop=function(text){if(el){el.innerHTML='';el.style.color='#b00';el.textContent=text;}toast('Nothing was imported.','error',15000);};
   if(el){el.style.color='';el.textContent='Checking all '+total+' rows before importing\u2026';}
-  _serverChecksImports().then(function(has){
-    if(!has)return _writeImport(batches,mapping,allowDuplicates,total);
-    return _checkWholeImport(batches,mapping,allowDuplicates).then(function(problems){
-      if(!problems.length)return _writeImport(batches,mapping,allowDuplicates,total);
-      stop('Nothing was imported. Fix these in the file and choose it again:\n'+problems.slice(0,30).join('\n')+
-        (problems.length>30?'\n\u2026 and '+(problems.length-30)+' more':''));
-    });
+  // No whole-file check, no import: a failed check is never read as "this server can't check".
+  _checkWholeImport(batches,mapping,allowDuplicates).then(function(problems){
+    if(!problems.length)return _writeImport(batches,mapping,allowDuplicates,total);
+    stop('Nothing was imported. Fix these in the file and choose it again:\n'+problems.slice(0,30).join('\n')+
+      (problems.length>30?'\n\u2026 and '+(problems.length-30)+' more':''));
   }).catch(function(e){
     stop('Nothing was imported: the file could not be checked ('+((e&&e.message)||'network error')+'). Try again.');
   });
