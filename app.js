@@ -652,6 +652,7 @@ function saveClientAPI(data,id,allowDuplicate){
   // Every update carries the version it was edited from; the server refuses one without it.
   if(id&&_rowVersion)body.expected_version=_rowVersion;
   if(data._records){body.plans=data._records.plans;body.members=data._records.members;}
+  if(!id&&data._opId)body.op_id=data._opId;
   if(!id&&_moveFrom)body.from_member={client_id:_moveFrom.client_id,member_id:_moveFrom.member_id,expected_version:_moveFrom.expected_version};
   return fetch(API_BASE+'/health-clients',{method:'POST',headers:apiHeaders(),body:JSON.stringify(body)})
     .then(_apiOk).then(function(r){return r.json();});
@@ -691,7 +692,7 @@ function _doShowView(v){
   if(v==='dashboard')renderDashboard();
   if(v==='reports'){renderReportCards();loadSavedReports();}
   if(v==='advSearch'){var nr=document.getElementById('navReports');if(nr)nr.classList.add('active');}
-  if(v==='settings'){renderSettings();populateDefaultAgentSelect();}
+  if(v==='settings'){renderSettings();populateDefaultAgentSelect();try{loadDeletedClients();}catch(e){}}
   if(v==='advSearch')populateAdvSearchCarriers();
   if(v==='recent')renderRecentRecords();
 }
@@ -1317,6 +1318,7 @@ function clearForm(){
   clearFormDirty();
   try{_attachRecords(null);}catch(e){}
   _recordsStale=false;
+  _createOpId=null;
   _moveFrom=null;try{_showMoveNote();}catch(e){}
   _clearOffListOptions();
   // Documents, access history and tasks belong to the record that was open; a new application must
@@ -1921,6 +1923,15 @@ function importPlanSummary(){
 // Each household row has one small "⋯" menu: Move to own application, Remove (owner: no clutter).
 // Moving opens a new application filled in from the person and the household; saving it tells the
 // server to take them off the household and copy their SSN over (never through the page).
+// One id per new application, kept across retries: if the first answer is lost, Save again gets back
+// the client already made instead of a second copy. A fresh form gets a fresh id.
+var _createOpId=null;
+function _newOpId(){
+  if(window.crypto&&typeof crypto.randomUUID==='function')return crypto.randomUUID();
+  var b=new Uint8Array(16);crypto.getRandomValues(b);b[6]=(b[6]&15)|64;b[8]=(b[8]&63)|128;
+  var h=Array.prototype.map.call(b,function(x){return (x+256).toString(16).slice(1);}).join('');
+  return h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20);
+}
 var _moveFrom=null;   // {client_id, member_id, expected_version, name, household} while that new form is open
 function _memberMenuHtml(){
   return '<span class="row-menu"><button type="button" class="icon-btn" data-row-menu title="More" aria-label="More">&#8943;</button>'+
@@ -2573,7 +2584,7 @@ function renderRecordView(row){
       return '<tr>'+cell(p.name.filter(function(x){return _rvText(x);}).join(' '))+cell(p.relation)+cell(_rvDate(p.dob))+'<td>'+(a!=null?a:RV_DASH)+'</td>'+
         cell(p.gender)+cell(p.married)+cell(p.tobacco)+cell(p.height)+cell(p.weight)+cell(p.insured)+'<td class="rv-nowrap">'+ssnCell+'</td></tr>';
     }).join('')+'</tbody></table></div>';
-  out.push(_rvSection('household','Household ('+people.length+')',_rvHouseholdLinks(row)+hh+_rvGrid([_rvSecret("Mother's maiden name",row.mothers_maiden,'mothers_maiden')])));
+  out.push(_rvSection('household','Household ('+people.length+')',_rvHouseholdLinks(row)+hh+_rvMemberHistory(row.members||[])+_rvGrid([_rvSecret("Mother's maiden name",row.mothers_maiden,'mothers_maiden')])));
 
   // Address & contact
   var bill=_rvText(c.f_billAddress),bm=bill.match(/^\[(BILL(?:ING)?|BOTH|MAIL(?:ING)?)\]\s*(.*)$/i);
@@ -2629,6 +2640,25 @@ function renderRecordView(row){
 }
 
 // One plan line. Health shows the full set; other lines show what the application asks for.
+// Each member's earlier values, newest first. The SSN itself is never kept, only that it changed.
+var _RV_MEMBER_LABELS={first_name:'First name',middle_initial:'MI',last_name:'Last name',relation:'Relation',dob:'DOB',dob_text:'DOB',gender:'Gender',
+  married:'Married',tobacco:'Tobacco',height:'Height',weight:'Weight',insured:'Insured'};
+function _rvMemberHistory(members){
+  var items=[];
+  members.forEach(function(m){
+    var nm=[m.first_name,m.last_name].map(_rvText).filter(Boolean).join(' ')||'A household member';
+    (Array.isArray(m.history)?m.history:[]).forEach(function(h){
+      var pv=h.previous||{},was=[];
+      Object.keys(pv).forEach(function(k){
+        if(k==='ssn_changed'){if(pv[k])was.push('SSN changed');return;}
+        var v=k==='dob'?_rvDate(String(pv[k]||'').slice(0,10)):_rvText(pv[k]);
+        was.push((_RV_MEMBER_LABELS[k]||k.replace(/_/g,' '))+' was '+(v||'blank'));
+      });
+      items.push('<li><b>'+escHtml(_rvStamp(h.changed_at))+'</b>'+(h.changed_by?' · '+escHtml(h.changed_by):'')+' · '+escHtml(nm)+': '+escHtml(was.join('; ')||'saved')+'</li>');
+    });
+  });
+  return items.length?'<details class="rv-history"><summary>Household history ('+items.length+')</summary><ul>'+items.join('')+'</ul></details>':'';
+}
 function _rvPlan(p,isHealth,opts){
   opts=opts||{};
   var f=[_rvField(isHealth?'Plan':p.line,p.plan_name),_rvField('Carrier',p.carrier)];
@@ -2757,11 +2787,17 @@ function saveClient(onSuccess,allowDuplicate){
     if(recs.error){toast(recs.error,'error',12000);return;}
     data._records=recs;
   }
+  if(isNew){if(!_createOpId)_createOpId=_newOpId();data._opId=_createOpId;}
   // Pin the record this save is for: editingId can change while the request is in flight.
   var savedId=editingId, savedRef=recordRef(), savedEdits=_formEditSeq;
   _saveInFlight=true;
+  // Locked while saving, so nothing typed meanwhile is left out of the save.
+  _lockFormWhileLoading(true);
   saveClientAPI(data,savedId,allowDuplicate).then(function(res){
     _saveInFlight=false;
+    _lockFormWhileLoading(false);
+    if(isNew)_createOpId=null;
+    if(res&&res.repeated)toast('This client had already been saved (the first answer was lost on the way back). Check it, and make any later changes again.','info',15000);
     var still=stillOnRef(savedRef);
     // Edits made after Save was clicked weren't in this request: keep them on screen and dirty.
     var editedSince=still&&_formEditSeq!==savedEdits;
@@ -2805,6 +2841,7 @@ function saveClient(onSuccess,allowDuplicate){
     toast(still?'Client saved!':('Saved '+(_auditName(data)||'that client')+'.'),'success');
   }).catch(function(e){
     _saveInFlight=false;
+    _lockFormWhileLoading(false);
     if(e&&e.status===409&&e.duplicateOf){
       // Same name and DOB can be two people, so the operator decides. The form is left as it is.
       if(!stillOnRef(savedRef)){toast('Not saved: '+e.message,'error',15000);return;}
@@ -2822,12 +2859,61 @@ function saveClient(onSuccess,allowDuplicate){
       return;
     }
     if(e&&e.status===404){
-      toast('This client no longer exists — it was deleted elsewhere. Your changes were NOT saved.','error',15000);
+      toast(e.message&&/deleted/i.test(e.message)?e.message+' Your changes were NOT saved.':'This client no longer exists — it was deleted elsewhere. Your changes were NOT saved.','error',15000);
       return;
     }
     toast('Could not save: '+((e&&e.message)||e),'error',10000);
   });
 }
+// ── Deleted clients (Settings) ──────────────────────────────────
+// Everyone sees the list; only an agent gets Restore and Delete permanently (the server checks too).
+function loadDeletedClients(){
+  var host=document.getElementById('deletedClientsList');if(!host)return Promise.resolve();
+  host.textContent='Loading…';
+  return fetch(API_BASE+'/health-clients-deleted',{headers:apiHeaders()})
+    .then(_apiOk).then(function(r){return r.json();})
+    .then(function(res){_renderDeletedClients(res&&res.clients||[],!!(res&&res.can_restore));})
+    .catch(function(e){host.textContent='Could not load deleted clients: '+((e&&e.message)||e);});
+}
+function _renderDeletedClients(list,canRestore){
+  var host=document.getElementById('deletedClientsList');if(!host)return;
+  if(!list.length){host.innerHTML='<p class="muted-note">No deleted clients.</p>';return;}
+  host.innerHTML='<table class="entity-table deleted-table"><thead><tr><th>Name</th><th>DOB</th><th>Deleted</th><th>By</th>'+(canRestore?'<th></th>':'')+'</tr></thead><tbody>'+
+    list.map(function(c){
+      var nm=[c.first_name,c.last_name].filter(Boolean).join(' ')||'(no name)';
+      return '<tr><td>'+escHtml(nm)+'</td><td>'+escHtml(_rvDate(String(c.dob||'').slice(0,10)))+'</td><td>'+escHtml(_rvStamp(c.deleted_at))+'</td><td>'+escHtml(c.deleted_by||'')+'</td>'+
+        (canRestore?'<td class="deleted-actions"><button type="button" class="btn btn-blue" data-restore="'+escHtml(c.id)+'">Restore</button> '+
+          '<button type="button" class="btn btn-red" data-purge="'+escHtml(c.id)+'" data-name="'+escHtml(nm)+'">Delete permanently</button></td>':'')+'</tr>';
+    }).join('')+'</tbody></table>';
+}
+function restoreDeletedClient(id){
+  return fetch(API_BASE+'/health-clients/'+encodeURIComponent(id)+'/restore',{method:'POST',headers:apiHeaders()})
+    .then(_apiOk).then(function(){toast('Restored. The client is back in the list.','success');loadClients();return loadDeletedClients();})
+    .catch(function(e){toast('Not restored: '+((e&&e.message)||e),'error',12000);});
+}
+// The button stays off until the name is typed exactly as shown.
+function openPurgeDialog(id,name){
+  var m=document.getElementById('purgeModal');if(!m)return;
+  var inp=document.getElementById('purgeName'),ok=document.getElementById('purgeOkBtn');
+  document.getElementById('purgeWho').textContent=name;
+  inp.value='';ok.disabled=true;
+  var norm=function(v){return String(v||'').trim().replace(/\s+/g,' ').toLowerCase();};
+  inp.oninput=function(){ok.disabled=norm(inp.value)!==norm(name);};
+  document.getElementById('purgeCancelBtn').onclick=function(){m.style.display='none';};
+  ok.onclick=function(){
+    ok.disabled=true;
+    fetch(API_BASE+'/health-clients/'+encodeURIComponent(id)+'/purge?confirm_name='+encodeURIComponent(inp.value.trim()),{method:'DELETE',headers:apiHeaders()})
+      .then(_apiOk).then(function(){m.style.display='none';toast('Deleted permanently.','success');loadDeletedClients();})
+      .catch(function(e){ok.disabled=false;toast('Not deleted: '+((e&&e.message)||e),'error',12000);});
+  };
+  m.style.display='flex';
+  try{inp.focus();}catch(e){}
+}
+document.addEventListener('click',function(e){
+  var t=e.target;if(!t||!t.closest)return;
+  var r=t.closest('[data-restore]');if(r){restoreDeletedClient(r.getAttribute('data-restore'));return;}
+  var p=t.closest('[data-purge]');if(p)openPurgeDialog(p.getAttribute('data-purge'),p.getAttribute('data-name'));
+});
 function deleteClient(){
   if(!editingId)return;
   // Pin the target before the dialog: Back reassigns editingId behind an open confirm, so reading it in
@@ -2837,7 +2923,7 @@ function deleteClient(){
   var name=c?((c.f_firstName||'')+' '+(c.f_lastName||'')).trim():'this client';
   // The version on screen now, before the dialog: anything saved since makes the delete a 409.
   var ver=_rowVersion||(c&&c.f_rowVersion);
-  showConfirm('Delete '+(name||'this client')+'? This cannot be undone.',function(){
+  showConfirm('Delete '+(name||'this client')+'?\n\nThey leave every list and report. An agent can restore them from Settings → Deleted clients.',function(){
     // The name was resolved above, while the record still exists; logged only once the delete succeeds.
     deleteClientAPI(id,ver).then(function(){
       addAuditEntry(name,'CLIENT RECORD DELETED by '+currentUserEmail(),id);
@@ -5243,9 +5329,10 @@ var _todos=[];
 function _taskToBody(t){
   return {
     id:t.dbId||undefined,
-    expected_version:t.dbId&&t.version?t.version:undefined,
+    expected_version:t.dbId?(t.rowVersion||t.version||undefined):undefined,
     text:t.task||'',
     done:t.done?1:0,
+    done_at:t.done?(t.doneAt||null):null,
     due:t.due||null,
     client:t.clientId?String(t.clientId):'',   // ID, not name — see above
     priority:t.priority||'normal',
@@ -5268,13 +5355,15 @@ function _saveTaskNow(t){
     .then(function(res){
       if(!t.dbId&&res&&res.id)t.dbId=res.id;
       if(res&&res.version)t.version=res.version;
+      if(res&&res.row_version)t.rowVersion=res.row_version;
       t._unsaved=false;
       return res;
     });
 }
-function deleteTaskAPI(dbId){
+function deleteTaskAPI(dbId,rowVersion){
   if(!dbId)return Promise.resolve();
-  return fetch(API_BASE+'/tasks/'+encodeURIComponent(dbId),{method:'DELETE',headers:apiHeaders()}).then(_apiOk);
+  var q=rowVersion?'?expected_version='+encodeURIComponent(rowVersion):'';
+  return fetch(API_BASE+'/tasks/'+encodeURIComponent(dbId)+q,{method:'DELETE',headers:apiHeaders()}).then(_apiOk);
 }
 function loadTasksAPI(){
   if(!_apiToken)return Promise.resolve();
@@ -5292,7 +5381,8 @@ function loadTasksAPI(){
           assignedTo:t.assigned_to||'',
           doneAt:t.done_at||'',
           created:t.created_at||'',
-          version:t.version||''
+          version:t.version||'',
+          rowVersion:t.row_version||''
         };
       });
       // Newest first, matching the order the unshift-based local list produced.
@@ -5366,10 +5456,11 @@ function deleteTodo(id){
   if(!t)return;
   showConfirm('Delete this task?',function(){
     // Remove locally only once the server has accepted it, or the task returns at the next load.
-    deleteTaskAPI(t.dbId).then(function(){
+    deleteTaskAPI(t.dbId,t.rowVersion).then(function(){
       _todos=_todos.filter(function(x){return x!==t;});
       renderTodos();
     }).catch(function(e){
+      if(e&&e.status===409){toast('That task was changed by someone else just now, so it was not deleted. The list has been reloaded.','error',12000);try{loadTasksAPI();}catch(_){}return;}
       toast('Could not delete that task: '+((e&&e.message)||e)+' — it is still there.','error',10000);
     });
   },{title:'Delete Task',okText:'Delete'});
@@ -5381,7 +5472,7 @@ function clearCompletedTodos(){
   if(!doneTasks.length){toast('No completed tasks to clear.','info');return;}
   showConfirm('Remove '+doneTasks.length+' completed task'+(doneTasks.length!==1?'s':'')+'?',function(){
     Promise.all(doneTasks.map(function(t){
-      return deleteTaskAPI(t.dbId).then(function(){return t;}).catch(function(){return null;});
+      return deleteTaskAPI(t.dbId,t.rowVersion).then(function(){return t;}).catch(function(){return null;});
     })).then(function(results){
       var removed=results.filter(Boolean);
       _todos=_todos.filter(function(x){return removed.indexOf(x)<0;});

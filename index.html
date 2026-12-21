@@ -141,6 +141,18 @@
         </div>
       </div>
     </div>
+    <div id="purgeModal" class="modal-backdrop" style="display:none;">
+      <div class="modal-card" style="max-width:440px;">
+        <div class="modal-title">Delete permanently</div>
+        <p style="font-size:13px;line-height:1.5;margin-bottom:10px;">This removes <b id="purgeWho"></b> and their plans, household, contact log and history from the CRM for good. It can't be undone here; backups keep a copy for their retention period. Their files are kept and listed in the audit log.</p>
+        <label for="purgeName" style="font-size:12px;">Type the client's full name to confirm</label>
+        <input id="purgeName" autocomplete="off" style="width:100%;margin:6px 0 14px;padding:6px 10px;border:1px solid #ccc;border-radius:4px;">
+        <div class="modal-actions">
+          <button type="button" class="btn" id="purgeCancelBtn">Cancel</button>
+          <button type="button" class="btn btn-red" id="purgeOkBtn" disabled>Delete permanently</button>
+        </div>
+      </div>
+    </div>
     <!-- CLIENTS VIEW — ported to entity-header + entity-table pattern from Home Care CRM -->
     <div id="viewDashboard" class="view-panel">
       <div class="topbar"><h2>Dashboard</h2></div>
@@ -937,6 +949,11 @@
       <div class="topbar"><h2>Settings</h2></div>
       <div style="padding:16px;">
         <div class="form-card">
+          <div class="form-section">
+            <div class="form-section-title">Deleted clients</div>
+            <p style="font-size:11px;color:#666;margin-bottom:10px;">Deleted clients are kept until an agent restores them or deletes them permanently.</p>
+            <div id="deletedClientsList"></div>
+          </div>
           <div class="form-section">
             <div class="form-section-title">Agents</div>
             <p style="font-size:11px;color:#666;margin-bottom:10px;">Manage agents that appear in dropdowns throughout the CRM.</p>

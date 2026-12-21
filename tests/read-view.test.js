@@ -196,3 +196,14 @@ test('a past plan names someone who has since left the household (Round A)', asy
   assert.ok(/Covers\s*Applicant, Zzkid/.test(plans[0]), 'the health plan names who it covers');
   assert.ok(!/Covers/.test(plans[1]), 'never-recorded coverage is not shown as "Nobody"');
 });
+
+test('the record view shows household History (Round B)', async () => {
+  const w = loadApp();
+  const row = JSON.parse(JSON.stringify(MASKED));
+  row.members[0].history = [{ changed_at: '2026-12-21T15:00:00Z', changed_by: 'agent@example.com', previous: { relation: 'Spouse', ssn_changed: true } }];
+  setup(w, () => resp(200, row));
+  w.editClient(7); await tick(); await tick();
+  const hh = w.document.getElementById('rv-household').textContent;
+  assert.match(hh, /Household history \(1\)/);
+  assert.match(hh, /Relation was Spouse; SSN changed/);
+});
