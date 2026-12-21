@@ -4,7 +4,18 @@
 // dob:'' and erased it. Running the same file twice also doubled every patient.
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { loadApp, resetStorage, confirmOk, stub, formDom } = require('./harness');
+const {loadApp, resetStorage, confirmOk, stub: stubBase, formDom} = require('./harness');
+// Stands in for a server without the whole-file check (the live one before Round D).
+const stub = (w, o) => {
+  if (o && o.fetch) {
+    const f = o.fetch;
+    o.fetch = (url, opts) => (/dry_run=1/.test(String(url)) && opts && opts.body === '[]'
+      ? Promise.resolve({ ok: false, status: 400, json: () => Promise.resolve({ error: 'Expected array of clients' }) })
+      : f(url, opts));
+  }
+  if (o && o._importBatch && !o._serverChecksImports) o._serverChecksImports = () => Promise.resolve(false);
+  return stubBase(w, o);
+};
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
 

@@ -218,3 +218,38 @@ test('a billing address is saved as [BILL], and one saved as [BILLING] reads as 
   const txt = w.document.getElementById('rv-contact').textContent;
   assert.ok(txt.includes('Billing address') && txt.includes('PO Box 9') && !txt.includes('[BILLING]'));
 });
+
+test('a moved person retyped as someone else needs "Yes, same person" before saving (Round D)', async () => {
+  const w = loadApp();
+  const calls = setup(w, V2);
+  await open(w);
+  click(w, menu(w, rows(w)[0]).querySelector('[data-member-move]'));
+  confirmOk(w);
+  w.document.getElementById('f_firstName').value = 'Zzkiddo';
+  const sent = [];
+  stub(w, { fetch: (url, o) => {
+    const b = JSON.parse(o.body); sent.push(b);
+    return sent.length === 1
+      ? resp(409, { error: 'Not saved: the first name on this application no longer match Zzkid Zztest, the household member being moved. Is it still the same person?', identity_mismatch: true })
+      : resp(201, { id: 99 });
+  } });
+  w.saveClient(); await tick(); await tick(); await tick();
+  assert.match(w.document.getElementById('confirmMessage').textContent, /no longer match Zzkid Zztest[\s\S]*start a separate new client instead/);
+  assert.strictEqual(sent[0].from_member.identity_confirmed, undefined);
+  confirmOk(w); await tick(); await tick(); await tick();
+  assert.strictEqual(sent.length, 2);
+  assert.strictEqual(sent[1].from_member.identity_confirmed, true);
+  assert.ok(calls.toasts.some((t) => /now has their own application/.test(t)));
+});
+
+test('a household member SSN that is not 9 digits stops the save, named by member (Round D)', async () => {
+  const w = loadApp();
+  const calls = setup(w, V2);
+  await open(w);
+  const ssn = rows(w)[1].querySelector('[data-field="ssn"]');
+  ssn.value = '900-55-555';
+  w.saveClient(); await tick(); await tick(); await tick();
+  assert.strictEqual(calls.posts.length, 0);
+  assert.ok(calls.toasts.some((t) => /Not saved: Household member 2 \(Zzspouse\) SSN must be 9 digits/.test(t)), calls.toasts.join(' | '));
+  assert.ok(!calls.toasts.join(' ').includes('900-55-555'));
+});

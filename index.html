@@ -5,7 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Liberty Bell Health — CRM</title>
 <script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@3.10.0/lib/msal-browser.min.js" integrity="sha384-yXVL3cgcbuPa1TOmTYdr5MVOeFWnnXoYXcSIPBJ4lrnGHn8EZrbyurhG/xZMygBB" crossorigin="anonymous"></script>
-<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js" integrity="sha384-vtjasyidUo0kW94K5MXDXntzOJpQgBKXmE7e2Ga4LG0skTTLeBi97eFAXsqewJjw" crossorigin="anonymous"></script>
+<!-- SheetJS 0.20.3 from cdn.sheetjs.com (the npm copy is outdated), kept here and pinned by hash. -->
+<script src="vendor/xlsx-0.20.3.full.min.js" integrity="sha384-EnyY0/GSHQGSxSgMwaIPzSESbqoOLSexfnSMN2AP+39Ckmn92stwABZynq1JyzdT"></script>
 <script src="https://js.monitor.azure.com/scripts/b/ai.2.min.js" crossorigin="anonymous"></script>
 <script type="text/javascript">
 /* Application Insights, initialised explicitly instead of through the loader snippet.
@@ -630,14 +631,14 @@
     <div id="viewRecord" class="view-panel" style="display:none;"></div>
 
     <div id="viewImport" class="view-panel" style="display:none;">
-      <div class="topbar"><h2>Import Clients from CSV</h2></div>
+      <div class="topbar"><h2>Import Clients</h2></div>
       <div style="padding:16px;">
         <div class="import-card">
-          <h3 style="margin-bottom:8px;">Upload your CSV file</h3>
-          <p style="font-size:12px;color:#666;margin-bottom:12px;">Export a CSV from your previous system (AgencyBloc) or Adobe Pro. The first row must be column headers.</p>
+          <h3 style="margin-bottom:8px;">Upload an Excel or CSV file</h3>
+          <p style="font-size:12px;color:#666;margin-bottom:12px;">One row per client; the first row must be the column headers. <a href="#" onclick="downloadImportTemplate();return false;" style="color:#1a6fc4;">Download the template (.xlsx)</a> &mdash; its columns match the CRM exactly. Format the SSN column as Text in Excel so it keeps every digit.</p>
           <p style="font-size:12px;color:#666;margin-bottom:12px;"><a href="#" onclick="showView('settings');return false;" style="color:#1a6fc4;">&#8592; Back to Settings</a></p>
-          <div class="drop-zone" onclick="document.getElementById('csvFile').click()">Click to select CSV file
-            <input type="file" id="csvFile" accept=".csv" style="display:none;" onchange="handleCSV(event)">
+          <div class="drop-zone" onclick="document.getElementById('csvFile').click()">Click to select an Excel (.xlsx) or CSV file
+            <input type="file" id="csvFile" accept=".xlsx,.xls,.csv" style="display:none;" onchange="handleCSV(event)">
           </div>
           <div id="csvFileProblems" role="alert" style="display:none;color:#b00;font-size:13px;margin-top:10px;white-space:pre-line;"></div>
           <div id="mappingSection" style="display:none;">
@@ -647,7 +648,7 @@
             <h3 style="margin:14px 0 6px;font-size:13px;">Preview &mdash; first 3 rows as they will be saved</h3>
             <div id="importPreview" style="overflow-x:auto;font-size:11px;margin-bottom:12px;"></div>
             <button class="btn btn-green" onclick="importClients()">Import Clients</button>
-            <span id="importStatus" style="margin-left:10px;font-size:12px;color:#28a745;"></span>
+            <span id="importStatus" style="margin-left:10px;font-size:12px;color:#28a745;white-space:pre-line;"></span>
           </div>
         </div>
       </div>

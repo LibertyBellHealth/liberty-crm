@@ -3,7 +3,18 @@
 // the operator chose to keep it. These pin the two places that choice is made.
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { loadApp, resetStorage, confirmOk, stub, formDom } = require('./harness');
+const { loadApp, resetStorage, confirmOk, stub: stubBase, formDom } = require('./harness');
+// These tests stand in for a server without the whole-file check (the live one before Round D):
+// it refuses the empty check, and the import goes ahead as before.
+const stub = (w, o) => {
+  if (o && o.fetch) {
+    const f = o.fetch;
+    o.fetch = (url, opts) => (/dry_run=1/.test(String(url)) && opts && opts.body === '[]'
+      ? Promise.resolve({ ok: false, status: 400, json: () => Promise.resolve({ error: 'Expected array of clients' }) })
+      : f(url, opts));
+  }
+  return stubBase(w, o);
+};
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
 const res = (status, body) => Promise.resolve({ ok: status < 300, status, json: () => Promise.resolve(body) });

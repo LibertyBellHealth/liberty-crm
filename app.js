@@ -636,6 +636,34 @@ function loadClients(){
 }
 // Reject on non-2xx. The backend's 500 body is valid JSON, so without this a failed save resolved
 // and took the success path. Surface the server's message when it sends one.
+// Same rules as the server (health-validate.js): the problem with one value, or null. Never echoes it.
+function _luhn(d){var s=0;for(var i=0;i<d.length;i++){var n=+d[d.length-1-i];if(i%2){n*=2;if(n>9)n-=9;}s+=n;}return s%10===0;}
+function _abaOk(d){var w=[3,7,1],s=0;for(var i=0;i<9;i++)s+=(+d[i])*w[i%3];return s%10===0;}
+var _SENSITIVE_RULES={
+  ssn:function(d){return /^\d{9}$/.test(d)&&!/^0{9}$/.test(d)?null:'must be 9 digits';},
+  card_number:function(d){return !/^\d{13,19}$/.test(d)?'must be 13 to 19 digits':_luhn(d)?null:'is not a valid card number (check the digits)';},
+  routing:function(d){return !/^\d{9}$/.test(d)?'must be 9 digits':_abaOk(d)?null:'is not a valid routing number (check the digits)';},
+  account_num:function(d){return /^\d{4,17}$/.test(d)?null:'must be 4 to 17 digits';}
+};
+function _sensitiveProblem(field,v){
+  if(v==null||String(v).trim()===''||/•/.test(String(v))||String(v).indexOf('enc:')===0)return null;
+  if(field==='card_exp'){var x=String(v).trim().match(/^(\d{1,2})\s*\/\s*(\d{2}|\d{4})$/);return x&&+x[1]>=1&&+x[1]<=12?null:'must be MM/YY';}
+  var rule=_SENSITIVE_RULES[field];
+  return rule?rule(String(v).replace(/[\s-]/g,'')):null;
+}
+var _SENSITIVE_FORM=[['f_ssn','ssn','SSN'],['f_cardNumber','card_number','Card number'],['f_cardExp','card_exp','Card expiration'],
+  ['f_routing','routing','Routing number'],['f_account','account_num','Account number']];
+// The problems on a form before saving, as text, or ''.
+function _formNumberProblems(data){
+  var out=[];
+  _SENSITIVE_FORM.forEach(function(f){var p=_sensitiveProblem(f[1],data[f[0]]);if(p)out.push(f[2]+' '+p);});
+  ((data._records&&data._records.members)||[]).forEach(function(m,i){
+    var p=_sensitiveProblem('ssn',m&&m.ssn);if(p)out.push('Household member '+(i+1)+(m.first_name?' ('+m.first_name+')':'')+' SSN '+p);
+  });
+  return out.join('; ');
+}
+// No answer came back (connection dropped, gateway timeout): the request may or may not have landed.
+function _lostAnswer(e){return !!e&&(!e.status||e.status===502||e.status===504);}
 function _apiOk(r){
   if(r.ok)return r;
   return r.json().catch(function(){return null;}).then(function(body){
@@ -650,6 +678,7 @@ function _apiOk(r){
     if(body&&Array.isArray(body.duplicates))err.duplicates=body.duplicates;
     if(body&&Array.isArray(body.row_errors))err.rowErrors=body.row_errors;
     if(body&&body.conflicts&&typeof body.conflicts==='object')err.conflicts=body.conflicts;
+    if(body&&body.identity_mismatch)err.identityMismatch=true;
     throw err;
   });
 }
@@ -661,7 +690,10 @@ function saveClientAPI(data,id,allowDuplicate){
   if(id&&_rowVersion)body.expected_version=_rowVersion;
   if(data._records){body.plans=data._records.plans;body.members=data._records.members;}
   if(!id&&data._opId)body.op_id=data._opId;
-  if(!id&&_moveFrom)body.from_member={client_id:_moveFrom.client_id,member_id:_moveFrom.member_id,expected_version:_moveFrom.expected_version};
+  if(!id&&_moveFrom){
+    body.from_member={client_id:_moveFrom.client_id,member_id:_moveFrom.member_id,expected_version:_moveFrom.expected_version};
+    if(_moveFrom.identity_confirmed)body.from_member.identity_confirmed=true;
+  }
   return fetch(API_BASE+'/health-clients',{method:'POST',headers:apiHeaders(),body:JSON.stringify(body)})
     .then(_apiOk).then(function(r){return r.json();});
 }
@@ -2811,6 +2843,8 @@ function saveClient(onSuccess,allowDuplicate){
     if(recs.error){toast(recs.error,'error',12000);return;}
     data._records=recs;
   }
+  var numProblems=_formNumberProblems(data);
+  if(numProblems){toast('Not saved: '+numProblems+'.','error',15000);return;}
   if(isNew){if(!_createOpId)_createOpId=_newOpId();data._opId=_createOpId;}
   // Pin the record this save is for: editingId can change while the request is in flight.
   var savedId=editingId, savedRef=recordRef(), savedEdits=_formEditSeq;
@@ -2876,6 +2910,13 @@ function saveClient(onSuccess,allowDuplicate){
          extraText:'Open existing record',extraClass:'btn-blue',onExtra:function(){editClient(dupId);}});
       return;
     }
+    if(e&&e.status===409&&e.identityMismatch&&moving&&_moveFrom===moving&&stillOnRef(savedRef)){
+      // The SSN moves with the person: a form retyped as someone else needs a yes first.
+      showConfirm(e.message+'\n\nIf it is the same person (a corrected name or birthday), save. If not, cancel and start a separate new client instead.',
+        function(){moving.identity_confirmed=true;saveClient(onSuccess,allowDuplicate);},
+        {title:'Same person?',danger:false,okText:'Yes, same person'});
+      return;
+    }
     if(e&&e.status===409){
       // Someone else saved first. Do NOT clear the dirty flag, reload or navigate: the user's edit is still
       // on screen. Long toast because this needs a decision.
@@ -2884,6 +2925,12 @@ function saveClient(onSuccess,allowDuplicate){
     }
     if(e&&e.status===404){
       toast(e.message&&/deleted/i.test(e.message)?e.message+' Your changes were NOT saved.':'This client no longer exists — it was deleted elsewhere. Your changes were NOT saved.','error',15000);
+      return;
+    }
+    if(_lostAnswer(e)){
+      // The save may have gone in. A new client keeps its save id, so saving again can't make a copy.
+      toast(isNew?'We could not confirm the save (no answer came back). Your entries are still on screen: click Save again. It is safe, it won\'t make a second copy.'
+        :'We could not confirm the save (no answer came back). Your changes are still on screen: click Save again. If the first save did go in, you\'ll be told the record changed; reopen it to check.','error',20000);
       return;
     }
     toast('Could not save: '+((e&&e.message)||e),'error',10000);
@@ -4091,7 +4138,7 @@ var CRM_IMPORT_FIELDS=[
   {key:'f_firstName',label:'First Name'},{key:'f_lastName',label:'Last Name'},
   {key:'f_dob',label:'Date of Birth',date:true},{key:'f_gender',label:'Gender'},
   // Maps to the full, encrypted ssn column.
-  {key:'f_ssn',label:'SSN'},
+  {key:'f_ssn',label:'SSN',check:'ssn'},
   {key:'f_phone',label:'Phone'},{key:'f_email',label:'Email'},{key:'f_resAddress',label:'Address'},
   {key:'f_resCity',label:'City'},{key:'f_resSt',label:'State'},{key:'f_resZip',label:'Zip'},
   {key:'f_planName',label:'Plan Name'},{key:'f_planCarrier',label:'Carrier'},{key:'f_planType',label:'Plan Type'},{key:'f_premium',label:'Premium'},
@@ -4291,15 +4338,64 @@ function renderImportPreview(){
   });
   table.appendChild(tb);host.appendChild(table);
 }
+// An Excel file as {headers, rows, problems}, like parseCSV. First sheet only; each row keeps its sheet
+// row number (_line). Cells are read as shown, dates as YYYY-MM-DD.
+function parseWorkbook(buf){
+  var X=window.XLSX;
+  if(!X)return {headers:[],rows:[],problems:[{line:1,msg:'the Excel reader did not load. Reload the page, or save the file as CSV.'}]};
+  // .xlsx is a zip (PK), old .xls an OLE file; anything else would be read as plain text.
+  var b=buf||[],zip=b[0]===0x50&&b[1]===0x4b,ole=b[0]===0xd0&&b[1]===0xcf&&b[2]===0x11&&b[3]===0xe0;
+  if(!zip&&!ole)return {headers:[],rows:[],problems:[{line:1,msg:'this is not an Excel workbook. Open it in Excel and save it as .xlsx, or as CSV.'}]};
+  var wb;
+  try{wb=X.read(buf,{type:'array',cellNF:true});}
+  catch(e){return {headers:[],rows:[],problems:[{line:1,msg:'this file could not be opened as an Excel workbook'}]};}
+  var ws=wb.Sheets[wb.SheetNames[0]];
+  // A date cell is a day count: written out as YYYY-MM-DD, never as shown ("1/2/80") and never through a time zone.
+  if(ws)Object.keys(ws).forEach(function(k){
+    var c=ws[k];if(k.charAt(0)==='!'||!c||c.t!=='n'||!c.z||!X.SSF.is_date(c.z))return;
+    var p=X.SSF.parse_date_code(c.v);
+    if(p)c.w=p.y+'-'+('0'+p.m).slice(-2)+'-'+('0'+p.d).slice(-2);
+  });
+  var grid=ws?X.utils.sheet_to_json(ws,{header:1,raw:false,defval:'',blankrows:true,dateNF:'yyyy-mm-dd'}):[];
+  var problems=[];
+  var hi=0;while(hi<grid.length&&!grid[hi].some(function(c){return String(c).trim();}))hi++;
+  var headers=(grid[hi]||[]).map(function(h){return String(h).trim();});
+  var seen={};
+  headers.forEach(function(h,i){
+    if(!h&&grid.slice(hi+1).some(function(r){return String(r[i]==null?'':r[i]).trim();}))problems.push({line:hi+1,msg:'column '+(i+1)+' has values but no header'});
+    else if(h&&seen[h])problems.push({line:hi+1,msg:'the header "'+h+'" appears twice'});
+    seen[h]=true;
+  });
+  var rows=[];
+  for(var r=hi+1;r<grid.length;r++){
+    var cells=grid[r]||[];
+    if(!cells.some(function(c){return String(c).trim();}))continue;
+    var o={};headers.forEach(function(h,i){if(h)o[h]=String(cells[i]==null?'':cells[i]).trim();});
+    Object.defineProperty(o,'_line',{value:r+1});
+    rows.push(o);
+  }
+  if(wb.SheetNames.length>1)rows._note='Only the first sheet ("'+wb.SheetNames[0]+'") was read.';
+  return {headers:headers.filter(Boolean),rows:rows,problems:problems};
+}
+// The fixed column list as an empty Excel file. Its headers map themselves exactly.
+function downloadImportTemplate(){
+  var X=window.XLSX;
+  if(!X){toast('The Excel writer did not load. Reload the page and try again.','error');return;}
+  var ws=X.utils.aoa_to_sheet([CRM_IMPORT_FIELDS.map(function(f){return f.label;})]);
+  ws['!cols']=CRM_IMPORT_FIELDS.map(function(f){return {wch:Math.max(12,f.label.length+2)};});
+  var wb=X.utils.book_new();X.utils.book_append_sheet(wb,ws,'Clients');
+  X.writeFile(wb,'health-crm-import-template.xlsx');
+}
 function handleCSV(event){
   var file=event.target.files[0];if(!file)return;
   // Cleared so choosing the same file again, once fixed, still triggers a read.
   try{event.target.value='';}catch(e){}
   var probBox=document.getElementById('csvFileProblems');
   if(probBox){probBox.style.display='none';probBox.textContent='';}
+  var excel=/\.(xlsx|xls)$/i.test(file.name||'');
   var reader=new FileReader();
   reader.onload=function(e){
-    var parsed=parseCSV(e.target.result);
+    var parsed=excel?parseWorkbook(new Uint8Array(e.target.result)):parseCSV(e.target.result);
     _importFailedRows=[];_importFailedMapping=null;
     var st=document.getElementById('importStatus');
     if(st){st.innerHTML='';st.textContent='';}
@@ -4309,18 +4405,19 @@ function handleCSV(event){
       // Shown under the upload box: the import status sits in the mapping section, which stays hidden.
       var list=parsed.problems.slice(0,15).map(function(p){return '\u2022 Line '+p.line+': '+p.msg;}).join('\n');
       var more=parsed.problems.length>15?'\n\u2026 and '+(parsed.problems.length-15)+' more':'';
-      var text='This file looks damaged, so nothing was imported from it. Fix these lines in Excel, save it again as CSV, and choose it again:\n'+list+more;
+      var text='This file looks damaged, so nothing was imported from it. Fix these lines in Excel, save it, and choose it again:\n'+list+more;
       if(probBox){probBox.textContent=text;probBox.style.display='block';}
       toast('This file looks damaged. The lines to fix are listed under the upload box.','error',15000);
       return;
     }
     csvHeaders=parsed.headers;csvData=parsed.rows;
     if(!csvHeaders.length){toast('That file had no readable rows.','error');return;}
+    if(parsed.rows._note)toast(parsed.rows._note,'info',10000);
     renderCsvMapping(csvHeaders);
     document.getElementById('mappingSection').style.display='block';
   };
   reader.onerror=function(){toast('Could not read that file.','error');};
-  reader.readAsText(file);
+  if(excel)reader.readAsArrayBuffer(file);else reader.readAsText(file);
 }
 var IMPORT_BATCH_SIZE=500;      // the server's documented per-batch limit
 var _importFailedRows=[];       // rows from batches that rolled back, so they can be retried
@@ -4337,11 +4434,11 @@ function _sha256Hex(text){
     return Array.prototype.map.call(new Uint8Array(buf),function(b){return ('0'+b.toString(16)).slice(-2);}).join('');
   },function(){return null;});
 }
-function _importBatch(rows,mapping,allowDuplicates){
+function _importBatch(rows,mapping,allowDuplicates,dryRun){
   var payload=rows.map(function(r){return clientToDbRow(_importRowToData(r,mapping));});
   var body=JSON.stringify(payload);
   return _sha256Hex((allowDuplicates?'dup:':'')+body).then(function(id){
-    var q=[];if(allowDuplicates)q.push('allow_duplicates=1');if(id)q.push('batch_id='+id);
+    var q=[];if(dryRun)q.push('dry_run=1');if(allowDuplicates)q.push('allow_duplicates=1');if(id)q.push('batch_id='+id);
     return fetch(API_BASE+'/health-clients/bulk'+(q.length?'?'+q.join('&'):''),{method:'POST',headers:apiHeaders(),body:body});
   }).then(_apiOk).then(function(r){return r.json();});
 }
@@ -4399,6 +4496,17 @@ function importClients(){
     say('Nothing was imported. These dates could not be read (use MM/DD/YYYY or YYYY-MM-DD): '+bad.join('; ')+'.');
     return;
   }
+  // SSNs Excel turned into numbers (1.23E+08) or stripped of a leading zero. Lines only, never the values.
+  var badNum=[];
+  CRM_IMPORT_FIELDS.forEach(function(f){
+    if(!f.check||!mapping[f.key])return;
+    var hit=rows.filter(function(r){return _sensitiveProblem(f.check,r[mapping[f.key]]);});
+    if(hit.length)badNum.push(f.label+' '+_sensitiveProblem(f.check,hit[0][mapping[f.key]])+' on '+_lineList(hit.map(_rowLine)));
+  });
+  if(badNum.length){
+    say('Nothing was imported. '+badNum.join('; ')+'. In Excel, format the column as Text and retype those values, or use the template.');
+    return;
+  }
   if(st){st.style.color='';st.textContent='Checking for patients already in the CRM\u2026';}
   _fetchImportRoster().then(function(existing){
     if(st)st.textContent='';
@@ -4443,15 +4551,52 @@ function retryFailedImportRows(){
   _importFailedRows=[];
   _doImportClients(rows,mapping,_importFailedAllowDup);   // as confirmed, not whatever is on screen now
 }
+// Whether this server checks a file without writing (an older one refuses the empty check, writing nothing).
+function _serverChecksImports(){
+  return fetch(API_BASE+'/health-clients/bulk?dry_run=1',{method:'POST',headers:apiHeaders(),body:'[]'})
+    .then(function(r){return r.ok?r.json().then(function(b){return !!(b&&b.dry_run);},function(){return false;}):false;});
+}
+// Every batch is checked by the server before any is written: problems come back by file line.
+function _checkWholeImport(batches,mapping,allowDuplicates){
+  var problems=[];
+  return batches.reduce(function(chain,b){
+    return chain.then(function(){
+      return _importBatch(b.rows,mapping,allowDuplicates,true).then(function(res){
+        if(res&&res.duplicates&&res.duplicates.length&&!allowDuplicates)
+          problems.push('Already in the CRM or repeated in this file: '+_lineList(res.duplicates.map(function(d){return _rowLine(b.rows[d.index])||(b.start+d.index+2);}))+'.');
+      },function(e){
+        if(e&&e.rowErrors&&e.rowErrors.length)e.rowErrors.forEach(function(x){
+          problems.push('Line '+(_rowLine(b.rows[x.index])||(b.start+x.index+2))+': '+(x.field?x.field+' ':'')+x.msg);});
+        else throw e;
+      });
+    });
+  },Promise.resolve()).then(function(){return problems;});
+}
 function _doImportClients(rows,mapping,allowDuplicates){
   var el=document.getElementById('importStatus');
-  var total=rows.length,imported=0,failures=[],earlier=0;
+  var total=rows.length;
   _importFailedRows=[];_importFailedMapping=mapping;_importFailedAllowDup=!!allowDuplicates;
   var batches=[];
   for(var i=0;i<total;i+=IMPORT_BATCH_SIZE)batches.push({start:i,rows:rows.slice(i,i+IMPORT_BATCH_SIZE)});
+  var stop=function(text){if(el){el.innerHTML='';el.style.color='#b00';el.textContent=text;}toast('Nothing was imported.','error',15000);};
+  if(el){el.style.color='';el.textContent='Checking all '+total+' rows before importing\u2026';}
+  _serverChecksImports().then(function(has){
+    if(!has)return _writeImport(batches,mapping,allowDuplicates,total);
+    return _checkWholeImport(batches,mapping,allowDuplicates).then(function(problems){
+      if(!problems.length)return _writeImport(batches,mapping,allowDuplicates,total);
+      stop('Nothing was imported. Fix these in the file and choose it again:\n'+problems.slice(0,30).join('\n')+
+        (problems.length>30?'\n\u2026 and '+(problems.length-30)+' more':''));
+    });
+  }).catch(function(e){
+    stop('Nothing was imported: the file could not be checked ('+((e&&e.message)||'network error')+'). Try again.');
+  });
+}
+function _writeImport(batches,mapping,allowDuplicates,total){
+  var el=document.getElementById('importStatus');
+  var imported=0,failures=[],earlier=0,lost=0;
   // Sequential, not Promise.all: batches share one connection pool, and a failure part-way
   // through should not be racing the batches behind it.
-  batches.reduce(function(chain,b){
+  return batches.reduce(function(chain,b){
     return chain.then(function(){
       if(el)el.textContent='Importing '+(b.start+1)+'\u2013'+(b.start+b.rows.length)+' of '+total+'\u2026';
       return _importBatch(b.rows,mapping,allowDuplicates).then(function(res){
@@ -4464,6 +4609,8 @@ function _doImportClients(rows,mapping,allowDuplicates){
           return 'Line '+(_rowLine(b.rows[x.index])||(b.start+x.index+2))+': '+(x.field?x.field+' ':'')+x.msg;}).join('; ')+(e.rowErrors.length>10?'; …':'')+'.';
         if(e&&e.duplicates&&e.duplicates.length)msg+=' Duplicates: '+_lineList(e.duplicates.map(function(d){return _rowLine(b.rows[d.index])||(b.start+d.index+2);}))+
           '. Remove them from the file, or re-import choosing "Import all anyway".';
+        // No answer: the batch may have gone in. Sending it again is safe (the server knows its id).
+        if(_lostAnswer(e)){lost+=b.rows.length;msg='We could not confirm these went in (no answer came back). Retrying is safe: rows that already went in are recognized and not added twice.';}
         failures.push({lines:b.rows.map(function(r,k){return _rowLine(r)||(b.start+k+2);}),error:msg});
         _importFailedRows=_importFailedRows.concat(b.rows);
       });
@@ -4474,19 +4621,19 @@ function _doImportClients(rows,mapping,allowDuplicates){
     // Batches the server already had (an earlier attempt that did go in) count as done, not new.
     var fresh=imported-earlier;
     var earlierNote=earlier?(' '+earlier+' had already gone in on an earlier attempt and were not added again.'):'';
-    try{logActivity('import',fresh+' of '+total+' client records imported from CSV by '+currentUserEmail()+(earlier?(' ('+earlier+' already imported earlier)'):''));}catch(e){}
+    try{logActivity('import',fresh+' of '+total+' client records imported from a file by '+currentUserEmail()+(earlier?(' ('+earlier+' already imported earlier)'):''));}catch(e){}
     if(el){
       el.innerHTML='';
       if(failures.length){
         var ranges=failures.map(function(f){return _lineList(f.lines);}).join('; ');
         el.style.color='#b00';
-        el.textContent='Imported '+fresh+' of '+total+'.'+earlierNote+' NOT imported: '+ranges+' \u2014 '+failures[0].error;
+        el.textContent='Imported '+fresh+' of '+total+'.'+earlierNote+(lost===_importFailedRows.length?' Not confirmed: ':' NOT imported: ')+ranges+' \u2014 '+failures[0].error;
         var btn=document.createElement('button');
         btn.className='btn btn-blue';btn.style.marginLeft='8px';
-        btn.textContent='Retry '+_importFailedRows.length+' failed row'+(_importFailedRows.length===1?'':'s');
+        btn.textContent='Retry '+_importFailedRows.length+' row'+(_importFailedRows.length===1?'':'s');
         btn.onclick=retryFailedImportRows;
         el.appendChild(btn);
-        toast(_importFailedRows.length+' row'+(_importFailedRows.length===1?'':'s')+' did not import.','error');
+        toast(_importFailedRows.length+' row'+(_importFailedRows.length===1?'':'s')+(lost===_importFailedRows.length?' not confirmed. Retrying is safe.':' did not import.'),'error');
       }else{
         el.style.color='#28a745';
         el.textContent='Imported '+fresh+' client'+(fresh===1?'':'s')+'.'+earlierNote;
@@ -5194,6 +5341,14 @@ function renderClientDocs(clientId,docs){
   if(_docUploadFailed[clientId]){document.getElementById('docUploadStatus').textContent=_docUploadFailed[clientId];delete _docUploadFailed[clientId];}
 }
 var _docUploadFailed={};
+// One id per picked file, kept across retries, so a file that went in without an answer isn't stored twice.
+var _uploadIds=typeof WeakMap==='function'?new WeakMap():null;
+function _uploadIdFor(file){
+  if(!_uploadIds)return '';
+  var id=_uploadIds.get(file);
+  if(!id){id='u'+_newOpId().replace(/[^A-Za-z0-9]/g,'').slice(0,40);_uploadIds.set(file,id);}
+  return id;
+}
 function uploadClientDoc(clientId){
   // The upload box must belong to the record on screen, never one left over from before.
   if(!editingId||!stillOnRecord(clientId)){toast('Open the client first, then upload.','error');return;}
@@ -5207,16 +5362,20 @@ function uploadClientDoc(clientId){
     fd.append('file',file);
     fd.append('clientType','health');
     fd.append('clientId',clientId);
+    var uid=_uploadIdFor(file);if(uid)fd.append('uploadId',uid);
     // Resolve to a per-file verdict rather than letting one rejection abandon the whole batch —
     // with Promise.all a single failure hid the fate of every other file in the selection.
     return fetch(API_BASE+'/documents',{method:'POST',headers:authUploadHeaders(),body:fd})
       .then(function(r){
-        if(r.ok)return {ok:true,name:file.name};
+        if(r.ok)return r.json().catch(function(){return null;}).then(function(b){
+          var u=b&&b.uploaded&&b.uploaded[0];
+          return {ok:true,name:file.name,existing:!!(u&&u.existing)};
+        });
         return r.json().catch(function(){return null;}).then(function(b){
-          return {ok:false,name:file.name,msg:(b&&b.error)||('HTTP '+r.status)};
+          return {ok:false,name:file.name,msg:(b&&b.error)||('HTTP '+r.status),lost:r.status===502||r.status===504};
         });
       })
-      .catch(function(e){return {ok:false,name:file.name,msg:(e&&e.message)||'network error'};});
+      .catch(function(e){return {ok:false,name:file.name,msg:(e&&e.message)||'network error',lost:true};});
   });
   Promise.all(promises)
   .then(function(results){
@@ -5231,12 +5390,17 @@ function uploadClientDoc(clientId){
     if(failed.length){
       // Leave the file input populated. Clearing it is the app's only "done" signal, and the agent
       // needs to see which files still have to go up.
-      var msg='NOT saved: '+failed.map(function(f){return f.name;}).join(', ')+' — please upload again.';
+      var lost=failed.filter(function(f){return f.lost;}),refused=failed.filter(function(f){return !f.lost;});
+      var msg=(refused.length?'NOT saved: '+refused.map(function(f){return f.name;}).join(', ')+' — please upload again. ':'')+
+        (lost.length?'Not confirmed: '+lost.map(function(f){return f.name;}).join(', ')+' — click Upload again; it is safe, a file that went in won\'t be stored twice.':'');
       if(stillOpen){status.textContent=msg;if(okCount)_docUploadFailed[clientId]=msg;}
-      toast('Upload failed: '+failed.map(function(f){return f.name;}).join(', ')+
-        ' ('+failed[0].msg+'). '+(failed.length===results.length?'Nothing was saved.':'The rest were saved.'),'error',15000);
+      toast((refused.length?'Upload failed: '+refused.map(function(f){return f.name;}).join(', ')+' ('+refused[0].msg+'). ':'')+
+        (lost.length?'We could not confirm '+lost.map(function(f){return f.name;}).join(', ')+' (no answer came back); upload again, it is safe. ':'')+
+        (okCount?'The rest were saved.':''),'error',15000);
     } else if(stillOpen){
       status.textContent='';input.value='';
+      var again=results.filter(function(x){return x.existing;});
+      if(again.length)toast(again.map(function(x){return x.name;}).join(', ')+' had already been uploaded (the first answer was lost) and was not stored twice.','info',10000);
     }
     if(okCount&&stillOpen)loadClientDocs(clientId);
   });

@@ -12,7 +12,18 @@
 // clientToDbRow has no key for — so it was silently discarded.
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { loadApp, resetStorage, confirmOk, stub } = require('./harness');
+const { loadApp, resetStorage, confirmOk, stub: stubBase } = require('./harness');
+// These tests stand in for a server without the whole-file check (the live one before Round D):
+// it refuses the empty check, and the import goes ahead as before.
+const stub = (w, o) => {
+  if (o && o.fetch) {
+    const f = o.fetch;
+    o.fetch = (url, opts) => (/dry_run=1/.test(String(url)) && opts && opts.body === '[]'
+      ? Promise.resolve({ ok: false, status: 400, json: () => Promise.resolve({ error: 'Expected array of clients' }) })
+      : f(url, opts));
+  }
+  return stubBase(w, o);
+};
 
 function app() {
   const w = loadApp();
