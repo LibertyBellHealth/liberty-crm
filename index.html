@@ -402,7 +402,7 @@
               <div class="field"><label>Weight</label><input id="f_weight" placeholder="lbs"></div>
               <div class="field"><label>DOB</label><input type="date" id="f_dob" onchange="calcAge()" autocomplete="off" data-lpignore="true" data-1p-ignore></div>
               <div class="field"><label>Age</label><input id="f_age" readonly style="background:#f9f9f9;"></div>
-              <div class="field"><label>SSN</label>
+              <div class="field"><label>SSN <button type="button" class="secret-show" data-show="f_ssn">Show</button></label>
                 <input id="f_ssn" type="password" placeholder="XXX-XX-XXXX" oninput="formatSSN(this)" onfocus="focusReveal(this)" onblur="blurReveal(this)" maxlength="11" autocomplete="off" data-lpignore="true" data-1p-ignore>
               </div>
               <div class="field"><label>Insured</label><select id="f_insured"><option></option><option>Yes</option><option>No</option><option>CHIP</option></select></div>
@@ -479,20 +479,20 @@
             <div class="fg" style="grid-template-columns:1.8fr 0.9fr 1fr 1fr 1.3fr;gap:8px;margin-bottom:8px;">
               <div class="field"><label>Name of Financial Institution</label><input id="f_bankName"></div>
               <div class="field"><label>Account Type</label><select id="f_accountType"><option></option><option>Checking</option><option>Savings</option></select></div>
-              <div class="field"><label>Routing Number</label>
+              <div class="field"><label>Routing Number <button type="button" class="secret-show" data-show="f_routing">Show</button></label>
                 <div class="reveal-wrap"><input id="f_routing" type="password" placeholder="9-digit routing #" maxlength="9" oninput="lookupBankFromRouting(this.value)" onfocus="focusReveal(this)" onblur="blurReveal(this)" autocomplete="off" data-lpignore="true" data-1p-ignore><button class="icon-btn" onclick="copyField('f_routing',this)" title="Copy" type="button"><svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
               </div>
-              <div class="field"><label>Account Number</label>
+              <div class="field"><label>Account Number <button type="button" class="secret-show" data-show="f_account">Show</button></label>
                 <div class="reveal-wrap"><input id="f_account" type="password" onfocus="focusReveal(this)" onblur="blurReveal(this)" autocomplete="off" data-lpignore="true" data-1p-ignore><button class="icon-btn" onclick="copyField('f_account',this)" title="Copy" type="button"><svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
               </div>
               <div class="field"><label>Primary Name on Account</label><input id="f_accountName" autocomplete="off" data-lpignore="true" data-1p-ignore></div>
             </div>
             <div class="fg" style="grid-template-columns:0.8fr 1.6fr 0.6fr 0.5fr;gap:8px;">
               <div class="field"><label>Card Type</label><select id="f_cardType"><option></option><option>Visa</option><option>Mastercard</option><option>Amex</option><option>Discover</option></select></div>
-              <div class="field"><label>Card Number</label>
+              <div class="field"><label>Card Number <button type="button" class="secret-show" data-show="f_cardNumber">Show</button></label>
                 <div class="reveal-wrap"><input id="f_cardNumber" type="password" placeholder="1234 5678 9012 3456" maxlength="23" oninput="formatCardNumber(this);autoDetectCardType(this)" onfocus="focusReveal(this)" onblur="blurReveal(this)" autocomplete="off" data-lpignore="true" data-1p-ignore><button class="icon-btn" onclick="copyField('f_cardNumber',this)" title="Copy" type="button"><svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
               </div>
-              <div class="field"><label>Exp (MM/YY)</label>
+              <div class="field"><label>Exp (MM/YY) <button type="button" class="secret-show" data-show="f_cardExp">Show</button></label>
                 <div class="reveal-wrap"><input id="f_cardExp" type="password" placeholder="MM/YY" maxlength="7" oninput="formatCardExp(this)" onfocus="focusReveal(this)" onblur="blurReveal(this)" autocomplete="off" data-lpignore="true" data-1p-ignore><button class="icon-btn" onclick="copyField('f_cardExp',this)" title="Copy" type="button"><svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
               </div>
             </div>
@@ -617,7 +617,7 @@
                 <div id="appTrackNote" style="font-size:11px;color:#666;margin-top:3px;"></div>
               </div>
               <div class="field"><label>Renewed</label><select id="f_renewed"><option></option><option>2026 Renewed</option><option>Not Renewed</option></select></div>
-              <div class="field"><label>Mother's Maiden Name</label><input id="f_mothersMaiden" type="password" maxlength="100" onfocus="focusReveal(this)" onblur="blurReveal(this)" autocomplete="off" data-lpignore="true" data-1p-ignore></div>
+              <div class="field"><label>Mother's Maiden Name <button type="button" class="secret-show" data-show="f_mothersMaiden">Show</button></label><input id="f_mothersMaiden" type="password" maxlength="100" onfocus="focusReveal(this)" onblur="blurReveal(this)" autocomplete="off" data-lpignore="true" data-1p-ignore></div>
             </div>
           </div>
 
