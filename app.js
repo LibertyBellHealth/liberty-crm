@@ -4221,6 +4221,45 @@ var CRM_IMPORT_FIELDS=[
   {key:'f_healthEffective',label:'Health Effective',date:true},{key:'f_totalMonthly',label:'Total Monthly'},
   {key:'f_medicareNum',label:'Medicare #'},{key:'f_medicaid',label:'Medicaid #'},{key:'f_notes',label:'Notes'}
 ];
+// The full application, as tools/applications_to_spreadsheet.py writes it. Matched by exact column name
+// only, and only in a file with its "Application file" column.
+var _FULL_APP_MARK='Application file';
+var _FULL_APP_ANCIL=['Dental','Vision','Combo','Accident','Critical Illness'];
+var CRM_FULL_APP_FIELDS=(function(){
+  var L=[];
+  var add=function(key,label,o){L.push(Object.assign({key:key,label:label},o||{}));};
+  [['f_mi','Middle Initial'],['f_marital','Married'],['f_tobacco','Tobacco'],['f_height','Height'],['f_weight','Weight'],['f_insured','Insured'],
+   ['f_altPhone','Alt Phone'],['f_email2','Email 2'],['f_resCounty','County'],['f_billAddress','Second Address'],['f_billCity','Second City'],
+   ['f_billSt','Second State'],['f_billZip','Second Zip'],['f_billCounty','Second County'],['f_addressPurpose','Second Address Is For'],
+   ['f_type','Network'],['f_level','Level'],['f_deductible','Deductible'],['f_comoop','Max Out of Pocket'],['f_totalPremium','Total Premium'],
+   ['f_appFee','App Fee'],['f_totalFirstMonth','Total First Month'],['f_medicareA','Medicare Part A'],['f_medicareB','Medicare Part B'],
+   ['f_primaryEmployer','Primary Employer'],['f_primaryIncome','Primary Income'],['f_spouseEmployer','Spouse Employer'],['f_spouseIncome','Spouse Income'],
+   ['f_otherIncome1','Other Income 1'],['f_otherIncomeAmt1','Other Income 1 Amount'],['f_otherIncome2','Other Income 2'],['f_otherIncomeAmt2','Other Income 2 Amount'],
+   ['f_otherIncome3','Other Income 3'],['f_otherIncomeAmt3','Other Income 3 Amount'],['f_totalIncome','Total Income'],
+   ['f_bankName','Bank Name'],['f_accountType','Account Type'],['f_accountName','Name on Account'],['f_cardType','Card Type'],
+   ['f_submittedBy','Submitted By'],['f_mothersMaiden',"Mother's Maiden Name"]].forEach(function(x){add(x[0],x[1]);});
+  add('f_routing','Routing Number',{check:'routing'});add('f_account','Account Number',{check:'account_num'});
+  add('f_cardNumber','Card Number',{check:'card_number'});add('f_cardExp','Card Expiration',{check:'card_exp'});
+  add('f_waiveDental','Waive Dental',{yes:true});
+  [['f_healthPayDate','Health Pay Date'],['f_date','Application Date'],['f_ancilPayDate','Ancillary Pay Date'],['f_ancilEffective','Ancillary Effective'],
+   ['f_dentalPayDate','Dental Pay Date'],['f_dentalEffective','Dental Effective']].forEach(function(x){add(x[0],x[1],{date:true});});
+  _FULL_APP_ANCIL.forEach(function(t){add('a_'+t+'_planName',t+' Plan',{ancil:t,prop:'planName'});add('a_'+t+'_premium',t+' Premium',{ancil:t,prop:'premium'});});
+  for(var n=2;n<=8;n++)[['firstName','First Name'],['mi','Middle Initial'],['lastName','Last Name'],['relation','Relation'],['gender','Gender'],
+    ['dob','Date of Birth',{date:true}],['ssn','SSN',{check:'ssn'}],['married','Married'],['tobacco','Tobacco'],['height','Height'],
+    ['weight','Weight'],['insured','Insured']].forEach(function(x){add('p'+n+'_'+x[0],'Person '+n+' '+x[1],Object.assign({person:n,prop:x[0]},x[2]||{}));});
+  for(var d=1;d<=6;d++)add('d'+d,'Doctor '+d,{doctor:d});
+  for(var m=1;m<=8;m++){add('m'+m+'_name','Medication '+m,{med:m,prop:'name'});add('m'+m+'_mg','Medication '+m+' Mg',{med:m,prop:'mg'});
+    add('m'+m+'_frequency','Medication '+m+' Frequency',{med:m,prop:'frequency'});}
+  return L;
+})();
+// {fieldKey: column} for the full-application columns in this file; {} for any other file.
+function _fullAppMapping(headers){
+  var m={};
+  if((headers||[]).indexOf(_FULL_APP_MARK)<0)return m;
+  m._app=_FULL_APP_MARK;
+  CRM_FULL_APP_FIELDS.forEach(function(f){if(headers.indexOf(f.label)>=0)m[f.key]=f.label;});
+  return m;
+}
 // Split a CSV into headers + row objects. Handles quoted commas, "" escapes, newlines inside quotes,
 // CRLF and Excel's BOM; a plain split(',') shifts every column after a quoted comma.
 // Returns {headers, rows, problems}. Each row keeps its file line (_line). A file with problems must
@@ -4332,7 +4371,9 @@ function _guessMapping(headers){
 function renderCsvMapping(headers){
   var tbody=document.getElementById('mappingBody');if(!tbody)return;
   tbody.innerHTML='';
-  var guesses=_guessMapping(headers);
+  var guesses=_guessMapping(headers),full=_fullAppMapping(headers);
+  // A full-application file has fixed column names: no guessing.
+  if(full._app)Object.keys(guesses).forEach(function(k){if(guesses[k].sc<100)delete guesses[k];});
   CRM_IMPORT_FIELDS.forEach(function(f){
     var tr=document.createElement('tr');
     var labelTd=document.createElement('td');labelTd.textContent=f.label;
@@ -4363,6 +4404,12 @@ function renderCsvMapping(headers){
     tr.appendChild(labelTd);tr.appendChild(selTd);
     tbody.appendChild(tr);
   });
+  if(full._app){
+    var n=Object.keys(full).length-1,tr2=document.createElement('tr'),td=document.createElement('td');
+    td.colSpan=2;td.style.cssText='padding-top:8px;font-weight:600;';
+    td.textContent='Full application file: '+n+' more column'+(n===1?'':'s')+' (household, other plans, payment, income, doctors, medications) are matched by name.';
+    tr2.appendChild(td);tbody.appendChild(tr2);
+  }
   renderImportPreview();
 }
 // The mapping the operator is actually looking at: {fieldKey: csvColumn} for mapped fields only.
@@ -4384,6 +4431,47 @@ function _importRowToData(row,mapping){
     var iso=f.date?_isoDate(row[col]):null;
     data[f.key]=iso===null?row[col]:iso;
   });
+  if(m._app)_fullAppData(row,m,data);
+  return data;
+}
+// The rest of a full application: the applicant's other answers, household, extra plans, doctors, medications.
+function _fullAppData(row,m,data){
+  var people={},docs={},meds={},anc={};
+  CRM_FULL_APP_FIELDS.forEach(function(f){
+    var col=m[f.key],v=col?row[col]:undefined;
+    if(v===undefined||String(v).trim()==='')return;
+    v=String(v).trim();
+    if(f.date){var iso=_isoDate(v);if(iso!==null)v=iso;}
+    if(f.person)(people[f.person]=people[f.person]||{})[f.prop]=v;
+    else if(f.doctor)docs[f.doctor]={name:v,specialty:''};
+    else if(f.med)(meds[f.med]=meds[f.med]||{name:'',mg:'',frequency:''})[f.prop]=v;
+    else if(f.ancil)(anc[f.ancil]=anc[f.ancil]||{})[f.prop]=v;
+    else if(f.yes)data[f.key]=/^(yes|y|true|x|1)$/i.test(v);
+    else data[f.key]=v;
+  });
+  var order=function(o){return Object.keys(o).map(Number).sort(function(a,b){return a-b;}).map(function(k){return o[k];});};
+  data.members=order(people);
+  data.doctors=order(docs);
+  data.meds=order(meds);
+  data.ancilPlans=_FULL_APP_ANCIL.filter(function(t){return anc[t];}).map(function(t){
+    var dental=t==='Dental';
+    return {type:t,carrier:'',planName:anc[t].planName||'',premium:anc[t].premium||'',
+      payDate:(dental&&data.f_dentalPayDate)||data.f_ancilPayDate||'',effective:(dental&&data.f_dentalEffective)||data.f_ancilEffective||'',
+      waiveDental:false,prevCarrier:'',prevMemberNum:''};
+  });
+  var second=!!(data.f_billAddress||data.f_billCity||data.f_billZip);
+  data.f_sameAddress=!second;
+  if(!second)data.f_addressPurpose='';
+  else if(['Mailing','Billing','Both'].indexOf(data.f_addressPurpose)<0)data.f_addressPurpose='Mailing';
+  data.f_hasMedicare=!!String(data.f_medicareNum||'').trim();
+  data.f_hasMedicaid=!!String(data.f_medicaid||'').trim();
+  if(data.f_waiveDental===undefined)data.f_waiveDental=false;
+  // The form has no carrier box: take it from the start of the plan name when it names a carrier on file.
+  if(!String(data.f_planCarrier||'').trim()&&data.f_planName){
+    var pn=_carrierKey(data.f_planName),best='';
+    (carriers||[]).forEach(function(c){var k=_carrierKey(c&&c.name);if(k&&(pn===k||pn.indexOf(k+' ')===0)&&k.length>_carrierKey(best).length)best=c.name;});
+    if(best)data.f_planCarrier=best;
+  }
   return data;
 }
 function renderImportPreview(){
@@ -4545,15 +4633,16 @@ function _fetchImportRoster(){
 }
 function importClients(){
   if(!csvData.length){toast('No rows to import.','error');return;}
-  var m=_importMappings();
+  var m=Object.assign(_importMappings(),_fullAppMapping(csvHeaders));
   if(!Object.keys(m).length){toast('Map at least one column before importing.','error');return;}
+  var fields=CRM_IMPORT_FIELDS.concat(m._app?CRM_FULL_APP_FIELDS:[]);
   var st=document.getElementById('importStatus');
   var say=function(text){if(st){st.style.color='#b00';st.textContent=text;}toast(text,'error',15000);};
   // Capture the rows and the mapping now, so editing the mapping mid-import can't change what's sent.
   var rows=csvData.slice(), mapping=m, headers=(csvHeaders||[]).slice();
   rows.forEach(function(r,i){if(r._line===undefined)Object.defineProperty(r,'_line',{value:i+2});});
   var byCol={},twice=[];
-  CRM_IMPORT_FIELDS.forEach(function(f){var c=mapping[f.key];if(!c)return;(byCol[c]=byCol[c]||[]).push(f.label);});
+  fields.forEach(function(f){var c=mapping[f.key];if(!c)return;(byCol[c]=byCol[c]||[]).push(f.label);});
   Object.keys(byCol).forEach(function(c){if(byCol[c].length>1)twice.push('"'+c+'" is chosen for '+byCol[c].join(' and '));});
   if(twice.length){say('Nothing was imported. One column can fill only one field: '+twice.join('; ')+'. Set the others to Skip or to the right column.');return;}
   // A patient with no name can't be found again or checked for duplicates; the server refuses them too.
@@ -4563,7 +4652,7 @@ function importClients(){
   // A date the form can't show is saved blank the first time anyone edits that patient, so refuse
   // the file rather than import values that will quietly disappear.
   var bad=[];
-  CRM_IMPORT_FIELDS.forEach(function(f){
+  fields.forEach(function(f){
     if(!f.date||!mapping[f.key])return;
     var lines=rows.filter(function(r){return _isoDate(r[mapping[f.key]])===null;});
     if(lines.length)bad.push(f.label+' on '+_lineList(lines.map(_rowLine))+' (e.g. "'+lines[0][mapping[f.key]]+'")');
@@ -4574,7 +4663,7 @@ function importClients(){
   }
   // SSNs Excel turned into numbers (1.23E+08) or stripped of a leading zero. Lines only, never the values.
   var badNum=[];
-  CRM_IMPORT_FIELDS.forEach(function(f){
+  fields.forEach(function(f){
     if(!f.check||!mapping[f.key])return;
     var hit=rows.filter(function(r){return _sensitiveProblem(f.check,r[mapping[f.key]]);});
     if(hit.length)badNum.push(f.label+' '+_sensitiveProblem(f.check,hit[0][mapping[f.key]])+' on '+_lineList(hit.map(_rowLine)));
@@ -4608,6 +4697,7 @@ function importClients(){
     if(noName.length)lines.push('','No first or last name, NOT imported: '+_lineList(noName.map(_rowLine))+'.');
     var noAgent=rows.filter(function(r){return !String(_importRowToData(r,mapping).f_agent||'').trim();});
     if(noAgent.length)lines.push('','No agent in the file (imported with the agent left blank): '+_lineList(noAgent.map(_rowLine))+'.');
+    if(mapping._app)lines.push('',_fullAppSummary(isNew,mapping));
     lines.push('','Importing does not overwrite existing patients \u2014 it adds new ones.');
     var dupes=inCrm.length+repeated.length;
     showConfirm(lines.join('\n'),function(){if(isNew.length)_doImportClients(isNew,mapping);},{
@@ -4620,6 +4710,19 @@ function importClients(){
   },function(e){
     say('Nothing was imported: could not check for patients already in the CRM ('+((e&&e.message)||'network error')+'). Try again.');
   });
+}
+// What a full-application import will add, in counts.
+function _fullAppSummary(rows,mapping){
+  var c={people:0,plans:0,bank:0,card:0,doctors:0,meds:0,carrier:0,covered:0};
+  rows.forEach(function(r){
+    var d=_importRowToData(r,mapping);
+    c.people+=(d.members||[]).length;c.plans+=(d.ancilPlans||[]).length;c.doctors+=(d.doctors||[]).length;c.meds+=(d.meds||[]).length;
+    if(d.f_routing||d.f_account)c.bank++;if(d.f_cardNumber)c.card++;if(d.f_planCarrier)c.carrier++;
+    c.covered+=(d.members||[]).filter(function(p){return String(p.insured||'').toLowerCase()==='yes';}).length;
+  });
+  return 'Full application: '+c.people+' other household member'+(c.people===1?'':'s')+' ('+c.covered+' marked Insured, so on the health plan), '+
+    c.plans+' dental/vision/other plan'+(c.plans===1?'':'s')+', '+c.bank+' bank account'+(c.bank===1?'':'s')+', '+c.card+' card'+(c.card===1?'':'s')+
+    ', '+c.doctors+' doctor'+(c.doctors===1?'':'s')+', '+c.meds+' medication'+(c.meds===1?'':'s')+'. Carrier found from the plan name for '+c.carrier+' of '+rows.length+'.';
 }
 function retryFailedImportRows(){
   if(!_importFailedRows.length)return;
