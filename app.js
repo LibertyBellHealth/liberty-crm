@@ -1752,9 +1752,8 @@ function _openClient(id,opts){
       var rec=_recordsFromRow(row);
       if(rec){full.members=rec.formMembers;full.ancilPlans=rec.formAncil;}
       if(Array.isArray(row.unreadable_fields)&&row.unreadable_fields.length){
-        var nm={ssn:'SSN',card_number:'card number',routing:'routing number',account_num:'account number'};
         // Blank on screen but NOT empty on file. Saving keeps the stored value (blanks never overwrite).
-        toast('The '+row.unreadable_fields.map(function(f){return nm[f]||f;}).join(', ')+' on file for this client could not be read, so it shows blank. It is still stored — do not assume it is missing.','error',20000);
+        toast('The '+row.unreadable_fields.map(function(f){return SENSITIVE_NAMES[f]||f;}).join(', ')+' on file for this client could not be read, so it shows blank. It is still stored — do not assume it is missing.','error',20000);
       }
       try{setFormData(full);_attachRecords(rec);clearFormDirty();}
       catch(e){console.log('setFormData(full) err:',e);full._unreadable=(full._unreadable||[]).concat(['form']);}
@@ -2844,7 +2843,7 @@ function renderRecordView(row){
   var out=[head,'<div class="rv-body">'];
   if(row.records_error)out.push('<div class="rv-warn">'+escHtml(row.records_error)+'</div>');
   if(Array.isArray(row.unreadable_fields)&&row.unreadable_fields.length)
-    out.push('<div class="rv-warn">Some sensitive values on file could not be read: '+escHtml(row.unreadable_fields.join(', '))+'. They are still stored.</div>');
+    out.push('<div class="rv-warn">Some sensitive values on file could not be read: '+escHtml(row.unreadable_fields.map(function(f){return SENSITIVE_NAMES[f]||f;}).join(', '))+'. They are still stored.</div>');
 
   // Lead
   var ls=_rvText(c.f_leadSource),ref=ls.match(/^referral\s*:\s*(.+)$/i);
@@ -3379,6 +3378,7 @@ function blurReveal(el){el.type='password';}
 // Card and bank numbers as loaded are copied through the server, which logs each copy (owner decision 4).
 // A number typed in this form and not saved yet is the agent's own: copied here. An older server has no
 // logged copy, so there the form copies as before.
+var SENSITIVE_NAMES={ssn:'SSN',card_number:'card number',routing:'routing number',account_num:'account number',mothers_maiden:"mother's maiden name",medicare_num:'Medicare number',medicaid_num:'Medicaid number'};
 var _COPY_FIELDS={f_routing:'routing',f_account:'account_num',f_cardNumber:'card_number',f_cardExp:'card_exp',f_ssn:'ssn',f_mothersMaiden:'mothers_maiden'};
 var _loadedSecrets={};
 function _secretAsLoaded(id){
