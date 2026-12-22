@@ -66,6 +66,10 @@
 .member-row-compact .field label{font-size:11px;}
 .member-row-compact .field input,.member-row-compact .field select{padding:7px 7px;font-size:13px;min-width:0;line-height:1.3;}
 .member-row-compact .field{min-width:0;}
+.member-medicare{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;}
+.member-medicare-tick{font-size:11px;font-weight:600;color:#666;cursor:pointer;display:inline-flex;align-items:center;gap:5px;min-height:24px;}
+.member-medicare-fields{display:grid;grid-template-columns:repeat(3,minmax(130px,170px));gap:8px;}
+.member-medicare-fields[hidden]{display:none;}
 .member-row-compact .field input,.member-row-compact .field select{overflow:hidden;text-overflow:ellipsis;}
 
 /* Fix reveal-wrap layout so the copy button sits INSIDE the input's box on the right,
