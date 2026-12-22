@@ -1470,6 +1470,7 @@ function _clearOffListOptions(){
   document.querySelectorAll('select[id^="f_"] option[data-offlist]').forEach(function(o){o.parentNode.removeChild(o);});
 }
 function clearForm(){
+  var sp=document.getElementById('f_ssn');if(sp)sp.placeholder='XXX-XX-XXXX';
   _loadedSecrets={};
   _pdfCarry=null;
   _syncContactFields();
@@ -2223,6 +2224,7 @@ function moveMemberToOwn(row){
     try{syncExtVisibility();}catch(e){}
     var ssn=document.getElementById('f_ssn');if(ssn)ssn.placeholder='Copied from the household when you save';
     _moveFrom=from;
+    _refreshCoversLabels();   // the Covers line follows the Insured answer just filled in
     _showMoveNote();
     var t=document.getElementById('formTitle');if(t)t.textContent='New application: '+nm;
     markFormDirty();
@@ -2235,6 +2237,7 @@ function _showMoveNote(){
   var d=document.createElement('div');d.id='moveFromNote';d.className='move-note';
   d.textContent='Moving '+_moveFrom.name+' out of the household of '+_moveFrom.household+'. When you save, '+_moveFrom.name+
     ' leaves that household and their SSN is copied over (leave SSN blank to use it). Plans are not moved.';
+  if(!_insuredCovers().applicant)d.textContent+=' Insured was "'+document.getElementById('f_insured').value+'" in that household: change it if a health plan here should cover '+_moveFrom.name+'.';
   card.insertBefore(d,card.firstChild);
 }
 document.addEventListener('click',function(e){
@@ -2358,7 +2361,14 @@ function _rvContactLog(row){
 function _clRefresh(){
   var row=_recordViewRow,sec=document.getElementById('rv-contact-log');
   if(!row||!sec)return;
-  sec.innerHTML=_rvContactLog(row);
+  // Only the list is redrawn: a note being typed (or saved) in the form above it stays.
+  var list=sec.querySelector('.cl-list'),tmp=document.createElement('div');
+  tmp.innerHTML=_rvContactLog(row);
+  if(!list||!tmp.querySelector('.cl-list')){sec.innerHTML=tmp.innerHTML;return;}
+  var none=sec.querySelector('.cl-empty');if(none)none.remove();
+  var none2=tmp.querySelector('.cl-empty');
+  list.innerHTML=tmp.querySelector('.cl-list').innerHTML;
+  if(none2)list.parentNode.insertBefore(none2,list.nextSibling);
 }
 function addContactLog(form){
   if(editingId==null||!_recordViewRow||form.dataset.busy)return;
@@ -2377,6 +2387,7 @@ function addContactLog(form){
       if(!stillOnRef(ref)||_recordViewRow!==row)return;
       row.contacts.unshift({contact_id:b.contact_id,kind:body.kind,direction:body.direction,contacted_at:body.contacted_at,note:body.note,created_by:currentUserEmail()});
       row.contacts.sort(function(a,c){return String(c.contacted_at).slice(0,10)<String(a.contacted_at).slice(0,10)?-1:String(c.contacted_at).slice(0,10)>String(a.contacted_at).slice(0,10)?1:(c.contact_id||0)-(a.contact_id||0);});
+      form.reset();
       _clRefresh();
       toast('Added to the contact log.','success',2000);
     })
@@ -2592,7 +2603,7 @@ function buildPrintHtml(row){
   p1.push('<p class="pr-omit">SSNs and bank and card details are not printed.</p>');
 
   p2.push(_prSection('Dates & totals',_prTable([_prRow('Health pay date',_rvDate(health.pay_date||c.f_healthPayDate)),
-    _prRow('Health effective',_rvDate(health.effective_date||c.f_healthEffective)),_prRow('Total monthly',c.f_totalMonthly)])));
+    _prRow('Health effective',_rvDate(health.effective_date||c.f_healthEffective)),_prRow('Total monthly',c.f_totalMonthly),_prRow('Dental',_dentalWaivedOnly(c,others)?'Waived':'')])));
   var inc=[_prRow('Primary occupation / employer',c.f_primaryEmployer),_prRow('Primary income',c.f_primaryIncome),
     _prRow('Spouse occupation / employer',c.f_spouseEmployer),_prRow('Spouse income',c.f_spouseIncome)];
   [1,2,3].forEach(function(i){if(c['f_otherIncome'+i]||c['f_otherIncomeAmt'+i])inc.push(_prRow('Other income: '+_rvText(c['f_otherIncome'+i]),c['f_otherIncomeAmt'+i]));});
@@ -2756,6 +2767,7 @@ function _rvGrid(fields){return '<div class="rv-grid">'+fields.join('')+'</div>'
 var RV_SECTIONS=[['lead','Lead'],['coverage','Coverage'],['household','Household'],['contact','Address & contact'],
   ['payment','Payment'],['dates','Agent & dates'],['income','Income'],['doctors','Doctors & medications'],['notes','Notes'],['tasks','Tasks'],['files','Documents']];
 
+function _dentalWaivedOnly(c,plans){return !!c.f_waiveDental&&!plans.some(function(p){return p.line==='Dental';});}
 function renderRecordView(row){
   var c=dbRowToClient(row);
   var name=((c.f_firstName||'')+' '+(c.f_lastName||'')).trim()||'Client';
@@ -2800,6 +2812,8 @@ function renderRecordView(row){
   }
   cov.push('<h4 class="rv-sub-title">Other plans</h4>');
   cov.push(others.length?others.map(function(p){return _rvPlan(p,false,po);}).join(''):'<p class="rv-none">None.</p>');
+  // Waived on the application PDF, with no Dental line to show it on.
+  if(_dentalWaivedOnly(c,others))cov.push(_rvGrid([_rvField('Dental','Waived')]));
   if(row.past_plans&&row.past_plans.length){
     cov.push('<details class="rv-past"><summary>Past plans ('+row.past_plans.length+')</summary>'+
       row.past_plans.map(function(p){return '<div class="rv-past-plan"><div class="rv-past-when">Removed '+escHtml(_rvStamp(p.removed_at))+'</div>'+_rvPlan(p,p.line==='Health',{past:true,names:names})+'</div>';}).join('')+'</details>');
@@ -3186,10 +3200,17 @@ function _renderDeletedClients(list,canRestore){
     }).join('')+'</tbody></table></div>';
 }
 // version: as shown in the list; the server refuses if the client changed since.
-function restoreDeletedClient(id,version){
-  return fetch(API_BASE+'/health-clients/'+encodeURIComponent(id)+'/restore',{method:'POST',headers:apiHeaders(),body:JSON.stringify({expected_version:version||''})})
+function restoreDeletedClient(id,version,allowDuplicate){
+  return fetch(API_BASE+'/health-clients/'+encodeURIComponent(id)+'/restore',{method:'POST',headers:apiHeaders(),body:JSON.stringify(Object.assign({expected_version:version||''},allowDuplicate?{allow_duplicate:true}:{}))})
     .then(_apiOk).then(function(){toast('Restored. The client is back in the list.','success');loadClients();return loadDeletedClients();})
-    .catch(function(e){toast('Not restored: '+((e&&e.message)||e),'error',12000);});
+    .catch(function(e){
+      if(e&&e.status===409&&e.duplicateOf&&!allowDuplicate){
+        showConfirm(e.message+'\n\nIf these are two different people, restore anyway. If it is the same person, cancel and keep the one already in the list.',
+          function(){restoreDeletedClient(id,version,true);},{title:'Possible duplicate client',danger:false,okText:'Restore anyway'});
+        return;
+      }
+      toast('Not restored: '+((e&&e.message)||e),'error',12000);
+    });
 }
 // The button stays off until the name is typed exactly as shown.
 function openPurgeDialog(id,name,version){
@@ -3863,6 +3884,10 @@ function formatZip(el){
 function _zip5(v){var d=String(v||'').replace(/\D/g,'');return (d.length===5||d.length===9)?d.slice(0,5):'';}
 function lookupZip(el,prefix,forRef){
   var zip=_zip5(el.value);if(!zip)return;
+  // Anything the agent types or picks while the answer is on its way is kept.
+  var box=function(f){return document.getElementById('f_'+prefix+f);},was={};
+  ['City','St','County'].forEach(function(f){was[f]=box(f)?box(f).value:'';});
+  var untouched=function(f){return !!box(f)&&box(f).value===was[f];};
   fetch('https://api.zippopotam.us/us/'+zip).then(function(r){return r.json();}).then(function(data){
     if(!data.places||!data.places.length)return;
     // The ZIP may have been changed again while this was in flight; the older answer must not win.
@@ -3870,11 +3895,11 @@ function lookupZip(el,prefix,forRef){
     // The address fields are shared by every patient and saved by getFormData, so a lookup landing after
     // the operator moved on would save one patient's address onto another.
     if(!stillOnRef(forRef))return;
-    document.getElementById('f_'+prefix+'City').value=data.places[0]['place name']||'';
-    document.getElementById('f_'+prefix+'St').value=data.places[0]['state abbreviation']||'';
+    if(untouched('City'))box('City').value=data.places[0]['place name']||'';
+    if(untouched('St'))box('St').value=data.places[0]['state abbreviation']||'';
     var sel=document.getElementById('f_'+prefix+'County');
     var bundled=bundledCounties(zip);
-    if(bundled&&bundled.length&&sel){populateCountySel(sel,bundled,null);}
+    if(bundled&&bundled.length&&sel){populateCountySel(sel,bundled,untouched('County')?null:sel.value);}
     else{fetchCountiesForPlaces(data.places,prefix,null,forRef,zip);}
   }).catch(function(){});
 }
@@ -4212,6 +4237,11 @@ function reportCell(key,r){
   // Filtered by plan: the plan columns describe the plan that matched (a dental plan's carrier and premium),
   // not the health plan beside it.
   var c=r.client,h=r.byPlan&&r.matching&&r.matching.length?r.matching[0]:_currentHealth(c);
+  // Several plans matched: each one's value, in the same order in every column.
+  if(r.byPlan&&r.matching&&r.matching.length>1&&['planType','planName','carrier','premium','subsidy','effective'].indexOf(key)>=0){
+    var each=r.matching.map(function(p){return reportCell(key,{client:c,byPlan:true,matching:[p],milestones:r.milestones});});
+    return each.some(Boolean)?each.map(function(v){return v||'\u2014';}).join('; '):'';
+  }
   switch(key){
     case 'name':return ((c.f_firstName||'')+' '+(c.f_lastName||'')).trim();
     case 'dob':return c.f_dob?_rvDate(_isoDay(c.f_dob)||c.f_dob):'';
@@ -4417,6 +4447,13 @@ function saveCurrentReport(){
       .catch(function(e){toast('Could not save the report: '+((e&&e.message)||e),'error',8000);});
   };
   return send(false);
+}
+// The whole list, whatever is typed in the search box: says so, with the count, before anything is made.
+function askExportAll(){
+  var n=clients.length;
+  if(!n){toast('There are no clients to export.','info');return;}
+  showConfirm('Export all '+n+' client'+(n===1?'':'s')+' to Excel? The search box and filters on this page are not applied. For a filtered list, use Advanced Search or Reports.',
+    exportExcel,{title:'Export all clients',danger:false,okText:'Export all '+n});
 }
 function exportExcel(){
   // §164.528: a bulk export of client records is a disclosure and must leave an audit record.
@@ -5737,6 +5774,16 @@ function saveTodo(){
   var due=document.getElementById('todoDueInput').value;
   var priority=document.getElementById('todoPriorityInput').value;
   var clientId=document.getElementById('todoClientId').value||'';
+  // A name typed but not picked from the list: linked when it is exactly one client, else asked about.
+  var ci=document.getElementById('todoClientInput'),typed=String((ci&&ci.value)||'').trim().replace(/\s+/g,' ').toLowerCase();
+  if(!clientId&&typed){
+    var hits=clients.filter(function(c){return ((c.f_firstName||'')+' '+(c.f_lastName||'')).trim().replace(/\s+/g,' ').toLowerCase()===typed;});
+    if(hits.length!==1){
+      toast(hits.length?'More than one client has that name. Pick the right one from the list.':'No client has that name. Pick one from the list, or clear the client box.','error',10000);
+      ci.focus();return;
+    }
+    clientId=hits[0]._id;
+  }
   var assignedTo=(document.getElementById('todoAssignInput')||{}).value||'';
   // clientName deliberately NOT persisted — resolved from `clients` in renderTodos
   var t={id:Date.now(),task:task,due:due,priority:priority,done:false,created:new Date().toISOString(),clientId:clientId,assignedTo:assignedTo};
@@ -6058,6 +6105,9 @@ function _carryClientVersion(clientId,cv){
   if(_rowVersion&&same(_rowVersion,cv.from)&&stillOnRecord(clientId))_rowVersion=cv.to;
   var c=clients.find(function(x){return String(x._id)===String(clientId);});
   if(c&&same(c.f_rowVersion,cv.from))c.f_rowVersion=cv.to;
+  // The open client page too, or copying an SSN there is refused as out of date.
+  var rv=_recordViewRow;
+  if(rv&&String(rv.id)===String(clientId)&&same(rv.row_version_hex,cv.from))rv.row_version_hex=cv.to;
 }
 function deleteClientDoc(clientId,encodedName){
   showConfirm('Delete this document?',function(){
