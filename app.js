@@ -4711,6 +4711,148 @@ function importClients(){
     say('Nothing was imported: could not check for patients already in the CRM ('+((e&&e.message)||'network error')+'). Try again.');
   });
 }
+// ── New client from one application PDF ───────────────────────────────────────────────────────────
+// The fillable application's fields, read the same way as tools/applications_to_spreadsheet.py (keep the
+// two in step: tests/app-pdf.test.js holds them to the same answers). Returns a row with the import's
+// column names. Never reads the card security code (CVV).
+var _APP_PDF_FIX={
+  insured:{chips:'CHIP',chip:'CHIP',yes:'Yes',no:'No'},account:{checking:'Checking',savings:'Savings'},
+  card:{visa:'Visa',mastercard:'Mastercard',amex:'Amex',discover:'Discover'},gender:{male:'M',female:'F'}
+};
+function _appPdfRow(f){
+  var g=function(k){var v=f[k];if(v==null||v===false)return '';v=String(v);if(v==='/Off'||v==='Off')return '';return v.replace(/\s+/g,' ').trim();};
+  var fix=function(kind,v){return v?(_APP_PDF_FIX[kind][v.toLowerCase()]||v):v;};
+  var day=function(v){
+    var m=String(v||'').match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{2}|\d{4})$/);if(!m)return v;
+    var mo=+m[1],d=+m[2],y=+m[3];
+    if(y<100)y+=y<=new Date().getFullYear()%100?2000:1900;
+    var dt=new Date(Date.UTC(y,mo-1,d));
+    if(dt.getUTCFullYear()!==y||dt.getUTCMonth()!==mo-1||dt.getUTCDate()!==d)return v;
+    return y+'-'+('0'+mo).slice(-2)+'-'+('0'+d).slice(-2);
+  };
+  var money=function(v){return String(v||'').replace(/^\$\s*/,'');};
+  var middle=function(i){return g(i===5?'Middle':'Middle'+i);};
+  var married=function(i){return g(i===1?'Marital':'Marital'+i);};
+  var employer=function(nf,pf){return [g(nf),g(pf)].filter(Boolean).join(' · Ph: ');};
+  var r={'First Name':g('First NameRow1'),'Middle Initial':middle(1),'Last Name':g('Last NameRow1'),'Date of Birth':day(g('Date Of BirthRow1')),
+    'Gender':fix('gender',g('Dropdown20')),'SSN':g('SSNRow1'),'Married':married(1),'Tobacco':g('Tobbaco1'),'Height':g('HeightRow1'),
+    'Weight':g('WeightRow1'),'Insured':fix('insured',g('Insured1')),
+    'Phone':g('Phone1'),'Alt Phone':g('Phone2'),'Email':g('EMail'),'Email 2':g('EMail2'),'Address':g('Address'),'City':g('City'),
+    'State':g('State1'),'Zip':g('Zip'),'County':g('County1')};
+  if(g('Address_2')||g('City_2')||g('Zip_2')){
+    r['Second Address']=g('Address_2');r['Second City']=g('City_2');r['Second State']=g('State2');r['Second Zip']=g('Zip_2');
+    r['Second County']=g('County2');r['Second Address Is For']={billing:'Billing',mailing:'Mailing','billing/mailing':'Both'}[g('Mailing').toLowerCase()]||'Mailing';
+  }
+  Object.assign(r,{'Plan Name':g('Plan Name'),'Network':g('Type'),'Level':g('Level'),'Deductible':money(g('Deductible')),
+    'Max Out of Pocket':money(g('CoMoop')),'Total Premium':money(g('Total Premium')),'Subsidy':money(g('Subsidy')),'Premium':money(g('Premium')),
+    'App Fee':money(g('App_Fee')),'Health Effective':day(g('Health Effective Date')),'Health Pay Date':day(g('Health Pay Date')),
+    'Total Monthly':money(g('Total Monthly')),'Total First Month':money(g('Total First Month')),
+    'Waive Dental':/^\/?(yes|on|true)$/i.test(g('WaiveDental'))?'Yes':'',
+    'Medicare #':g('Medicare'),'Medicare Part A':day(g('Part A:')),'Medicare Part B':day(g('Part B:')),'Medicaid #':g('Medicaid'),
+    'Primary Employer':employer('Primary Occupation  Employer','Ph Number'),'Primary Income':money(g('Income')),
+    'Spouse Employer':employer('Spouse Occupation  Employer','Ph Number_2'),'Spouse Income':money(g('Income_2')),
+    'Other Income 1':g('Other Employers'),'Other Income 1 Amount':money(g('Income_3')),'Other Income 2':g('Other Employers 2'),
+    'Other Income 2 Amount':money(g('Income_4')),'Other Income 3':g('Other Employers 3'),'Other Income 3 Amount':money(g('Income_5')),
+    'Total Income':money(g('Total Income')),'Bank Name':g('Name of Financial Institution'),'Account Type':fix('account',g('Type2')),
+    'Routing Number':g('Routing Number'),'Account Number':g('Account Number'),'Name on Account':g('Primary Name on Account'),
+    'Card Type':fix('card',g('Type3')),'Card Number':g('Card Number'),'Card Expiration':g('Exp MMYY'),
+    'Agent':g('Agent Name'),'Submitted By':g('Submitted By'),'Application Date':day(g('Date')),'Lead Source':g('Leads'),
+    "Mother's Maiden Name":g('Maiden'),'Notes':g('Notes'),'Ancillary Pay Date':day(g('Ancil Pay')),'Ancillary Effective':day(g('Ancil Effective')),
+    'Dental Pay Date':day(g('Dental Pay')),'Dental Effective':day(g('Dental Effective'))});
+  [['Dental','Dental','Dental_Premium'],['Vision','Vision','Vision_Premium'],['Combo','Combo','Combo_Premium'],
+   ['Accident','Accident','Accident_Premium'],['Critical Illness','Critical','Critcal_Premium']].forEach(function(a){
+    r[a[0]+' Plan']=g(a[1]);r[a[0]+' Premium']=money(g(a[2]));});
+  for(var i=2;i<=8;i++){
+    var p='Person '+i+' ';
+    r[p+'First Name']=g('First NameRow'+i);r[p+'Middle Initial']=middle(i);r[p+'Last Name']=g('Last NameRow'+i);
+    r[p+'Gender']=fix('gender',g('Dropdown'+(19+i)));r[p+'Date of Birth']=day(g('Date Of BirthRow'+i));r[p+'SSN']=g('SSNRow'+i);
+    r[p+'Married']=married(i);r[p+'Tobacco']=g('Tobbaco'+i);r[p+'Height']=g('HeightRow'+i);r[p+'Weight']=g('WeightRow'+i);
+    r[p+'Insured']=fix('insured',g('Insured'+i));
+  }
+  for(var d=1;d<=6;d++)r['Doctor '+d]=g('Doctor'+d);
+  for(var n=1;n<=8;n++){r['Medication '+n]=g('Medication'+n);r['Medication '+n+' Mg']=g("Mg's"+n);r['Medication '+n+' Frequency']=g('Frequency'+n);}
+  return r;
+}
+// Every import column, by its exact name (the PDF's row has no other kind).
+function _appPdfMapping(){
+  var m={_app:_FULL_APP_MARK};
+  CRM_IMPORT_FIELDS.concat(CRM_FULL_APP_FIELDS).forEach(function(f){m[f.key]=f.label;});
+  return m;
+}
+var _pdfJsLoading=null;
+function _loadPdfJs(){
+  if(window.pdfjsLib)return Promise.resolve(window.pdfjsLib);
+  if(_pdfJsLoading)return _pdfJsLoading;
+  _pdfJsLoading=new Promise(function(res,rej){
+    var s=document.createElement('script');s.src='vendor/pdf-3.11.174.min.js';
+    s.onload=function(){if(!window.pdfjsLib){rej(new Error('no reader'));return;}
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc='vendor/pdf.worker-3.11.174.min.js';res(window.pdfjsLib);};
+    s.onerror=function(){_pdfJsLoading=null;rej(new Error('the PDF reader did not load'));};
+    document.head.appendChild(s);
+  });
+  return _pdfJsLoading;
+}
+// {field name: value} from a fillable PDF; {} when it has no form (a scan, or a printed-to-PDF copy).
+// isEvalSupported:false: this pdf.js version must never run code a PDF carries.
+function _appPdfFields(buf){
+  return _loadPdfJs().then(function(lib){return lib.getDocument({data:buf,isEvalSupported:false}).promise;}).then(function(doc){
+    return Promise.resolve(doc.getFieldObjects()).then(function(objs){
+      var out={};
+      Object.keys(objs||{}).forEach(function(name){
+        (objs[name]||[]).forEach(function(w){
+          var v=w&&w.value;
+          if(Array.isArray(v))v=v[0];
+          if(v!==undefined&&v!==null&&v!==''&&(out[name]===undefined||out[name]===''||out[name]==='Off'))out[name]=v;
+        });
+      });
+      try{doc.destroy();}catch(e){}
+      return out;
+    });
+  });
+}
+function newClientFromPdf(event){
+  var input=event&&event.target,file=input&&input.files&&input.files[0];
+  try{if(input)input.value='';}catch(e){}
+  if(!file)return;
+  if(file.size>25*1024*1024){toast('That file is too large to be an application PDF.','error');return;}
+  var reader=new FileReader();
+  reader.onerror=function(){toast('Could not read that file.','error');};
+  reader.onload=function(e){
+    var buf=new Uint8Array(e.target.result);
+    if(!(buf[0]===0x25&&buf[1]===0x50&&buf[2]===0x44&&buf[3]===0x46)){toast('That is not a PDF.','error');return;}
+    _appPdfFields(buf).then(function(fields){
+      var row=_appPdfRow(fields);
+      if(!Object.keys(fields).length||!(row['First Name']||row['Last Name'])){
+        toast('No application answers could be read from that PDF. It may be a scan or a flattened copy: type this client in instead.','error',12000);
+        return;
+      }
+      _fillNewClientFromRow(row,file.name);
+    },function(err){
+      toast('Could not read that PDF ('+((err&&err.message)||'unknown problem')+'). Type this client in instead.','error',12000);
+    });
+  };
+  reader.readAsArrayBuffer(file);
+}
+function _fillNewClientFromRow(row,fileName){
+  var data=_importRowToData(row,_appPdfMapping());
+  startNewApp('health');
+  setFormData(data);
+  // The health plan starts with who the application marks Insured, like the import; other plans aren't on
+  // the form. Shown on the form so the agent sees it and can change it.
+  _attachRecords({health:null,others:[],past:[],members:[]});
+  var keys=[];
+  _memberRows().forEach(function(r,i){
+    r.dataset.mkey='ref:new'+(++_memberRefSeq);
+    var m=(data.members||[])[i];
+    if(m&&String(m.insured||'').toLowerCase()==='yes')keys.push(r.dataset.mkey);
+  });
+  var hl=document.getElementById('healthPlanRec');
+  if(hl){hl.dataset.covers=JSON.stringify({applicant:!/^(no|chip|chips)$/i.test(String(data.f_insured||'').trim()),keys:keys});_renderPlanLine(hl);}
+  document.querySelectorAll('#ancilContainer .ancil-row-wrap').forEach(function(w){w.dataset.covers=JSON.stringify({applicant:false,keys:[]});_renderPlanLine(w);});
+  markFormDirty();
+  try{logActivity('pdf_fill','new client form filled from an application PDF by '+currentUserEmail());}catch(e){}
+  toast('Filled from '+fileName+'. Check every section against the application, then Save. The PDF is not kept.','success',12000);
+}
 // What a full-application import will add, in counts.
 function _fullAppSummary(rows,mapping){
   var c={people:0,plans:0,bank:0,card:0,doctors:0,meds:0,carrier:0,covered:0};
