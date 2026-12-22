@@ -3,6 +3,10 @@
     {
       "route": "/tests/*",
       "statusCode": 404
+    },
+    {
+      "route": "/tools/*",
+      "statusCode": 404
     }
   ],
   "globalHeaders": {
