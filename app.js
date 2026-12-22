@@ -4648,7 +4648,7 @@ function _doImportClients(rows,mapping,allowDuplicates){
 }
 function _writeImport(batches,mapping,allowDuplicates,total){
   var el=document.getElementById('importStatus');
-  var imported=0,failures=[],earlier=0,lost=0;
+  var imported=0,failures=[],earlier=0,lost=0,goneSince=0;
   // Sequential, not Promise.all: batches share one connection pool, and a failure part-way
   // through should not be racing the batches behind it.
   return batches.reduce(function(chain,b){
@@ -4656,7 +4656,10 @@ function _writeImport(batches,mapping,allowDuplicates,total){
       if(el)el.textContent='Importing '+(b.start+1)+'\u2013'+(b.start+b.rows.length)+' of '+total+'\u2026';
       return _importBatch(b.rows,mapping,allowDuplicates).then(function(res){
         imported+=(res&&typeof res.inserted==='number')?res.inserted:b.rows.length;
-        if(res&&res.already_imported)earlier+=(typeof res.inserted==='number'?res.inserted:b.rows.length);
+        if(res&&res.already_imported){
+          earlier+=(typeof res.inserted==='number'?res.inserted:b.rows.length);
+          if(res.since)goneSince+=(res.since.deleted||0)+(res.since.purged||0);
+        }
       },function(e){
         // The batch rolled back: report its rows by file line.
         var msg=String((e&&e.message)||e);
@@ -4675,7 +4678,7 @@ function _writeImport(batches,mapping,allowDuplicates,total){
     // front recorded "N records imported" even when every batch rolled back and nothing landed.
     // Batches the server already had (an earlier attempt that did go in) count as done, not new.
     var fresh=imported-earlier;
-    var earlierNote=earlier?(' '+earlier+' had already gone in on an earlier attempt and were not added again.'):'';
+    var earlierNote=earlier?(' '+earlier+' had already gone in on an earlier attempt and were not added again'+(goneSince?(' ('+goneSince+' of them deleted since)'):'')+'.'):'';
     try{logActivity('import',fresh+' of '+total+' client records imported from a file by '+currentUserEmail()+(earlier?(' ('+earlier+' already imported earlier)'):''));}catch(e){}
     if(el){
       el.innerHTML='';
