@@ -191,7 +191,7 @@ function clearCRMStorage() {
     });
   } catch (e) {}
   // Every other copy of client data, and any answer still on its way (a new generation drops it).
-  try { _recordGen++; editingId = null; _rowVersion = null; _recordViewRow = null; _formRecords = null; _loadedSecrets = {}; } catch (e) {}
+  try { hideSecret(); _recordGen++; editingId = null; _rowVersion = null; _recordViewRow = null; _formRecords = null; _loadedSecrets = {}; } catch (e) {}
   try { csvHeaders = []; csvData = []; _reportLast = null; _advSearchResults = []; } catch (e) {}
   try {
     ['viewRecord', 'printArea', 'membersContainer', 'clientDocsSection', 'clientAuditSection', 'deletedClientsList', 'reportTableBody', 'advSearchResults', 'clientTableBody']
@@ -800,6 +800,7 @@ function showView(v){
 var _viewSeq=0;
 function _doShowView(v){
   _viewSeq++;
+  hideSecret();
   VIEWS.forEach(function(id){document.getElementById(id).style.display='none';});
   document.querySelectorAll('.nav-btn').forEach(function(b){b.classList.remove('active');});
   var map={dashboard:'viewDashboard',clients:'viewClients',new:'viewNew',form_edit:'viewForm',record:'viewRecord',import:'viewImport',reports:'viewReports',carriers:'viewCarriers',advSearch:'viewAdvSearch',todo:'viewTodo',settings:'viewSettings',recent:'viewRecent'};
@@ -1611,6 +1612,7 @@ function setFormData(data){
   syncExtVisibility(); // reveal the Ext box only when this client actually has one
   try{_renderAppTrack(data);}catch(e){}
   _syncContactFields();
+  hideSecret();
   _loadedSecrets={};
   Object.keys(_COPY_FIELDS).forEach(function(k){var v=data[k];if(v!==undefined&&v!==null)_loadedSecrets[k]=String(v);});
   document.getElementById('membersContainer').innerHTML='';
@@ -2809,10 +2811,13 @@ function _rvField(label,value,opts){
   var body=v?'<span class="rv-val" data-copy="'+escHtml(opts.copy!=null?opts.copy:v)+'" title="Click to copy">'+escHtml(v)+'</span>':RV_DASH;
   return '<div class="rv-field'+(opts.wide?' rv-wide':'')+'"><div class="rv-label">'+escHtml(label)+'</div><div class="rv-value">'+body+'</div></div>';
 }
-// A sensitive value: masked, copied only through the server, which logs the copy.
+function _rvShowBtn(field,extra){
+  return ' <button type="button" class="secret-show" data-field="'+escHtml(field)+'"'+(extra||'')+' title="Shows the full value for 30 seconds. Each time is logged.">Show</button>';
+}
+// A sensitive value: masked, copied or shown only through the server, which logs it.
 function _rvSecret(label,masked,field,extra){
   var v=_rvText(masked);
-  var btn=v?' <button type="button" class="rv-secure" data-field="'+escHtml(field)+'"'+(extra||'')+' title="Copies the full value. Each copy is logged.">Copy securely</button>':'';
+  var btn=v?' <button type="button" class="rv-secure" data-field="'+escHtml(field)+'"'+(extra||'')+' title="Copies the full value. Each copy is logged.">Copy securely</button>'+_rvShowBtn(field,extra):'';
   return '<div class="rv-field"><div class="rv-label">'+escHtml(label)+'</div><div class="rv-value">'+(v?'<span class="rv-masked">'+escHtml(v)+'</span>':RV_DASH)+btn+'</div></div>';
 }
 function _rvSection(id,title,inner){
@@ -2889,7 +2894,7 @@ function renderRecordView(row){
     people.map(function(p){
       var a=ageFromDob(p.dob);
       var cell=function(v){v=_rvText(v);return '<td>'+(v?'<span class="rv-val" data-copy="'+escHtml(v)+'" title="Click to copy">'+escHtml(v)+'</span>':RV_DASH)+'</td>';};
-      var ssnCell=_rvText(p.ssn)&&!p.secret?'<span class="rv-masked">'+escHtml(p.ssn)+'</span>':_rvText(p.ssn)?'<span class="rv-masked">'+escHtml(p.ssn)+'</span> <button type="button" class="rv-secure" data-field="'+(p.secret.indexOf('applicant')>=0?'ssn':'member_ssn')+'"'+p.secret+' title="Copies the full SSN. Each copy is logged.">Copy securely</button>':RV_DASH;
+      var ssnCell=_rvText(p.ssn)&&!p.secret?'<span class="rv-masked">'+escHtml(p.ssn)+'</span>':_rvText(p.ssn)?'<span class="rv-masked">'+escHtml(p.ssn)+'</span> <button type="button" class="rv-secure" data-field="'+(p.secret.indexOf('applicant')>=0?'ssn':'member_ssn')+'"'+p.secret+' title="Copies the full SSN. Each copy is logged.">Copy securely</button>'+_rvShowBtn(p.secret.indexOf('applicant')>=0?'ssn':'member_ssn',p.secret):RV_DASH;
       return '<tr>'+cell(p.name.filter(function(x){return _rvText(x);}).join(' '))+cell(p.relation)+cell(_rvDate(p.dob))+'<td>'+(a!=null?a:RV_DASH)+'</td>'+
         cell(p.gender)+cell(p.married)+cell(p.tobacco)+cell(p.height)+cell(p.weight)+cell(p.insured)+'<td class="rv-nowrap">'+ssnCell+'</td></tr>';
     }).join('')+'</tbody></table></div>';
@@ -3015,28 +3020,85 @@ function _versionOnScreen(){
   if(rv&&rv.style.display!=='none'&&_recordViewRow)return _recordViewRow.row_version_hex||null;
   return _rowVersion||null;
 }
+// One stored value from the server, which logs it as copied or shown before sending it.
+function _askSecret(btn,purpose){
+  var id=editingId;
+  var body={field:btn.getAttribute('data-field'),expected_version:_versionOnScreen()};
+  if(!body.expected_version){toast('Reopen this client, then try again.','info');return null;}
+  if(btn.hasAttribute('data-member-id'))body.member_id=parseInt(btn.getAttribute('data-member-id'),10);
+  if(purpose)body.purpose=purpose;
+  btn.disabled=true;
+  return fetch(API_BASE+'/health-clients/'+encodeURIComponent(id)+'/reveal',{method:'POST',headers:apiHeaders(),body:JSON.stringify(body)})
+    .then(function(r){return r.json().catch(function(){return {};}).then(function(b){if(!r.ok)throw new Error(b.error||('HTTP '+r.status));return b;});})
+    .then(function(b){btn.disabled=false;return String(b.value||'');},function(e){btn.disabled=false;throw e;});
+}
 function copySecurely(btn){
   if(editingId==null||btn.disabled)return;
-  var id=editingId,ref=recordRef();
-  var body={field:btn.getAttribute('data-field'),expected_version:_versionOnScreen()};
-  if(!body.expected_version){toast('Reopen this client, then copy again.','info');return;}
-  if(btn.hasAttribute('data-member-id'))body.member_id=parseInt(btn.getAttribute('data-member-id'),10);
-  btn.disabled=true;
-  fetch(API_BASE+'/health-clients/'+encodeURIComponent(id)+'/reveal',{method:'POST',headers:apiHeaders(),body:JSON.stringify(body)})
-    .then(function(r){return r.json().catch(function(){return {};}).then(function(b){if(!r.ok)throw new Error(b.error||('HTTP '+r.status));return b;});})
-    .then(function(b){
-      btn.disabled=false;
+  var ref=recordRef(),view=_viewSeq,field=btn.getAttribute('data-field');
+  var ask=_askSecret(btn);if(!ask)return;
+  ask.then(function(val){
       if(!stillOnRef(ref))return;
-      var val=String(b.value||'');
-      if(body.field==='card_number')val=val.replace(/\s+/g,'');
+      if(field==='card_number')val=val.replace(/\s+/g,'');
       if(!val){toast('Nothing on file to copy.','info');return;}
-      return navigator.clipboard.writeText(val).then(function(){
+      return Promise.resolve().then(function(){return navigator.clipboard.writeText(val);}).then(function(){
         _rvFlash(btn);
-        toast('Copied '+(RV_FIELD_NAMES[body.field]||'value')+'. This copy is logged.','success',2500);
+        toast('Copied '+(RV_FIELD_NAMES[field]||'value')+'. This copy is logged.','success',2500);
+      },function(){
+        // The browser refused the clipboard. The value is already logged as given out, so show it instead.
+        if(!stillOnRef(ref)||view!==_viewSeq)return;
+        _showSecretAt(btn,field,val);
+        toast('Your browser blocked the copy, so the number is shown for 30 seconds instead.','info',5000);
       });
     })
-    .catch(function(err){btn.disabled=false;toast('Could not copy: '+((err&&err.message)||'try again'),'error');});
+    .catch(function(err){toast('Could not copy: '+((err&&err.message)||'try again'),'error');});
 }
+// ── Show a hidden number ──────────────────────────────────────────────────────────────────────
+// One at a time, for 30 seconds, in its own line. Never put in the box itself: the form would save it.
+var SECRET_SHOW_MS=30000,_shownSecret=null;
+function hideSecret(){
+  var s=_shownSecret;_shownSecret=null;
+  if(!s)return;
+  clearTimeout(s.timer);s.el.textContent='';s.el.remove();
+  if(s.btn.classList.contains('secret-show'))s.btn.textContent='Show';
+}
+function _showSecretAt(btn,field,val){
+  hideSecret();
+  if(!btn.isConnected)return;
+  var el=document.createElement('div');el.className='secret-shown';
+  if(field==='card_number')val=val.replace(/\s+/g,'').replace(/(.{4})(?=.)/g,'$1 ');
+  el.textContent=val;
+  var box=btn.closest('.field'),label=box&&box.querySelector('label');
+  if(label)label.insertAdjacentElement('afterend',el);else btn.parentNode.appendChild(el);
+  if(btn.classList.contains('secret-show'))btn.textContent='Hide';
+  _shownSecret={el:el,btn:btn,timer:setTimeout(hideSecret,SECRET_SHOW_MS)};
+}
+function showSecret(btn){
+  if(btn.disabled)return;
+  if(_shownSecret&&_shownSecret.btn===btn){hideSecret();return;}
+  var inp=btn.hasAttribute('data-show')?document.getElementById(btn.getAttribute('data-show')):null;
+  if(inp){
+    if(!inp.value.trim()){toast('Nothing on file.','info');return;}
+    var row=inp.closest('.member-row-data'),known=_COPY_FIELDS[inp.id];
+    var stored=editingId!=null&&(known?_secretAsLoaded(inp.id):!!(row&&row.dataset.memberId&&row.dataset.ssnLoaded&&inp.value===row.dataset.ssnLoaded));
+    if(!stored){
+      if(_isMaskedVal(inp.value)){toast('Save first, then show it.','info');return;}
+      _showSecretAt(btn,known||'member_ssn',inp.value);return; // typed here and not saved yet
+    }
+    btn.setAttribute('data-field',known||'member_ssn');
+    if(!known)btn.setAttribute('data-member-id',row.dataset.memberId);
+  }
+  if(editingId==null)return;
+  var ref=recordRef(),view=_viewSeq,ask=_askSecret(btn,'show');if(!ask)return;
+  ask.then(function(val){
+    if(!stillOnRef(ref)||view!==_viewSeq)return;
+    if(!val){toast('Nothing on file.','info');return;}
+    _showSecretAt(btn,btn.getAttribute('data-field'),val);
+  }).catch(function(err){toast('Could not show it: '+((err&&err.message)||'try again'),'error');});
+}
+document.addEventListener('click',function(e){
+  var b=e.target&&e.target.closest&&e.target.closest('.secret-show');
+  if(b){e.preventDefault();showSecret(b);}
+});
 
 // Per-client access history, read from the same audit table the writes above and documents.js write
 // to.
@@ -4014,7 +4076,7 @@ function addMemberRow(data){
     '<div class="field"><label>Weight</label><input data-field="weight" value="'+escHtml(data&&data.weight||'')+'" placeholder="lbs"></div>'+
     '<div class="field"><label>DOB</label><input type="date" data-field="dob" id="'+uid+'_dob" value="'+escHtml(data&&data.dob||'')+'" onchange="calcMemberAge(this,\''+uid+'_age\')"></div>'+
     '<div class="field"><label>Age</label><input data-field="age" id="'+uid+'_age" readonly style="background:#f9f9f9;" value="'+escHtml(data&&(ageFromDob(data.dob)!==null?ageFromDob(data.dob):data.age)||'')+'"></div>'+
-    '<div class="field"><label>SSN</label><input data-field="ssn" id="'+uid+'_ssn" type="password" placeholder="XXX-XX-XXXX" value="'+escHtml(data&&data.ssn||'')+'" oninput="formatSSN(this)" onfocus="focusReveal(this)" onblur="blurReveal(this)" maxlength="11"></div>'+
+    '<div class="field"><label>SSN <button type="button" class="secret-show" data-show="'+uid+'_ssn">Show</button></label><input data-field="ssn" id="'+uid+'_ssn" type="password" placeholder="XXX-XX-XXXX" value="'+escHtml(data&&data.ssn||'')+'" oninput="formatSSN(this)" onfocus="focusReveal(this)" onblur="blurReveal(this)" maxlength="11"></div>'+
     mkSel('Insured','insured',['','Yes','No','CHIP'],data)+
     _memberMenuHtml();
   if(_formRecords)div.dataset.mkey='ref:new'+(++_memberRefSeq);
