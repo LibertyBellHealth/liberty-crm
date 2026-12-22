@@ -2665,13 +2665,14 @@ function renderRecordView(row){
   row.members.forEach(function(m,i){
     people.push({name:[m.first_name,m.middle_initial,m.last_name],relation:m.relation,married:m.married,gender:m.gender,tobacco:m.tobacco,
       dob:m.dob,height:m.height,weight:m.weight,insured:m.insured,ssn:m.ssn,
-      secret:m.member_id?' data-member-id="'+escHtml(m.member_id)+'"':' data-member-index="'+escHtml(m.index!=null?m.index:i)+'"'});
+      // Copied by member id only; a member without one (not saved as a record yet) has no copy button.
+      secret:m.member_id?' data-member-id="'+escHtml(m.member_id)+'"':null});
   });
   var hh='<div class="rv-table-wrap"><table class="rv-table"><thead><tr><th>Name</th><th>Relation</th><th>DOB</th><th>Age</th><th>Gender</th><th>Married</th><th>Tobacco</th><th>Height</th><th>Weight</th><th>Insured</th><th>SSN</th></tr></thead><tbody>'+
     people.map(function(p){
       var a=ageFromDob(p.dob);
       var cell=function(v){v=_rvText(v);return '<td>'+(v?'<span class="rv-val" data-copy="'+escHtml(v)+'" title="Click to copy">'+escHtml(v)+'</span>':RV_DASH)+'</td>';};
-      var ssnCell=_rvText(p.ssn)?'<span class="rv-masked">'+escHtml(p.ssn)+'</span> <button type="button" class="rv-secure" data-field="'+(p.secret.indexOf('applicant')>=0?'ssn':'member_ssn')+'"'+p.secret+' title="Copies the full SSN. Each copy is logged.">Copy securely</button>':RV_DASH;
+      var ssnCell=_rvText(p.ssn)&&!p.secret?'<span class="rv-masked">'+escHtml(p.ssn)+'</span>':_rvText(p.ssn)?'<span class="rv-masked">'+escHtml(p.ssn)+'</span> <button type="button" class="rv-secure" data-field="'+(p.secret.indexOf('applicant')>=0?'ssn':'member_ssn')+'"'+p.secret+' title="Copies the full SSN. Each copy is logged.">Copy securely</button>':RV_DASH;
       return '<tr>'+cell(p.name.filter(function(x){return _rvText(x);}).join(' '))+cell(p.relation)+cell(_rvDate(p.dob))+'<td>'+(a!=null?a:RV_DASH)+'</td>'+
         cell(p.gender)+cell(p.married)+cell(p.tobacco)+cell(p.height)+cell(p.weight)+cell(p.insured)+'<td class="rv-nowrap">'+ssnCell+'</td></tr>';
     }).join('')+'</tbody></table></div>';
@@ -2797,7 +2798,6 @@ function copySecurely(btn){
   var body={field:btn.getAttribute('data-field'),expected_version:_versionOnScreen()};
   if(!body.expected_version){toast('Reopen this client, then copy again.','info');return;}
   if(btn.hasAttribute('data-member-id'))body.member_id=parseInt(btn.getAttribute('data-member-id'),10);
-  else if(btn.hasAttribute('data-member-index'))body.member_index=parseInt(btn.getAttribute('data-member-index'),10);
   btn.disabled=true;
   fetch(API_BASE+'/health-clients/'+encodeURIComponent(id)+'/reveal',{method:'POST',headers:apiHeaders(),body:JSON.stringify(body)})
     .then(function(r){return r.json().catch(function(){return {};}).then(function(b){if(!r.ok)throw new Error(b.error||('HTTP '+r.status));return b;});})

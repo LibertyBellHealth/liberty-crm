@@ -248,3 +248,15 @@ test('saving the masked form with a household member sends records only, never a
   assert.ok(!('members_json' in body) && !('ancil_plans_json' in body), 'the server rebuilds those from the records');
   assert.ok(!post.opts.body.includes('•••-••-4444') || body.members[0].ssn === '•••-••-4444', 'masked SSN only as the unchanged-marker on its record');
 });
+
+test('a household SSN is copied by member id only; a member without one has no copy button (Round F, M17)', async () => {
+  const w = loadApp();
+  const row = Object.assign({}, MASKED, { members: [MASKED.members[0], { first_name: 'Zznoid', relation: 'Child', ssn: '•••-••-5555' }] });
+  setup(w, () => resp(200, row));
+  w.editClient(7); await tick(); await tick();
+  const btns = Array.from(w.document.querySelectorAll('#viewRecord .rv-secure[data-field="member_ssn"]'));
+  assert.strictEqual(btns.length, 1);
+  assert.strictEqual(btns[0].getAttribute('data-member-id'), '31');
+  assert.ok(!w.document.querySelector('[data-member-index]'));
+  assert.ok(w.document.getElementById('viewRecord').textContent.includes('•••-••-5555'), 'the masked value still shows');
+});
