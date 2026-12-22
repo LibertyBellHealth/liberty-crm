@@ -260,3 +260,14 @@ test('a household SSN is copied by member id only; a member without one has no c
   assert.ok(!w.document.querySelector('[data-member-index]'));
   assert.ok(w.document.getElementById('viewRecord').textContent.includes('•••-••-5555'), 'the masked value still shows');
 });
+
+test('people who left the household show in its history, with no SSN (Round G, M12)', async () => {
+  const w = loadApp();
+  const row = Object.assign({}, MASKED, { removed_members: [{ member_id: 40, first_name: 'Zzgone', last_name: 'Zztest', removed_at: '2026-12-01T10:00:00Z',
+    removed_by: 'agent@example.com', history: [{ changed_at: '2026-11-01T10:00:00Z', changed_by: 'agent@example.com', previous: { relation: 'Spouse' } }] }] });
+  setup(w, () => resp(200, row));
+  w.editClient(7); await tick(); await tick();
+  const txt = w.document.getElementById('viewRecord').textContent;
+  assert.match(txt, /Zzgone Zztest: removed from the household/);
+  assert.match(txt, /Zzgone Zztest: Relation was Spouse|Zzgone Zztest: relation was Spouse/);
+});

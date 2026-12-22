@@ -628,11 +628,17 @@ function dbRowToClient(row){
   return c;
 }
 
+// Loads can overlap (a save, a revalidate, a sign-in); only the newest one's answer is used. Sign-out also
+// drops one still in flight.
+var _clientsLoadSeq=0;
 function loadClients(){
+  var seq=++_clientsLoadSeq,gen=_sessionGen;
+  var current=function(){return seq===_clientsLoadSeq&&gen===_sessionGen;};
   fetch(API_BASE+'/health-clients',{headers:apiHeaders()})
   .then(_apiOk)
-  .then(function(r){_noteRecordsServer(r);return r.json();})
+  .then(function(r){if(!current())return null;_noteRecordsServer(r);return r.json();})
   .then(function(data){
+    if(!data||!current())return;
     clients=data.map(function(row){return dbRowToClient(row);});
     _setDashSupported(!data.length||Object.prototype.hasOwnProperty.call(data[0],'household'));
     // Seed the filtered-results cache so sort/pagination work before any filter is applied
@@ -647,6 +653,7 @@ function loadClients(){
     renderReportCards();renderReminderBanner();refreshReferrerDatalist();_dashRefresh();
     renderSidebarRecent(); // names only resolvable once clients are in memory
   }).catch(function(e){
+    if(!current())return;   // a newer load is on its way, or the user signed out
     // Surface a failed reload. The roster already in memory is left alone: stale but labelled beats
     // blank.
     console.error('Load error:',e);
@@ -2680,7 +2687,7 @@ function renderRecordView(row){
       return '<tr>'+cell(p.name.filter(function(x){return _rvText(x);}).join(' '))+cell(p.relation)+cell(_rvDate(p.dob))+'<td>'+(a!=null?a:RV_DASH)+'</td>'+
         cell(p.gender)+cell(p.married)+cell(p.tobacco)+cell(p.height)+cell(p.weight)+cell(p.insured)+'<td class="rv-nowrap">'+ssnCell+'</td></tr>';
     }).join('')+'</tbody></table></div>';
-  out.push(_rvSection('household','Household ('+people.length+')',_rvHouseholdLinks(row)+hh+_rvMemberHistory(row.members||[])+_rvGrid([_rvSecret("Mother's maiden name",row.mothers_maiden,'mothers_maiden')])));
+  out.push(_rvSection('household','Household ('+people.length+')',_rvHouseholdLinks(row)+hh+_rvMemberHistory(row.members||[],row.removed_members)+_rvGrid([_rvSecret("Mother's maiden name",row.mothers_maiden,'mothers_maiden')])));
 
   // Address & contact
   var bill=_rvText(c.f_billAddress),bm=bill.match(/^\[(BILL(?:ING)?|BOTH|MAIL(?:ING)?)\]\s*(.*)$/i);
@@ -2740,9 +2747,15 @@ function renderRecordView(row){
 // Each member's earlier values, newest first. The SSN itself is never kept, only that it changed.
 var _RV_MEMBER_LABELS={first_name:'First name',middle_initial:'MI',last_name:'Last name',relation:'Relation',dob:'DOB',dob_text:'DOB',gender:'Gender',
   married:'Married',tobacco:'Tobacco',height:'Height',weight:'Weight',insured:'Insured'};
-function _rvMemberHistory(members){
+// removed: people who left the household (names, when, by whom, their past changes; never an SSN).
+function _rvMemberHistory(members,removed){
   var items=[];
-  members.forEach(function(m){
+  (Array.isArray(removed)?removed:[]).forEach(function(m){
+    var nm=[m.first_name,m.last_name].map(_rvText).filter(Boolean).join(' ')||'A household member';
+    items.push('<li><b>'+escHtml(_rvStamp(m.removed_at))+'</b>'+(m.removed_by?' · '+escHtml(m.removed_by):'')+' · '+escHtml(nm)+': '+
+      escHtml(m.moved_to_client_id?'moved to their own application':'removed from the household')+'</li>');
+  });
+  members.concat(Array.isArray(removed)?removed:[]).forEach(function(m){
     var nm=[m.first_name,m.last_name].map(_rvText).filter(Boolean).join(' ')||'A household member';
     (Array.isArray(m.history)?m.history:[]).forEach(function(h){
       var pv=h.previous||{},was=[];
@@ -2939,7 +2952,9 @@ function saveClient(onSuccess,allowDuplicate){
     // The report of what happened is never suppressed, only named — by now the operator may be
     // looking at somebody else, and "Client saved!" would be about the wrong person.
     if(moving){
-      toast('Saved. '+moving.name+' now has their own application and has left the household of '+moving.household+'.','success',8000);
+      var lnc=res&&res.last_name_changed;
+      toast('Saved. '+moving.name+' now has their own application and has left the household of '+moving.household+'.'+
+        (lnc?' Note: the last name was '+(lnc.was||'different')+' in the household and is now '+(data.f_lastName||'')+'.':''),'success',lnc?12000:8000);
       return;
     }
     toast(still?'Client saved!':('Saved '+(_auditName(data)||'that client')+'.'),'success');
@@ -3867,7 +3882,8 @@ var REPORT_COLUMNS=[
 var REPORT_DEFAULT_COLUMNS=['name','phone','planType','carrier','agent','status','renewal'];
 var _PLAN_FILTERS=['planType','carrier','planName','policyStatus','from','to'];
 
-function _rlo(v){return String(v==null?'':v).trim().toLowerCase();}
+// One rule for comparing names everywhere (reports, carrier counts): trimmed, inner spaces collapsed, any case.
+function _rlo(v){return String(v==null?'':v).trim().replace(/\s+/g,' ').toLowerCase();}
 // Plans as the server sends them; a client the server sent none for falls back to its single health plan.
 function reportPlans(c){
   // Every client is on plan records once the server has them; the old fields only matter on an older server.
@@ -4877,7 +4893,7 @@ function showPrompt(title,message,defaultVal,onOk,opts){
 // ── Carrier directory (Phase 4, slice 5) ─────────────────────────────────────────────────────────
 // Kept in the shared "carriers" setting. A carrier is deactivated rather than deleted once clients use
 // it, so old plans keep their name. No portal passwords here, ever.
-function _carrierKey(n){return String(n||'').trim().replace(/\s+/g,' ').toLowerCase();}
+function _carrierKey(n){return _rlo(n);}
 function _carrierStates(v){return String(v||'').toUpperCase().split(/[^A-Z]+/).filter(function(s){return s.length===2;}).filter(function(s,i,a){return a.indexOf(s)===i;});}
 function carrierActive(c){return c&&c.active!==false;}
 function carrierPolicyCount(name){
@@ -5742,7 +5758,7 @@ function deleteTodo(id){
   if(!t)return;
   showConfirm('Delete this task?',function(){
     // Remove locally only once the server has accepted it, or the task returns at the next load.
-    deleteTaskAPI(t.dbId,t.rowVersion).then(function(){
+    deleteTaskAPI(t.dbId,t.rowVersion||t.version).then(function(){
       _todos=_todos.filter(function(x){return x!==t;});
       renderTodos();
     }).catch(function(e){
@@ -5758,7 +5774,7 @@ function clearCompletedTodos(){
   if(!doneTasks.length){toast('No completed tasks to clear.','info');return;}
   showConfirm('Remove '+doneTasks.length+' completed task'+(doneTasks.length!==1?'s':'')+'?',function(){
     Promise.all(doneTasks.map(function(t){
-      return deleteTaskAPI(t.dbId,t.rowVersion).then(function(){return t;}).catch(function(){return null;});
+      return deleteTaskAPI(t.dbId,t.rowVersion||t.version).then(function(){return t;}).catch(function(){return null;});
     })).then(function(results){
       var removed=results.filter(Boolean);
       _todos=_todos.filter(function(x){return removed.indexOf(x)<0;});

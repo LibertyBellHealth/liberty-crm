@@ -232,7 +232,7 @@ test('a moved person retyped as someone else needs "Yes, same person" before sav
     const b = JSON.parse(o.body); sent.push(b);
     return sent.length === 1
       ? resp(409, { error: 'Not saved: the first name on this application no longer match Zzkid Zztest, the household member being moved. Is it still the same person?', identity_mismatch: true })
-      : resp(201, { id: 99 });
+      : resp(201, { id: 99, last_name_changed: { was: 'Zztest' } });
   } });
   w.saveClient(); await tick(); await tick(); await tick();
   assert.match(w.document.getElementById('confirmMessage').textContent, /no longer match Zzkid Zztest[\s\S]*start a separate new client instead/);
@@ -241,6 +241,7 @@ test('a moved person retyped as someone else needs "Yes, same person" before sav
   assert.strictEqual(sent.length, 2);
   assert.strictEqual(sent[1].from_member.identity_confirmed, true);
   assert.ok(calls.toasts.some((t) => /now has their own application/.test(t)), calls.toasts.join(' | '));
+  assert.ok(calls.toasts.some((t) => /Note: the last name was Zztest in the household/.test(t)), 'a new last name is pointed out (Round G, M10)');
 });
 
 test('a household member SSN that is not 9 digits stops the save, named by member (Round D)', async () => {
