@@ -628,11 +628,17 @@ function dbRowToClient(row){
   return c;
 }
 
+// Loads can overlap (a save, a revalidate, a sign-in); only the newest one's answer is used. Sign-out also
+// drops one still in flight.
+var _clientsLoadSeq=0;
 function loadClients(){
+  var seq=++_clientsLoadSeq,gen=_sessionGen;
+  var current=function(){return seq===_clientsLoadSeq&&gen===_sessionGen;};
   fetch(API_BASE+'/health-clients',{headers:apiHeaders()})
   .then(_apiOk)
-  .then(function(r){_noteRecordsServer(r);return r.json();})
+  .then(function(r){if(!current())return null;_noteRecordsServer(r);return r.json();})
   .then(function(data){
+    if(!data||!current())return;
     clients=data.map(function(row){return dbRowToClient(row);});
     _setDashSupported(!data.length||Object.prototype.hasOwnProperty.call(data[0],'household'));
     // Seed the filtered-results cache so sort/pagination work before any filter is applied
@@ -647,6 +653,7 @@ function loadClients(){
     renderReportCards();renderReminderBanner();refreshReferrerDatalist();_dashRefresh();
     renderSidebarRecent(); // names only resolvable once clients are in memory
   }).catch(function(e){
+    if(!current())return;   // a newer load is on its way, or the user signed out
     // Surface a failed reload. The roster already in memory is left alone: stale but labelled beats
     // blank.
     console.error('Load error:',e);
@@ -3875,7 +3882,8 @@ var REPORT_COLUMNS=[
 var REPORT_DEFAULT_COLUMNS=['name','phone','planType','carrier','agent','status','renewal'];
 var _PLAN_FILTERS=['planType','carrier','planName','policyStatus','from','to'];
 
-function _rlo(v){return String(v==null?'':v).trim().toLowerCase();}
+// One rule for comparing names everywhere (reports, carrier counts): trimmed, inner spaces collapsed, any case.
+function _rlo(v){return String(v==null?'':v).trim().replace(/\s+/g,' ').toLowerCase();}
 // Plans as the server sends them; a client the server sent none for falls back to its single health plan.
 function reportPlans(c){
   // Every client is on plan records once the server has them; the old fields only matter on an older server.
@@ -4885,7 +4893,7 @@ function showPrompt(title,message,defaultVal,onOk,opts){
 // ── Carrier directory (Phase 4, slice 5) ─────────────────────────────────────────────────────────
 // Kept in the shared "carriers" setting. A carrier is deactivated rather than deleted once clients use
 // it, so old plans keep their name. No portal passwords here, ever.
-function _carrierKey(n){return String(n||'').trim().replace(/\s+/g,' ').toLowerCase();}
+function _carrierKey(n){return _rlo(n);}
 function _carrierStates(v){return String(v||'').toUpperCase().split(/[^A-Z]+/).filter(function(s){return s.length===2;}).filter(function(s,i,a){return a.indexOf(s)===i;});}
 function carrierActive(c){return c&&c.active!==false;}
 function carrierPolicyCount(name){
