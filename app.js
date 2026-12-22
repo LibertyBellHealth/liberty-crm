@@ -3639,7 +3639,7 @@ function lookupZip(el,prefix,forRef){
     var sel=document.getElementById('f_'+prefix+'County');
     var bundled=bundledCounties(zip);
     if(bundled&&bundled.length&&sel){populateCountySel(sel,bundled,null);}
-    else{fetchCountiesForPlaces(data.places,prefix,null,forRef);}
+    else{fetchCountiesForPlaces(data.places,prefix,null,forRef,zip);}
   }).catch(function(){});
 }
 function restoreCounty(zip,prefix,saved,forRef){
@@ -3651,12 +3651,13 @@ function restoreCounty(zip,prefix,saved,forRef){
   fetch('https://api.zippopotam.us/us/'+z).then(function(r){return r.json();}).then(function(data){
     if(!data.places||!data.places.length)return;
     // No guard here: fetchCountiesForPlaces guards the only write that reaches the DOM.
-    fetchCountiesForPlaces(data.places,prefix,saved,forRef);
+    fetchCountiesForPlaces(data.places,prefix,saved,forRef,z);
   }).catch(function(){});
 }
 // Query FCC for every place in the zip (a zip can span counties) and dedupe. One county is selected;
 // several give a dropdown.
-function fetchCountiesForPlaces(places,prefix,saved,forRef){
+// zip: the ZIP this answer is for; if the field holds another one by now, the answer is dropped.
+function fetchCountiesForPlaces(places,prefix,saved,forRef,zip){
   var sel=document.getElementById('f_'+prefix+'County');if(!sel)return;
   Promise.all(places.map(function(p){
     if(!p.latitude||!p.longitude)return Promise.resolve([]);
@@ -3671,6 +3672,9 @@ function fetchCountiesForPlaces(places,prefix,saved,forRef){
     // Capturing `sel` above is no protection: the county field is one static element shared by
     // every patient, so the node that was captured IS the node now on screen. The id is the guard.
     if(!stillOnRef(forRef))return;
+    var zf=document.getElementById('f_'+prefix+'Zip');
+    var cur=zf&&_zip5(zf.value);
+    if(zip&&cur&&cur!==zip)return;
     if(counties.length)populateCountySel(sel,counties,saved);
     else sel.innerHTML='<option value=""></option>';
   });
