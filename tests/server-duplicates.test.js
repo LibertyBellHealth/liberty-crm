@@ -28,7 +28,7 @@ function newClientForm(responses) {
   const w = loadApp();
   resetStorage(w);
   formDom(w);
-  w.eval('editingId=null;_fullRecordFailed=false;_fullRecordLoading=false;');
+  w.eval('editingId=null;_fullRecordFailed=false;_fullRecordLoading=false;_recordsStale=false;');
   w.document.getElementById('f_firstName').value = 'Jane';
   w.document.getElementById('f_lastName').value = 'Doe';
   const posts = [], toasts = [], opened = [];

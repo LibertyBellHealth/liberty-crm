@@ -50,7 +50,7 @@ test('a lost answer on a new client says so, and saving again reuses the same sa
   let n = 0;
   stub(app, { toast: (m) => calls.toasts.push(String(m)), aiTrack: () => {}, addAuditEntry: () => {}, loadClients: () => {}, showView: () => {},
     fetch: (url, o) => { calls.bodies.push(JSON.parse(o.body)); return ++n === 1 ? Promise.reject(new TypeError('Failed to fetch')) : resp(201, { id: 5, repeated: true }); } });
-  app.eval('editingId=null;_formDirty=false;_saveInFlight=false;');
+  app.eval('editingId=null;_formDirty=false;_saveInFlight=false;_recordsStale=false;');
   app.document.getElementById('f_firstName').value = 'Zzlost';
   app.saveClient(); await settle();
   assert.match(calls.toasts.join(' '), /could not confirm the save .* It is safe, it won't make a second copy/);

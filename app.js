@@ -1006,6 +1006,8 @@ function startNewApp(type){
   try{addDoctorRow();}catch(e){}
   try{addMedRow();}catch(e){}
   try{loadCarriersToSelect();}catch(e){}
+  // Shows who each plan covers from the start, so it is decided before the first save.
+  try{_attachRecords({health:null,others:[],past:[],members:[],isNew:true});}catch(e){}
   document.getElementById('formTitle').textContent='New Health Application';
   document.getElementById('deleteBtn').style.display='none';
   document.getElementById('deleteBtn2').style.display='none';
@@ -1393,6 +1395,7 @@ function _clearOffListOptions(){
 }
 function clearForm(){
   _loadedSecrets={};
+  _pdfCarry=null;
   _syncContactFields();
   clearFormDirty();
   try{_attachRecords(null);}catch(e){}
@@ -1707,7 +1710,9 @@ function _dropRecordSections(){
 // When the server sends plans[] and members[] (Phase 2), each plan line and household row on the form
 // is tied to its record, and Save sends them as records: an edit keeps the old version in History,
 // a removed plan goes to Past plans. Without them the form saves the old way.
-var _serverRecords=false; // the server keeps plans and households as records, so a new client can be sent that way
+// The Health server keeps plans and households as records (all of them, since Round A), so a new client is
+// always sent that way, even before the client list has loaded.
+var _serverRecords=true;
 function _noteRecordsServer(r){try{if(r&&r.headers&&r.headers.get('X-Health-Records')==='1')_serverRecords=true;}catch(e){}}
 var _formRecords=null;   // {health, others, past, members} from the full record, or null
 var _recordsStale=false; // saved as records: new IDs exist, so reopen before saving again
@@ -1745,8 +1750,21 @@ function _recordsFromRow(row){
 }
 function _memberRows(){return Array.prototype.slice.call(document.querySelectorAll('#membersContainer .member-row-data'));}
 function _rowFirst(row){var f=row.querySelector('[data-field="firstName"]'),l=row.querySelector('[data-field="lastName"]');return (f&&f.value.trim())||(l&&l.value.trim())||'(no name)';}
-function _defaultCovers(){return {applicant:true,keys:_memberRows().map(function(r){return r.dataset.mkey;}).filter(Boolean)};}
-function _coversOf(el){try{return el&&el.dataset.covers?JSON.parse(el.dataset.covers):_defaultCovers();}catch(e){return _defaultCovers();}}
+function _defaultCovers(el){
+  // A new client: the health plan follows the Insured answers until the agent picks; other plans start with
+  // nobody (the application doesn't say), as the import does.
+  if(_formRecords&&_formRecords.isNew)return (!el||el.id==='healthPlanRec')?_insuredCovers():{applicant:false,keys:[]};
+  return {applicant:true,keys:_memberRows().map(function(r){return r.dataset.mkey;}).filter(Boolean)};
+}
+function _insuredCovers(){
+  var ins=document.getElementById('f_insured'),keys=[];
+  _memberRows().forEach(function(r){
+    var f=r.querySelector('[data-field="insured"]');
+    if(f&&String(f.value||'').trim().toLowerCase()==='yes'){if(!r.dataset.mkey)r.dataset.mkey='ref:new'+(++_memberRefSeq);keys.push(r.dataset.mkey);}
+  });
+  return {applicant:!/^(no|chip|chips)$/i.test(String((ins&&ins.value)||'').trim()),keys:keys};
+}
+function _coversOf(el){try{return el&&el.dataset.covers?JSON.parse(el.dataset.covers):_defaultCovers(el);}catch(e){return _defaultCovers(el);}}
 function _coversLabel(cv){
   var names=[];
   if(cv.applicant){var fn=document.getElementById('f_firstName');names.push((fn&&fn.value.trim())||'Applicant');}
@@ -1769,6 +1787,12 @@ function _renderPlanLine(el){
   if(typed.length&&el.dataset.removed!=='1')html+='<span class="plan-note">Kept as typed: '+escHtml(typed.map(function(k){return k.replace(/_/g,' ')+' "'+p.unreadable_values[k]+'"';}).join('; '))+'</span>';
   host.innerHTML=html;
 }
+// The "Covers:" lines follow Insured answers and names as they are typed.
+document.addEventListener('change',function(e){
+  var t=e.target;if(!t)return;
+  var f=t.dataset&&t.dataset.field;
+  if(t.id==='f_insured'||t.id==='f_firstName'||f==='insured'||f==='firstName')_refreshCoversLabels();
+});
 function _refreshCoversLabels(){
   if(!_formRecords)return;
   var els=[document.getElementById('healthPlanRec')].concat(Array.prototype.slice.call(document.querySelectorAll('#ancilContainer .ancil-row-wrap')));
@@ -1917,11 +1941,12 @@ function _collectRecords(){
   });
   var plans=[],hl=document.getElementById('healthPlanRec');
   // A field with no box on the form (Subsidy, today) keeps the value on the record.
-  var hv={};_HEALTH_MAP.forEach(function(x){var e=document.getElementById('f_'+x[1]);if(e)hv[x[0]]=String(e.value||'').trim();});
+  var hv={};_HEALTH_MAP.forEach(function(x){var e=document.getElementById('f_'+x[1]);if(e)hv[x[0]]=String(e.value||'').trim();
+    else if(!editingId&&_pdfCarry&&_pdfCarry['f_'+x[1]]!=null)hv[x[0]]=String(_pdfCarry['f_'+x[1]]).trim();});
   if(Object.keys(hv).some(function(k){return hv[k];})){
     var removed=hl&&hl.dataset.removed==='1';
     var hp=_planPayload(removed?null:rec.health,'Health',hv,'Health plan',errs);
-    hp.covers=_coversPayload(removed||!hl?_defaultCovers():_coversOf(hl),sent);
+    hp.covers=_coversPayload(removed||!hl?_defaultCovers(hl):_coversOf(hl),sent);
     plans.push(hp);
   }
   document.querySelectorAll('#ancilContainer .ancil-row-wrap').forEach(function(wrap){
@@ -2886,6 +2911,7 @@ function renderClientAudit(clientName,rows){
 }
 function saveClient(onSuccess,allowDuplicate){
   var data=getFormData();
+  if(!editingId&&_pdfCarry)Object.keys(_pdfCarry).forEach(function(k){if(data[k]==null||String(data[k]).trim()==='')data[k]=_pdfCarry[k];});
   // The read view is not a form: there is nothing on it to save.
   var rvEl=document.getElementById('viewRecord');
   if(rvEl&&rvEl.style.display!=='none'){toast('Click "Edit application" to make changes.','info');return;}
@@ -3838,7 +3864,7 @@ function addAncilRow(data){
   }
   document.getElementById('ancilContainer').appendChild(wrap);
   // A plan added while records are on covers the whole household until the agent says otherwise.
-  if(_formRecords){wrap.dataset.covers=JSON.stringify(_defaultCovers());_renderPlanLine(wrap);}
+  if(_formRecords){wrap.dataset.covers=JSON.stringify(_defaultCovers(wrap));_renderPlanLine(wrap);}
   calcTotalMonthly();
   if(byUser)markFormDirty();
 }
@@ -4469,12 +4495,9 @@ function _fullAppData(row,m,data){
   data.f_hasMedicare=!!String(data.f_medicareNum||'').trim();
   data.f_hasMedicaid=!!String(data.f_medicaid||'').trim();
   if(data.f_waiveDental===undefined)data.f_waiveDental=false;
-  // The form has no carrier box: take it from the start of the plan name when it names a carrier on file.
-  if(!String(data.f_planCarrier||'').trim()&&data.f_planName){
-    var pn=_carrierKey(data.f_planName),best='';
-    (m._pdf?carriers:(_importCarrierSnap||carriers)||[]).forEach(function(c){var k=_carrierKey(c&&c.name);if(k&&(pn===k||pn.indexOf(k+' ')===0)&&k.length>_carrierKey(best).length)best=c.name;});
-    if(best)data.f_planCarrier=best;
-  }
+  // The form has no carrier box: the PDF button takes it from the start of the plan name. The import leaves
+  // it to the server, so a retried file always sends the same rows (same batch id).
+  if(m._pdf&&!String(data.f_planCarrier||'').trim()&&data.f_planName){var best=_carrierFromPlanName(data.f_planName);if(best)data.f_planCarrier=best;}
   return data;
 }
 function renderImportPreview(){
@@ -4552,12 +4575,8 @@ function downloadImportTemplate(){
   var wb=X.utils.book_new();X.utils.book_append_sheet(wb,ws,'Clients');
   X.writeFile(wb,'health-crm-import-template.xlsx');
 }
-// The carrier list as it was when the file was loaded: the import guesses carriers from it, and a retry must
-// send exactly the same rows to be recognised.
-var _importCarrierSnap=null;
 function handleCSV(event){
   var file=event.target.files[0];if(!file)return;
-  _importCarrierSnap=JSON.parse(JSON.stringify(carriers||[]));
   // Cleared so choosing the same file again, once fixed, still triggers a read.
   try{event.target.value='';}catch(e){}
   var probBox=document.getElementById('csvFileProblems');
@@ -4729,10 +4748,14 @@ var _APP_PDF_FIX={
 function _appPdfRow(f){
   var g=function(k){var v=f[k];if(v==null||v===false)return '';v=String(v);if(v==='/Off'||v==='Off')return '';return v.replace(/\s+/g,' ').trim();};
   var fix=function(kind,v){return v?(_APP_PDF_FIX[kind][v.toLowerCase()]||v):v;};
-  var day=function(v){
+  // A two-digit year: a birth date is never in the future; any other date (effective, pay, Medicare) is the
+  // one nearest today, so 01/01/27 is 2027, not 1927.
+  var day=function(v,born){
     var m=String(v||'').match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{2}|\d{4})$/);if(!m)return v;
     var mo=+m[1],d=+m[2],y=+m[3];
-    if(y<100)y+=y<=new Date().getFullYear()%100?2000:1900;
+    if(y<100){var now=new Date().getFullYear(),c=now-now%100;
+      if(born)y+=y<=now%100?c:c-100;
+      else{y+=c;if(y-now>50)y-=100;else if(now-y>50)y+=100;}}
     var dt=new Date(Date.UTC(y,mo-1,d));
     if(dt.getUTCFullYear()!==y||dt.getUTCMonth()!==mo-1||dt.getUTCDate()!==d)return v;
     return y+'-'+('0'+mo).slice(-2)+'-'+('0'+d).slice(-2);
@@ -4741,7 +4764,7 @@ function _appPdfRow(f){
   var middle=function(i){return g(i===5?'Middle':'Middle'+i);};
   var married=function(i){return g(i===1?'Marital':'Marital'+i);};
   var employer=function(nf,pf){return [g(nf),g(pf)].filter(Boolean).join(' · Ph: ');};
-  var r={'First Name':g('First NameRow1'),'Middle Initial':middle(1),'Last Name':g('Last NameRow1'),'Date of Birth':day(g('Date Of BirthRow1')),
+  var r={'First Name':g('First NameRow1'),'Middle Initial':middle(1),'Last Name':g('Last NameRow1'),'Date of Birth':day(g('Date Of BirthRow1'),true),
     'Gender':fix('gender',g('Dropdown20')),'SSN':g('SSNRow1'),'Married':married(1),'Tobacco':g('Tobbaco1'),'Height':g('HeightRow1'),
     'Weight':g('WeightRow1'),'Insured':fix('insured',g('Insured1')),
     'Phone':g('Phone1'),'Alt Phone':g('Phone2'),'Email':g('EMail'),'Email 2':g('EMail2'),'Address':g('Address'),'City':g('City'),
@@ -4772,7 +4795,7 @@ function _appPdfRow(f){
   for(var i=2;i<=8;i++){
     var p='Person '+i+' ';
     r[p+'First Name']=g('First NameRow'+i);r[p+'Middle Initial']=middle(i);r[p+'Last Name']=g('Last NameRow'+i);
-    r[p+'Gender']=fix('gender',g('Dropdown'+(19+i)));r[p+'Date of Birth']=day(g('Date Of BirthRow'+i));r[p+'SSN']=g('SSNRow'+i);
+    r[p+'Gender']=fix('gender',g('Dropdown'+(19+i)));r[p+'Date of Birth']=day(g('Date Of BirthRow'+i),true);r[p+'SSN']=g('SSNRow'+i);
     r[p+'Married']=married(i);r[p+'Tobacco']=g('Tobbaco'+i);r[p+'Height']=g('HeightRow'+i);r[p+'Weight']=g('WeightRow'+i);
     r[p+'Insured']=fix('insured',g('Insured'+i));
   }
@@ -4844,13 +4867,17 @@ function newClientFromPdf(event){
   };
   reader.readAsArrayBuffer(file);
 }
+// Values read from the PDF that have no box on the form (subsidy, application date, ...): kept and sent with
+// the first save, and listed for the agent to check.
+var _pdfCarry=null;
+var _PDF_CARRY_LABELS={f_subsidy:'Subsidy',f_date:'Application date',f_submittedBy:'Submitted by',f_totalFirstMonth:'Total first month',f_appFee:'App fee',f_waiveDental:'Waives dental'};
 function _fillNewClientFromRow(row,fileName){
   var data=_importRowToData(row,_appPdfMapping());
   startNewApp('health');
   setFormData(data);
   // The health plan starts with who the application marks Insured, like the import; other plans aren't on
   // the form. Shown on the form so the agent sees it and can change it.
-  _attachRecords({health:null,others:[],past:[],members:[]});
+  _attachRecords({health:null,others:[],past:[],members:[],isNew:true});
   var keys=[];
   _memberRows().forEach(function(r,i){
     r.dataset.mkey='ref:new'+(++_memberRefSeq);
@@ -4861,8 +4888,21 @@ function _fillNewClientFromRow(row,fileName){
   if(hl){hl.dataset.covers=JSON.stringify({applicant:!/^(no|chip|chips)$/i.test(String(data.f_insured||'').trim()),keys:keys});_renderPlanLine(hl);}
   document.querySelectorAll('#ancilContainer .ancil-row-wrap').forEach(function(w){w.dataset.covers=JSON.stringify({applicant:false,keys:[]});_renderPlanLine(w);});
   markFormDirty();
+  _pdfCarry={};var kept=[];
+  Object.keys(_PDF_CARRY_LABELS).forEach(function(k){
+    var v=data[k];if(v==null||v===false||String(v).trim()===''||document.getElementById(k))return;
+    _pdfCarry[k]=v;kept.push(_PDF_CARRY_LABELS[k]+(v===true?'':': '+v));
+  });
+  // A date the form can't hold (not a real date) would be dropped silently by the date box.
+  var lostDates=[];
+  Object.keys(data).forEach(function(k){
+    var el=document.getElementById(k);
+    if(el&&el.type==='date'&&String(data[k]==null?'':data[k]).trim()&&!el.value)lostDates.push((el.closest('.field')&&el.closest('.field').querySelector('label')||{}).textContent||k);
+  });
   try{logActivity('pdf_fill','new client form filled from an application PDF by '+currentUserEmail());}catch(e){}
-  toast('Filled from '+fileName+'. Check every section against the application, then Save. The PDF is not kept.','success',12000);
+  toast('Filled from '+fileName+'. Check every section against the application, then Save. The PDF is not kept.'+
+    (kept.length?'\n\nAlso saved from the PDF (no box on the form): '+kept.join('; ')+'.':'')+
+    (lostDates.length?'\n\nNot a valid date in the PDF, left blank: '+lostDates.join(', ')+'. Type it in.':''),lostDates.length?'error':'success',lostDates.length?20000:15000);
 }
 // ── Import on/off ───────────────────────────────────────────────────────────────────────────────────
 // After the one-time import an agent switches the import off, so an old or wrong file can't be loaded by
@@ -4906,17 +4946,23 @@ function toggleImportSwitch(){
   else go();
 }
 // What a full-application import will add, in counts.
+// The longest carrier on file that the plan name starts with (same rule as the server's import).
+function _carrierFromPlanName(planName){
+  var pn=_carrierKey(planName),best='';
+  (carriers||[]).forEach(function(c){var k=_carrierKey(c&&c.name);if(k&&(pn===k||pn.indexOf(k+' ')===0)&&k.length>_carrierKey(best).length)best=c.name;});
+  return best;
+}
 function _fullAppSummary(rows,mapping){
   var c={people:0,plans:0,bank:0,card:0,doctors:0,meds:0,carrier:0,covered:0};
   rows.forEach(function(r){
     var d=_importRowToData(r,mapping);
     c.people+=(d.members||[]).length;c.plans+=(d.ancilPlans||[]).length;c.doctors+=(d.doctors||[]).length;c.meds+=(d.meds||[]).length;
-    if(d.f_routing||d.f_account)c.bank++;if(d.f_cardNumber)c.card++;if(d.f_planCarrier)c.carrier++;
+    if(d.f_routing||d.f_account)c.bank++;if(d.f_cardNumber)c.card++;if(d.f_planCarrier||(d.f_planName&&_carrierFromPlanName(d.f_planName)))c.carrier++;
     c.covered+=(d.members||[]).filter(function(p){return String(p.insured||'').toLowerCase()==='yes';}).length;
   });
   return 'Full application: '+c.people+' other household member'+(c.people===1?'':'s')+' ('+c.covered+' marked Insured, so on the health plan), '+
     c.plans+' dental/vision/other plan'+(c.plans===1?'':'s')+', '+c.bank+' bank account'+(c.bank===1?'':'s')+', '+c.card+' card'+(c.card===1?'':'s')+
-    ', '+c.doctors+' doctor'+(c.doctors===1?'':'s')+', '+c.meds+' medication'+(c.meds===1?'':'s')+'. Carrier found from the plan name for '+c.carrier+' of '+rows.length+'.';
+    ', '+c.doctors+' doctor'+(c.doctors===1?'':'s')+', '+c.meds+' medication'+(c.meds===1?'':'s')+'. Carrier known or found from the plan name for '+c.carrier+' of '+rows.length+'.';
 }
 function retryFailedImportRows(){
   if(!_importFailedRows.length)return;
