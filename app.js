@@ -296,6 +296,7 @@ function signOut(){
   aiTrack('UserSignOut',{});
   // keepalive on the audit POST lets it survive the logout redirect below.
   try{logActivity('auth','Signed out');}catch(e){}
+  _importRun=null;_importFailedRows=[];_importFailedMapping=null;
   clearCRMStorage();
   clearTimeout(_sessionTimer);clearTimeout(_sessionWarnTimer);
   clearTimeout(_apiTokenTimer);_apiTokenTimer=null;
@@ -705,6 +706,7 @@ function _apiOk(r){
     if(body&&Array.isArray(body.row_errors))err.rowErrors=body.row_errors;
     if(body&&body.conflicts&&typeof body.conflicts==='object')err.conflicts=body.conflicts;
     if(body&&body.identity_mismatch)err.identityMismatch=true;
+    if(body&&Array.isArray(body.member_identity))err.memberIdentity=body.member_identity;
     throw err;
   });
 }
@@ -719,7 +721,8 @@ function saveClientAPI(data,id,allowDuplicate){
   if(!id&&data._opId)body.op_id=data._opId;
   if(!id&&_moveFrom){
     body.from_member={client_id:_moveFrom.client_id,member_id:_moveFrom.member_id,expected_version:_moveFrom.expected_version};
-    if(_moveFrom.identity_confirmed)body.from_member.identity_confirmed=true;
+    // The yes is for these exact values; the server checks them again.
+    if(_moveFrom.identity_confirmed)body.from_member.identity_confirmed=_moveFrom.identity_confirmed;
   }
   return fetch(API_BASE+'/health-clients',{method:'POST',headers:apiHeaders(),body:JSON.stringify(body)})
     .then(_apiOk).then(function(r){return r.json();});
@@ -1750,11 +1753,10 @@ function _recordsFromRow(row){
 }
 function _memberRows(){return Array.prototype.slice.call(document.querySelectorAll('#membersContainer .member-row-data'));}
 function _rowFirst(row){var f=row.querySelector('[data-field="firstName"]'),l=row.querySelector('[data-field="lastName"]');return (f&&f.value.trim())||(l&&l.value.trim())||'(no name)';}
+// A plan with no saved or picked coverage: the health plan follows the Insured answers (live, until the agent
+// picks), other plans start with nobody. Never "everyone": a person is only on a plan when marked or picked.
 function _defaultCovers(el){
-  // A new client: the health plan follows the Insured answers until the agent picks; other plans start with
-  // nobody (the application doesn't say), as the import does.
-  if(_formRecords&&_formRecords.isNew)return (!el||el.id==='healthPlanRec')?_insuredCovers():{applicant:false,keys:[]};
-  return {applicant:true,keys:_memberRows().map(function(r){return r.dataset.mkey;}).filter(Boolean)};
+  return (!el||el.id==='healthPlanRec')?_insuredCovers():{applicant:false,keys:[]};
 }
 function _insuredCovers(){
   var ins=document.getElementById('f_insured'),keys=[];
@@ -1840,6 +1842,7 @@ function removeHealthPlan(){
     if(!stillOnRef(ref))return;
     var hl=document.getElementById('healthPlanRec');if(!hl)return;
     hl._undo=_HEALTH_MAP.map(function(x){var e=document.getElementById('f_'+x[1]);return e?e.value:'';});
+    hl._undoCovers=hl.dataset.covers==null?null:hl.dataset.covers;
     _HEALTH_MAP.forEach(function(x){var e=document.getElementById('f_'+x[1]);if(e)e.value='';});
     hl.dataset.removed='1';
     markFormDirty();try{calcTotalMonthly();}catch(e){}
@@ -1850,6 +1853,7 @@ function undoRemoveHealthPlan(){
   var hl=document.getElementById('healthPlanRec');if(!hl||!hl._undo)return;
   _HEALTH_MAP.forEach(function(x,i){var e=document.getElementById('f_'+x[1]);if(!e)return;if(e.tagName==='SELECT')_setSelectValue(e,hl._undo[i]);else e.value=hl._undo[i];});
   delete hl.dataset.removed;hl._undo=null;
+  if(hl._undoCovers==null)delete hl.dataset.covers;else hl.dataset.covers=hl._undoCovers;hl._undoCovers=null;
   markFormDirty();try{calcTotalMonthly();}catch(e){}
   _renderPlanLine(hl);
 }
@@ -1935,7 +1939,8 @@ function _collectRecords(){
     if(!row.dataset.mkey)row.dataset.mkey='ref:new'+(++_memberRefSeq);
     var key=row.dataset.mkey;
     if(row.dataset.memberId)o.member_id=+row.dataset.memberId;
-    else{if(row.dataset.memberIndex!=null&&row.dataset.memberIndex!=='')o.index=+row.dataset.memberIndex;o.ref=key.slice(4);}
+    if(row.dataset.idConfirmed){try{o.identity_confirmed=JSON.parse(row.dataset.idConfirmed);}catch(e){}}
+    if(!row.dataset.memberId){if(row.dataset.memberIndex!=null&&row.dataset.memberIndex!=='')o.index=+row.dataset.memberIndex;o.ref=key.slice(4);}
     sent[key]=true;
     members.push(o);
   });
@@ -1946,7 +1951,8 @@ function _collectRecords(){
   if(Object.keys(hv).some(function(k){return hv[k];})){
     var removed=hl&&hl.dataset.removed==='1';
     var hp=_planPayload(removed?null:rec.health,'Health',hv,'Health plan',errs);
-    hp.covers=_coversPayload(removed||!hl?_defaultCovers(hl):_coversOf(hl),sent);
+    // Exactly what the Covers line shows, also for a replacement plan.
+    hp.covers=_coversPayload(_coversOf(hl),sent);
     plans.push(hp);
   }
   document.querySelectorAll('#ancilContainer .ancil-row-wrap').forEach(function(wrap){
@@ -2035,6 +2041,10 @@ function importPlanSummary(){
   var ta=document.getElementById('planPasteInput');
   var got=parsePlanSummary(ta?ta.value:'');
   var names=[];
+  // A renewal (another plan or effective date) that doesn't mention the subsidy leaves the old one in place.
+  var sub=document.getElementById('f_subsidy'),pn=document.getElementById('f_planName'),ef=document.getElementById('f_healthEffective');
+  var renewal=(got.planName&&pn&&pn.value&&_rlo(got.planName)!==_rlo(pn.value))||(got.healthEffective&&ef&&ef.value&&got.healthEffective!==ef.value);
+  var oldSubsidy=renewal&&got.subsidy===undefined&&sub&&String(sub.value||'').trim()?sub.value:'';
   Object.keys(got).forEach(function(f){
     var el=document.getElementById('f_'+f);if(!el)return;
     if(el.tagName==='SELECT')_setSelectValue(el,got[f]);else el.value=got[f];
@@ -2043,7 +2053,8 @@ function importPlanSummary(){
   closePlanPasteModal();
   if(!names.length){toast('Nothing in that text was recognised. Fill in the plan by hand.','info',6000);return;}
   markFormDirty();try{calcTotalMonthly();}catch(e){}
-  toast('Filled in '+names.join(', ')+'. Check them before saving.','success',6000);
+  toast('Filled in '+names.join(', ')+'. Check them before saving.'+
+    (oldSubsidy?'\n\nThe subsidy ('+oldSubsidy+') is still the previous plan\'s: the pasted text did not include one. Check it.':''),oldSubsidy?'error':'success',oldSubsidy?15000:6000);
 }
 
 // ── Household (Phase 3, slice 3) ─────────────────────────────────────────────
@@ -2060,9 +2071,25 @@ function _newOpId(){
   return h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20);
 }
 var _moveFrom=null;   // {client_id, member_id, expected_version, name, household} while that new form is open
+function _identityOf(d){return {first_name:String(d.f_firstName||'').trim(),last_name:String(d.f_lastName||'').trim(),dob:String(d.f_dob||'').trim()};}
+function _rowIdentity(row){
+  var v=function(f){var e=row.querySelector('[data-field="'+f+'"]');return e?String(e.value||'').trim():'';};
+  return {first_name:v('firstName'),last_name:v('lastName'),dob:v('dob')||row.dataset.dobText||''};
+}
+// A different person in this row's place: the old member leaves the household (kept in its history) and a
+// new, empty row takes the spot, so nothing of the old person (SSN, plans, history) carries over.
+function replaceMemberRow(row){
+  showConfirm('Replace this household member with a different person? The current person is removed from the household (their history is kept), and an empty row is added for the new person.',function(){
+    var fresh=addMemberRow();
+    if(fresh&&row.parentNode)row.parentNode.insertBefore(fresh,row);
+    row.remove();
+    markFormDirty();updateMemberCount();
+  },{title:'Replace member',okText:'Replace',danger:false});
+}
 function _memberMenuHtml(){
   return '<span class="row-menu"><button type="button" class="icon-btn" data-row-menu title="More" aria-label="More">&#8943;</button>'+
     '<span class="row-menu-pop" hidden><button type="button" data-member-move>Move to own application</button>'+
+    '<button type="button" data-member-replace>Replace member</button>'+
     '<button type="button" data-member-remove>Remove</button></span></span>';
 }
 function _openMemberMenu(btn){
@@ -2138,6 +2165,7 @@ document.addEventListener('click',function(e){
   var b=t.closest('[data-row-menu]');if(b){e.preventDefault();_openMemberMenu(b);return;}
   var row=t.closest('.member-row-data');if(!row)return;
   if(t.closest('[data-member-move]')){e.preventDefault();t.closest('.row-menu-pop').hidden=true;moveMemberToOwn(row);return;}
+  if(t.closest('[data-member-replace]')){e.preventDefault();t.closest('.row-menu-pop').hidden=true;replaceMemberRow(row);return;}
   if(t.closest('[data-member-remove]')){e.preventDefault();t.closest('.row-menu-pop').hidden=true;confirmRemoveRow(t,'Remove this household member?',updateMemberCount);}
 });
 // The household's own history (who moved out, and where to) and where this client came from.
@@ -2999,10 +3027,24 @@ function saveClient(onSuccess,allowDuplicate){
          extraText:'Open existing record',extraClass:'btn-blue',onExtra:function(){editClient(dupId);}});
       return;
     }
+    if(e&&e.status===409&&e.memberIdentity&&stillOnRef(savedRef)){
+      // A household member with an SSN on file now has another first name or birthday.
+      var asks=e.memberIdentity;
+      showConfirm(e.message+'\n\nIf it is the same person (a corrected name or birthday), save. If it is a different person, cancel, '+
+        'then use Replace member (\u22ef menu on that row): the new person starts with no SSN, plans or history of the old one.',
+        function(){
+          asks.forEach(function(a){
+            var row=_memberRows().filter(function(r){return String(r.dataset.memberId)===String(a.member_id);})[0];
+            if(row)row.dataset.idConfirmed=JSON.stringify(_rowIdentity(row));
+          });
+          saveClient(onSuccess,allowDuplicate);
+        },{title:'Same person?',danger:false,okText:'Yes, same person'});
+      return;
+    }
     if(e&&e.status===409&&e.identityMismatch&&moving&&_moveFrom===moving&&stillOnRef(savedRef)){
       // The SSN moves with the person: a form retyped as someone else needs a yes first.
       showConfirm(e.message+'\n\nIf it is the same person (a corrected name or birthday), save. If not, cancel and start a separate new client instead.',
-        function(){moving.identity_confirmed=true;saveClient(onSuccess,allowDuplicate);},
+        function(){moving.identity_confirmed=_identityOf(data);saveClient(onSuccess,allowDuplicate);},
         {title:'Same person?',danger:false,okText:'Yes, same person'});
       return;
     }
@@ -3651,7 +3693,7 @@ function referrerBlur(){
   updateReferrerFieldState(el,!!canonical||_referrerPicked);
 }
 /* Count how many times each referrer appears — used by the top-referrers report card */
-function updateMemberCount(){document.getElementById('memberCount').textContent=document.querySelectorAll('.member-row-data').length+1;}
+function updateMemberCount(){var c=document.getElementById('memberCount');if(c)c.textContent=document.querySelectorAll('.member-row-data').length+1;try{_refreshCoversLabels();}catch(e){}}
 function populateCountySel(sel,counties,savedVal){
   sel.innerHTML='';
   if(!counties||!counties.length){var o=document.createElement('option');o.value='';o.textContent='';sel.appendChild(o);if(savedVal)_setSelectValue(sel,savedVal);return;}
@@ -3749,6 +3791,7 @@ function addMemberRow(data){
   document.getElementById('membersContainer').appendChild(div);
   updateMemberCount();
   _refreshCoversLabels();
+  return div;
 }
 function mk(lbl,field,data){return '<div class="field"><label>'+lbl+'</label><input data-field="'+field+'" value="'+escHtml(data&&data[field]||'')+'"></div>';}
 function mkS(lbl,field,data){return '<div class="field"><label>'+lbl+'</label><input data-field="'+field+'" value="'+escHtml(data&&data[field]||'')+'" maxlength="1"></div>';}
@@ -4577,6 +4620,7 @@ function downloadImportTemplate(){
 }
 function handleCSV(event){
   var file=event.target.files[0];if(!file)return;
+  if(_importRun&&_importRun.busy){try{event.target.value='';}catch(e){}toast('An import is still running. Wait for it to finish before choosing another file.','error',10000);return;}
   // Cleared so choosing the same file again, once fixed, still triggers a read.
   try{event.target.value='';}catch(e){}
   var probBox=document.getElementById('csvFileProblems');
@@ -4585,7 +4629,7 @@ function handleCSV(event){
   var reader=new FileReader();
   reader.onload=function(e){
     var parsed=excel?parseWorkbook(new Uint8Array(e.target.result)):parseCSV(e.target.result);
-    _importFailedRows=[];_importFailedMapping=null;
+    _importFailedRows=[];_importFailedMapping=null;_importRun=null;
     var st=document.getElementById('importStatus');
     if(st){st.innerHTML='';st.textContent='';}
     if(parsed.problems.length){
@@ -4612,6 +4656,9 @@ var IMPORT_BATCH_SIZE=500;      // the server's documented per-batch limit
 var _importFailedRows=[];       // rows from batches that rolled back, so they can be retried
 var _importFailedMapping=null;  // the mapping those rows were confirmed under
 var _importFailedAllowDup=false; // whether they were confirmed with "Import anyway"
+// One import run: its rows, mapping, duplicate choice and failed rows stay together, so a later file can
+// never lend its mapping to this run's retry. Busy from the whole-file check to the last batch.
+var _importRun=null;
 // One batch is one server-side transaction through the bulk endpoint, so it lands whole or not at all
 // instead of throttled rows being silently skipped.
 // The batch's fingerprint is the SHA-256 of exactly what is sent. The server keeps it with the batch,
@@ -4877,16 +4924,11 @@ function _fillNewClientFromRow(row,fileName){
   setFormData(data);
   // The health plan starts with who the application marks Insured, like the import; other plans aren't on
   // the form. Shown on the form so the agent sees it and can change it.
+  // Coverage is left to follow the Insured answers, so correcting one updates it.
   _attachRecords({health:null,others:[],past:[],members:[],isNew:true});
-  var keys=[];
-  _memberRows().forEach(function(r,i){
-    r.dataset.mkey='ref:new'+(++_memberRefSeq);
-    var m=(data.members||[])[i];
-    if(m&&String(m.insured||'').toLowerCase()==='yes')keys.push(r.dataset.mkey);
-  });
-  var hl=document.getElementById('healthPlanRec');
-  if(hl){hl.dataset.covers=JSON.stringify({applicant:!/^(no|chip|chips)$/i.test(String(data.f_insured||'').trim()),keys:keys});_renderPlanLine(hl);}
-  document.querySelectorAll('#ancilContainer .ancil-row-wrap').forEach(function(w){w.dataset.covers=JSON.stringify({applicant:false,keys:[]});_renderPlanLine(w);});
+  _memberRows().forEach(function(r){r.dataset.mkey='ref:new'+(++_memberRefSeq);});
+  var hl=document.getElementById('healthPlanRec');if(hl)_renderPlanLine(hl);
+  document.querySelectorAll('#ancilContainer .ancil-row-wrap').forEach(function(w){_renderPlanLine(w);});
   markFormDirty();
   _pdfCarry={};var kept=[];
   Object.keys(_PDF_CARRY_LABELS).forEach(function(k){
@@ -4964,11 +5006,12 @@ function _fullAppSummary(rows,mapping){
     c.plans+' dental/vision/other plan'+(c.plans===1?'':'s')+', '+c.bank+' bank account'+(c.bank===1?'':'s')+', '+c.card+' card'+(c.card===1?'':'s')+
     ', '+c.doctors+' doctor'+(c.doctors===1?'':'s')+', '+c.meds+' medication'+(c.meds===1?'':'s')+'. Carrier known or found from the plan name for '+c.carrier+' of '+rows.length+'.';
 }
-function retryFailedImportRows(){
-  if(!_importFailedRows.length)return;
-  var rows=_importFailedRows.slice(),mapping=_importFailedMapping;
-  _importFailedRows=[];
-  _doImportClients(rows,mapping,_importFailedAllowDup);   // as confirmed, not whatever is on screen now
+function retryFailedImportRows(run){
+  run=run||_importRun;
+  if(!run||run.busy||!run.failed.length)return;
+  if(run!==_importRun)return;   // a newer file was chosen since: its retry, not this one
+  // Exactly the rows, mapping and duplicate choice that were confirmed, not whatever is on screen now.
+  _doImportClients(run.failed.slice(),run.mapping,run.allowDup);
 }
 // Whether this server checks a file without writing (an older one refuses the empty check, writing nothing).
 
@@ -4991,21 +5034,24 @@ function _checkWholeImport(batches,mapping,allowDuplicates){
 function _doImportClients(rows,mapping,allowDuplicates){
   var el=document.getElementById('importStatus');
   var total=rows.length;
-  _importFailedRows=[];_importFailedMapping=mapping;_importFailedAllowDup=!!allowDuplicates;
+  if(_importRun&&_importRun.busy){toast('An import is still running.','error');return;}
+  var run=_importRun={mapping:mapping,allowDup:!!allowDuplicates,failed:[],busy:true};
+  _importFailedRows=run.failed;_importFailedMapping=mapping;_importFailedAllowDup=run.allowDup;
   var batches=[];
   for(var i=0;i<total;i+=IMPORT_BATCH_SIZE)batches.push({start:i,rows:rows.slice(i,i+IMPORT_BATCH_SIZE)});
-  var stop=function(text){if(el){el.innerHTML='';el.style.color='#b00';el.textContent=text;}toast('Nothing was imported.','error',15000);};
+  var stop=function(text){run.busy=false;if(el){el.innerHTML='';el.style.color='#b00';el.textContent=text;}toast('Nothing was imported.','error',15000);};
   if(el){el.style.color='';el.textContent='Checking all '+total+' rows before importing\u2026';}
   // No whole-file check, no import: a failed check is never read as "this server can't check".
   _checkWholeImport(batches,mapping,allowDuplicates).then(function(problems){
-    if(!problems.length)return _writeImport(batches,mapping,allowDuplicates,total);
+    if(!problems.length)return _writeImport(batches,mapping,allowDuplicates,total,run);
     stop('Nothing was imported. Fix these in the file and choose it again:\n'+problems.slice(0,30).join('\n')+
       (problems.length>30?'\n\u2026 and '+(problems.length-30)+' more':''));
   }).catch(function(e){
     stop('Nothing was imported: the file could not be checked ('+((e&&e.message)||'network error')+'). Try again.');
   });
 }
-function _writeImport(batches,mapping,allowDuplicates,total){
+function _writeImport(batches,mapping,allowDuplicates,total,run){
+  run=run||{mapping:mapping,allowDup:!!allowDuplicates,failed:[],busy:true};
   var el=document.getElementById('importStatus');
   var imported=0,failures=[],earlier=0,lost=0,goneSince=0;
   // Sequential, not Promise.all: batches share one connection pool, and a failure part-way
@@ -5029,10 +5075,13 @@ function _writeImport(batches,mapping,allowDuplicates,total){
         // No answer: the batch may have gone in. Sending it again is safe (the server knows its id).
         if(_lostAnswer(e)){lost+=b.rows.length;msg='We could not confirm these went in (no answer came back). Retrying is safe: rows that already went in are recognized and not added twice.';}
         failures.push({lines:b.rows.map(function(r,k){return _rowLine(r)||(b.start+k+2);}),error:msg});
-        _importFailedRows=_importFailedRows.concat(b.rows);
+        Array.prototype.push.apply(run.failed,b.rows);
       });
     });
   },Promise.resolve()).then(function(){
+    run.busy=false;
+    // Signed out meanwhile: nothing is shown or kept for the next person.
+    if(_importRun!==run)return;
     // Logged AFTER the run, with the count that actually committed. Logging the attempted total up
     // front recorded "N records imported" even when every batch rolled back and nothing landed.
     // Batches the server already had (an earlier attempt that did go in) count as done, not new.
@@ -5044,13 +5093,13 @@ function _writeImport(batches,mapping,allowDuplicates,total){
       if(failures.length){
         var ranges=failures.map(function(f){return _lineList(f.lines);}).join('; ');
         el.style.color='#b00';
-        el.textContent='Imported '+fresh+' of '+total+'.'+earlierNote+(lost===_importFailedRows.length?' Not confirmed: ':' NOT imported: ')+ranges+' \u2014 '+failures[0].error;
+        el.textContent='Imported '+fresh+' of '+total+'.'+earlierNote+(lost===run.failed.length?' Not confirmed: ':' NOT imported: ')+ranges+' \u2014 '+failures[0].error;
         var btn=document.createElement('button');
         btn.className='btn btn-blue';btn.style.marginLeft='8px';
-        btn.textContent='Retry '+_importFailedRows.length+' row'+(_importFailedRows.length===1?'':'s');
-        btn.onclick=retryFailedImportRows;
+        btn.textContent='Retry '+run.failed.length+' row'+(run.failed.length===1?'':'s');
+        btn.onclick=function(){retryFailedImportRows(run);};
         el.appendChild(btn);
-        toast(_importFailedRows.length+' row'+(_importFailedRows.length===1?'':'s')+(lost===_importFailedRows.length?' not confirmed. Retrying is safe.':' did not import.'),'error');
+        toast(run.failed.length+' row'+(run.failed.length===1?'':'s')+(lost===run.failed.length?' not confirmed. Retrying is safe.':' did not import.'),'error');
       }else{
         el.style.color='#28a745';
         el.textContent='Imported '+fresh+' client'+(fresh===1?'':'s')+'.'+earlierNote;
