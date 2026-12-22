@@ -5393,14 +5393,6 @@ function renderClientDocs(clientId,docs){
   if(_docUploadFailed[clientId]){document.getElementById('docUploadStatus').textContent=_docUploadFailed[clientId];delete _docUploadFailed[clientId];}
 }
 var _docUploadFailed={};
-// One id per picked file, kept across retries, so a file that went in without an answer isn't stored twice.
-var _uploadIds=typeof WeakMap==='function'?new WeakMap():null;
-function _uploadIdFor(file){
-  if(!_uploadIds)return '';
-  var id=_uploadIds.get(file);
-  if(!id){id='u'+_newOpId().replace(/[^A-Za-z0-9]/g,'').slice(0,40);_uploadIds.set(file,id);}
-  return id;
-}
 function uploadClientDoc(clientId){
   // The upload box must belong to the record on screen, never one left over from before.
   if(!editingId||!stillOnRecord(clientId)){toast('Open the client first, then upload.','error');return;}
@@ -5414,7 +5406,8 @@ function uploadClientDoc(clientId){
     fd.append('file',file);
     fd.append('clientType','health');
     fd.append('clientId',clientId);
-    var uid=_uploadIdFor(file);if(uid)fd.append('uploadId',uid);
+    // No upload id: the server names the file from the client and its contents, so the same file is never
+    // stored twice, whether it is a retry or picked again.
     // Resolve to a per-file verdict rather than letting one rejection abandon the whole batch —
     // with Promise.all a single failure hid the fate of every other file in the selection.
     return fetch(API_BASE+'/documents',{method:'POST',headers:authUploadHeaders(),body:fd})
@@ -5452,7 +5445,7 @@ function uploadClientDoc(clientId){
     } else if(stillOpen){
       status.textContent='';input.value='';
       var again=results.filter(function(x){return x.existing;});
-      if(again.length)toast(again.map(function(x){return x.name;}).join(', ')+' had already been uploaded (the first answer was lost) and was not stored twice.','info',10000);
+      if(again.length)toast(again.map(function(x){return x.name;}).join(', ')+' is already on file for this client, so it was not stored twice.','info',10000);
     }
     if(okCount&&stillOpen)loadClientDocs(clientId);
   });

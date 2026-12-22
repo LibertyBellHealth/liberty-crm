@@ -218,26 +218,21 @@ test('the template has exactly the import columns, so they map themselves', () =
 });
 
 // ── Uploads ─────────────────────────────────────────────────────
-test('each picked file keeps one upload id, so a resend after a lost answer is not stored twice', async () => {
+test('a resend after a lost answer says the file is already on file (the server names files by content, Round F)', async () => {
   const w = loadApp(); resetStorage(w);
   w.document.body.insertAdjacentHTML('beforeend', '<input id="docFileInput" type="file"><div id="docUploadStatus"></div>');
   const file = new w.File(['%PDF-1.4'], 'zz.pdf', { type: 'application/pdf' });
   Object.defineProperty(w.document.getElementById('docFileInput'), 'files', { value: [file], configurable: true });
-  const ids = [], toasts = [];
+  const sent = [], toasts = [];
   let n = 0;
   stub(w, { stillOnRecord: () => true, loadClientDocs: () => {}, aiTrack: () => {}, authUploadHeaders: () => ({}), toast: (m) => toasts.push(String(m)),
-    fetch: (url, o) => { ids.push(o.body.get('uploadId')); return ++n === 1 ? Promise.reject(new TypeError('Failed to fetch')) : resp(201, { uploaded: [{ name: 'd_x.pdf', existing: true }] }); } });
+    fetch: (url, o) => { sent.push(o.body.get('uploadId')); return ++n === 1 ? Promise.reject(new TypeError('Failed to fetch')) : resp(201, { uploaded: [{ name: 'd_x.pdf', existing: true }] }); } });
   w.eval('editingId=42;');
   w.uploadClientDoc(42); await settle();
   assert.match(w.document.getElementById('docUploadStatus').textContent, /Not confirmed: zz\.pdf — click Upload again; it is safe/);
   w.uploadClientDoc(42); await settle();
-  assert.ok(ids[0] && /^[A-Za-z0-9_-]{8,64}$/.test(ids[0]));
-  assert.strictEqual(ids[0], ids[1]);
-  assert.match(toasts.join(' '), /zz\.pdf had already been uploaded .* not stored twice/);
-  const other = new w.File(['%PDF-1.4'], 'zz.pdf');
-  Object.defineProperty(w.document.getElementById('docFileInput'), 'files', { value: [other], configurable: true });
-  w.uploadClientDoc(42); await settle();
-  assert.notStrictEqual(ids[2], ids[0], 'a new pick is a new upload');
+  assert.deepStrictEqual(sent, [null, null], 'no upload id is sent');
+  assert.match(toasts.join(' '), /zz\.pdf is already on file for this client, so it was not stored twice/);
 });
 
 test('a check that fails for any other reason (server not set up, no answer) imports nothing', async () => {
