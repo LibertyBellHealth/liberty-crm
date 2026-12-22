@@ -107,19 +107,15 @@ test('Copy securely for a card strips spaces; a refusal is reported, nothing cop
   assert.ok(calls.toasts.some((t) => /Could not copy/.test(t)));
 });
 
-test('an older server (no masked reply) opens the form with the record it already sent: one fetch, one log', async () => {
+test('an unmasked answer is refused: an error shows and no full value reaches the page (Round F)', async () => {
   const w = loadApp();
-  const full = { id: 7, first_name: 'Zzann', last_name: 'Zztest', ssn: '900-11-2222', row_version_hex: '00000000000000AA', members_json: '[]' };
+  const full = { id: 7, first_name: 'Zzann', last_name: 'Zztest', ssn: '900-11-2222', row_version_hex: '00000000000000AA', members_json: '[]', masked: false };
   const calls = setup(w, () => resp(200, full));
   w.editClient(7); await tick(); await tick(); await tick();
-  assert.deepStrictEqual(calls.views, ['record', 'form_edit']);
+  assert.deepStrictEqual(calls.views, ['record'], 'no fallback to the form with full values');
   assert.strictEqual(calls.fetches.length, 1);
-  assert.strictEqual(calls.audits.length, 1);
-  assert.strictEqual(w.document.getElementById('f_ssn').value.replace(/\D/g, ''), '900112222');
-  assert.strictEqual(w.eval('_readViewSupported'), false);
-  // Next open goes straight to the form.
-  w.editClient(7); await tick(); await tick();
-  assert.match(calls.fetches[1].url, /\/health-clients\/7$/);
+  assert.ok(!w.document.documentElement.outerHTML.includes('900-11-2222'));
+  assert.strictEqual(w.eval('_fullRecordFailed'), true, 'nothing can be saved');
 });
 
 test('Edit application opens the form masked: no stored SSN, card or bank value reaches the page (Round C)', async () => {
@@ -139,14 +135,14 @@ test('Edit application opens the form masked: no stored SSN, card or bank value 
   assert.strictEqual(calls.views[calls.views.length - 1], 'record');
 });
 
-test('a record still in the old storage gets full values in the form, to save safely until it is switched', async () => {
+test('the form never asks for full values, whatever the record says about its storage (Round F)', async () => {
   const w = loadApp();
   const old = Object.assign({}, MASKED, { records_v2: false });
-  const calls = setup(w, (url) => resp(200, /masked=1/.test(url) ? old : { id: 7, first_name: 'Zzann', ssn: '900-11-2222', row_version_hex: 'AB', members_json: '[]' }));
+  const calls = setup(w, () => resp(200, old));
   w.editClient(7); await tick(); await tick();
   w.editRecord(); await tick(); await tick(); await tick(); await tick();
-  assert.match(calls.fetches[2].url, /\/health-clients\/7$/);
-  assert.strictEqual(w.document.getElementById('f_ssn').value, '900-11-2222');
+  assert.ok(calls.fetches.every((f) => /\?masked=1$/.test(f.url)), calls.fetches.map((f) => f.url).join(' '));
+  assert.ok(!w.document.documentElement.outerHTML.includes('900-11-2222'));
 });
 
 test('nothing can be saved from the read view, or while it loads', async () => {
@@ -251,4 +247,16 @@ test('saving the masked form with a household member sends records only, never a
   assert.ok(Array.isArray(body.members) && body.members.length === 1 && body.members[0].member_id === 31);
   assert.ok(!('members_json' in body) && !('ancil_plans_json' in body), 'the server rebuilds those from the records');
   assert.ok(!post.opts.body.includes('•••-••-4444') || body.members[0].ssn === '•••-••-4444', 'masked SSN only as the unchanged-marker on its record');
+});
+
+test('a household SSN is copied by member id only; a member without one has no copy button (Round F, M17)', async () => {
+  const w = loadApp();
+  const row = Object.assign({}, MASKED, { members: [MASKED.members[0], { first_name: 'Zznoid', relation: 'Child', ssn: '•••-••-5555' }] });
+  setup(w, () => resp(200, row));
+  w.editClient(7); await tick(); await tick();
+  const btns = Array.from(w.document.querySelectorAll('#viewRecord .rv-secure[data-field="member_ssn"]'));
+  assert.strictEqual(btns.length, 1);
+  assert.strictEqual(btns[0].getAttribute('data-member-id'), '31');
+  assert.ok(!w.document.querySelector('[data-member-index]'));
+  assert.ok(w.document.getElementById('viewRecord').textContent.includes('•••-••-5555'), 'the masked value still shows');
 });

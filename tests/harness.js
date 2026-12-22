@@ -71,7 +71,25 @@ function loadApp() {
 // to be undone, or the next test calls the stub instead of the real function and passes for the
 // wrong reason — or, worse, fails for one. Stubs registered here are restored by resetStorage().
 const _stubs = [];
+// Every server now sends a client's details masked, and says so (masked: true); the screens refuse an
+// answer without it. Fake servers in older tests predate that, so a single-client GET they answer is
+// marked the way the real server marks it. A test can still send masked: false to check the refusal.
+function markMasked(fetchFn) {
+  return function (url, opts) {
+    const p = fetchFn.apply(this, arguments);
+    const isOne = /\/health-clients\/\d+(\?|$)/.test(String(url)) && !(opts && opts.method && opts.method !== 'GET');
+    if (!isOne || !p || typeof p.then !== 'function') return p;
+    return p.then(function (r) {
+      if (!r || typeof r.json !== 'function') return r;
+      const json = r.json.bind(r);
+      return Object.assign(Object.create(Object.getPrototypeOf(r)), r, { json: function () {
+        return json().then(function (b) { if (b && typeof b === 'object' && b.masked === undefined) b.masked = true; return b; });
+      } });
+    });
+  };
+}
 function stub(win, map) {
+  if (typeof map.fetch === 'function') map = Object.assign({}, map, { fetch: markMasked(map.fetch) });
   Object.keys(map).forEach(function (name) {
     _stubs.push({ win, name, had: name in win, orig: win[name] });
     win[name] = map[name];
@@ -89,7 +107,7 @@ function restoreStubs() {
 function resetStorage(win) {
   restoreStubs();
   win.localStorage.clear();
-  try { win.eval('clients = []; carriers = []; _recentRecords = []; _todos = [];'); } catch (e) {}
+  try { win.eval('clients = []; carriers = []; _recentRecords = []; _todos = []; _fullRecordFailed = false; _fullRecordLoading = false; _saveInFlight = false;'); } catch (e) {}
 }
 
 /* Build the parts of the client form a test needs, taken from the REAL index.html so the element

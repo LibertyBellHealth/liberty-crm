@@ -228,6 +228,7 @@ test('a moved person retyped as someone else needs "Yes, same person" before sav
   w.document.getElementById('f_firstName').value = 'Zzkiddo';
   const sent = [];
   stub(w, { fetch: (url, o) => {
+    if (!o || !o.body) return resp(200, clone(V2));   // the read view reloading after the save
     const b = JSON.parse(o.body); sent.push(b);
     return sent.length === 1
       ? resp(409, { error: 'Not saved: the first name on this application no longer match Zzkid Zztest, the household member being moved. Is it still the same person?', identity_mismatch: true })
@@ -239,7 +240,7 @@ test('a moved person retyped as someone else needs "Yes, same person" before sav
   confirmOk(w); await tick(); await tick(); await tick();
   assert.strictEqual(sent.length, 2);
   assert.strictEqual(sent[1].from_member.identity_confirmed, true);
-  assert.ok(calls.toasts.some((t) => /now has their own application/.test(t)));
+  assert.ok(calls.toasts.some((t) => /now has their own application/.test(t)), calls.toasts.join(' | '));
 });
 
 test('a household member SSN that is not 9 digits stops the save, named by member (Round D)', async () => {

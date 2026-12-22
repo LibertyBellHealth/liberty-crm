@@ -68,14 +68,6 @@ test('the hover copy button on a sensitive field goes through the logged step', 
   assert.ok(calls.clip.every((c) => !/•/.test(c)), 'the mask itself is never copied');
 });
 
-test('a masked value that is not the stored one is never copied', async () => {
-  const w = loadApp(); const calls = setup(w);
-  w.eval('_readViewSupported=false');
-  w.copyField('f_ssn', btn(w)); await tick();
-  assert.deepStrictEqual(calls.clip, []);
-  assert.ok(calls.toasts.some((t) => /Reopen/.test(t)));
-});
-
 test('without a version on screen nothing is asked for', async () => {
   const w = loadApp(); const calls = setup(w);
   w.eval('_rowVersion=null');

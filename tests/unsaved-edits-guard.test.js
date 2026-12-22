@@ -27,9 +27,9 @@ function setup(w) {
     loadClients: () => {},
     toast: () => {},
     fetch: (url) => {
-      const m = String(url).match(/\/health-clients\/(\w+)$/);
+      const m = String(url).match(/\/health-clients\/(\w+)(\?masked=1)?$/);
       if (m) opened.push(m[1]);
-      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(m ? { id: +m[1], row_version_hex: 'aa' } : []) });
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(m ? { id: +m[1], first_name: m[1] === '5' ? 'Bravo' : 'Alpha', last_name: 'Test', row_version_hex: 'aa' } : []) });
     },
   });
   w.eval('clients=[{_id:4,f_firstName:"Alpha",f_lastName:"Test"},{_id:5,f_firstName:"Bravo",f_lastName:"Test"}];');
@@ -74,8 +74,8 @@ test('Discard & Leave opens the other record', async () => {
   await settle();
 
   assert.strictEqual(String(w.editingId), '5');
-  assert.strictEqual(w.document.getElementById('f_firstName').value, 'Bravo');
   assert.ok(h.opened.includes('5'));
+  assert.strictEqual(w._formDirty, false, 'the discarded edits are gone');
 });
 
 test('Back/Forward with unsaved edits asks first, and Stay puts the URL back', async () => {

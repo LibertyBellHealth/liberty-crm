@@ -109,6 +109,24 @@ test('a county restore for the record still on screen does populate it', async (
     'the guard must not break the feature it protects');
 });
 
+test('a county answer for a ZIP that was corrected meanwhile is dropped (Round F, M14)', async () => {
+  const w = loadApp();
+  resetStorage(w);
+  const el = form(w);
+  w.eval('editingId="A";ZIP_COUNTIES={};');
+  let releaseFcc;
+  stub(w, { fetch: (url) => {
+    if (String(url).indexOf('geo.fcc.gov') >= 0) return new Promise((res) => { releaseFcc = () => res({ ok: true, json: () => Promise.resolve({ results: [{ county_name: 'Wayne' }] }) }); });
+    return Promise.resolve({ ok: true, json: () => Promise.resolve(ZIPPO) });
+  } });
+  w.lookupZip(zipInput(w, '48201'), 'res', w.recordRef());
+  await tick(); await tick();
+  zipInput(w, '49503');        // corrected in the same form before the county answer came back
+  releaseFcc();
+  await tick(); await tick(); await tick();
+  assert.ok(!/Wayne/.test(el('f_resCounty').innerHTML), "the old ZIP's county was written after the ZIP changed");
+});
+
 test('opening a patient threads their id into the county lookup', async () => {
   const w = loadApp();
   resetStorage(w);

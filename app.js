@@ -170,7 +170,10 @@ function resetSessionTimer(){
 // crm_todos is a temporary exception: until migrateLegacyTodos hands it to the server it is the only
 // copy of the agent's tasks. The migration deletes it once the server accepts every row.
 var _KEEP_ON_SIGNOUT = /(_col_widths|_page_size|_collapsed)$|^crm_display_name$|^crm_report_columns$|^crm_todos$|^lch_client_cols$|^lch_task_who$/;
+// Bumped on sign-out: an export or file open still in flight when it happens is dropped.
+var _sessionGen=0;
 function clearCRMStorage() {
+  _sessionGen++;
   try {
     Object.keys(localStorage)
       .filter(function(k){
@@ -335,7 +338,8 @@ function _postAuditRecord(body,stopped){
 }
 // Exports and prints: the file or print dialog only after the audit row is written.
 function _logThen(type,text,go){
-  return _postAuditRecord({event_type:type,client_name:'',action:text},'Nothing was exported.').then(function(ok){if(ok)go();});
+  var gen=_sessionGen;
+  return _postAuditRecord({event_type:type,client_name:'',action:text},'Nothing was exported.').then(function(ok){if(ok&&gen===_sessionGen)go();});
 }
 // clientId is what the row is FOUND by; the name is kept as what the record was called at the time.
 // Two patients can share a name, and a rename used to orphan a patient's whole history.
@@ -1593,13 +1597,12 @@ function _lockFormWhileLoading(on){
   }
 }
 // opts.row: the full record, already fetched (and its access already logged) by openRecordView.
-// The form opens masked too, so stored SSN, card and bank values never reach the page; a masked value
-// saves as "unchanged". A record still in the old storage gets full values until cleanup night switches it.
+// The form opens masked, so stored SSN, card and bank values never reach the page; a masked value saves
+// as "unchanged". A record that comes back unmasked is refused: there is no full-values mode any more.
 function _fetchFormRow(id){
-  var get=function(q){return fetch(API_BASE+'/health-clients/'+encodeURIComponent(id)+q,{headers:apiHeaders()})
-    .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();});};
-  if(_readViewSupported!==true)return get('');
-  return get('?masked=1').then(function(row){return row.masked===true&&row.records_v2===true?row:get('');});
+  return fetch(API_BASE+'/health-clients/'+encodeURIComponent(id)+'?masked=1',{headers:apiHeaders()})
+    .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+    .then(function(row){if(row.masked!==true)throw new Error('unmasked record');return row;});
 }
 function _openClient(id,opts){
   opts=opts||{};
@@ -2511,7 +2514,6 @@ function saveQuickLead(){
 // click-to-copy. Sensitive values arrive masked (GET ?masked=1) and are copied one at a time through
 // /reveal, which logs each copy. "Edit application" opens the form as before.
 // A server without Phase 2 ignores ?masked=1 and sends full values: then the form opens instead.
-var _readViewSupported=null;   // null = not known yet; false = this server can't
 var _recordViewRow=null;
 function openRecordView(id,justCreated){
   var c=clients.find(function(x){return String(x._id)===String(id);});
@@ -2519,7 +2521,7 @@ function openRecordView(id,justCreated){
   if(!c&&justCreated)c=justCreated;
   if(!c){toast('Could not find client record. Please refresh and try again.','error');return;}
   var view=document.getElementById('viewRecord');
-  if(_readViewSupported===false||!view){_openClient(id);return;}
+  if(!view){_openClient(id);return;}
   aiTrack('ClientRecordOpened',{clientId:id});
   addAuditEntry(_auditName(c),'Client record opened',id);
   trackRecentRecord(id,c);
@@ -2538,14 +2540,11 @@ function openRecordView(id,justCreated){
     .then(_apiOk).then(function(r){return r.json();})
     .then(function(row){
       if(!stillOnRef(ref))return;
-      if(row.masked!==true||!Array.isArray(row.plans)||!Array.isArray(row.members)){
-        // Older server: it ignored ?masked=1 and sent the full record, which is what the form needs.
-        // Hand it over rather than fetch (and log) the same record twice.
-        _readViewSupported=false;
-        _openClient(id,{row:row});
-        return;
-      }
-      _readViewSupported=true;
+      // Never fall back to a full-values read: an unmasked answer is an error, and unreadable plans are
+      // shown as such (the read view never saves).
+      if(row.masked!==true)throw new Error('unmasked record');
+      if(!Array.isArray(row.plans))row.plans=[];
+      if(!Array.isArray(row.members))row.members=[];
       _fullRecordLoading=false;
       _fullRecordFailed=true;   // the read view holds masked values only: never a source for a save
       _recordViewRow=row;
@@ -2567,7 +2566,7 @@ function editRecord(){
 }
 // Cancel on the form: back to the read view of the same client, or to the list for a new one.
 function cancelEdit(){
-  if(editingId!=null&&_readViewSupported===true){
+  if(editingId!=null){
     var id=editingId;
     guardUnsavedChanges(function(){clearFormDirty();openRecordView(id);});
   } else showView('clients');
@@ -2670,13 +2669,14 @@ function renderRecordView(row){
   row.members.forEach(function(m,i){
     people.push({name:[m.first_name,m.middle_initial,m.last_name],relation:m.relation,married:m.married,gender:m.gender,tobacco:m.tobacco,
       dob:m.dob,height:m.height,weight:m.weight,insured:m.insured,ssn:m.ssn,
-      secret:m.member_id?' data-member-id="'+escHtml(m.member_id)+'"':' data-member-index="'+escHtml(m.index!=null?m.index:i)+'"'});
+      // Copied by member id only; a member without one (not saved as a record yet) has no copy button.
+      secret:m.member_id?' data-member-id="'+escHtml(m.member_id)+'"':null});
   });
   var hh='<div class="rv-table-wrap"><table class="rv-table"><thead><tr><th>Name</th><th>Relation</th><th>DOB</th><th>Age</th><th>Gender</th><th>Married</th><th>Tobacco</th><th>Height</th><th>Weight</th><th>Insured</th><th>SSN</th></tr></thead><tbody>'+
     people.map(function(p){
       var a=ageFromDob(p.dob);
       var cell=function(v){v=_rvText(v);return '<td>'+(v?'<span class="rv-val" data-copy="'+escHtml(v)+'" title="Click to copy">'+escHtml(v)+'</span>':RV_DASH)+'</td>';};
-      var ssnCell=_rvText(p.ssn)?'<span class="rv-masked">'+escHtml(p.ssn)+'</span> <button type="button" class="rv-secure" data-field="'+(p.secret.indexOf('applicant')>=0?'ssn':'member_ssn')+'"'+p.secret+' title="Copies the full SSN. Each copy is logged.">Copy securely</button>':RV_DASH;
+      var ssnCell=_rvText(p.ssn)&&!p.secret?'<span class="rv-masked">'+escHtml(p.ssn)+'</span>':_rvText(p.ssn)?'<span class="rv-masked">'+escHtml(p.ssn)+'</span> <button type="button" class="rv-secure" data-field="'+(p.secret.indexOf('applicant')>=0?'ssn':'member_ssn')+'"'+p.secret+' title="Copies the full SSN. Each copy is logged.">Copy securely</button>':RV_DASH;
       return '<tr>'+cell(p.name.filter(function(x){return _rvText(x);}).join(' '))+cell(p.relation)+cell(_rvDate(p.dob))+'<td>'+(a!=null?a:RV_DASH)+'</td>'+
         cell(p.gender)+cell(p.married)+cell(p.tobacco)+cell(p.height)+cell(p.weight)+cell(p.insured)+'<td class="rv-nowrap">'+ssnCell+'</td></tr>';
     }).join('')+'</tbody></table></div>';
@@ -2802,7 +2802,6 @@ function copySecurely(btn){
   var body={field:btn.getAttribute('data-field'),expected_version:_versionOnScreen()};
   if(!body.expected_version){toast('Reopen this client, then copy again.','info');return;}
   if(btn.hasAttribute('data-member-id'))body.member_id=parseInt(btn.getAttribute('data-member-id'),10);
-  else if(btn.hasAttribute('data-member-index'))body.member_index=parseInt(btn.getAttribute('data-member-index'),10);
   btn.disabled=true;
   fetch(API_BASE+'/health-clients/'+encodeURIComponent(id)+'/reveal',{method:'POST',headers:apiHeaders(),body:JSON.stringify(body)})
     .then(function(r){return r.json().catch(function(){return {};}).then(function(b){if(!r.ok)throw new Error(b.error||('HTTP '+r.status));return b;});})
@@ -2934,7 +2933,7 @@ function saveClient(onSuccess,allowDuplicate){
     if(still){
       if(typeof onSuccess==='function')onSuccess();
       // Back to the read view of what was just saved, where the server supports it.
-      else if(_readViewSupported===true&&(savedId||(res&&res.id!=null)))openRecordView(savedId||res.id,isNew?{_id:res.id,f_firstName:data.f_firstName,f_lastName:data.f_lastName}:null);
+      else if((savedId||(res&&res.id!=null)))openRecordView(savedId||res.id,isNew?{_id:res.id,f_firstName:data.f_firstName,f_lastName:data.f_lastName}:null);
       else showView('clients');
     }
     // The report of what happened is never suppressed, only named — by now the operator may be
@@ -3003,17 +3002,18 @@ function _renderDeletedClients(list,canRestore){
     list.map(function(c){
       var nm=[c.first_name,c.last_name].filter(Boolean).join(' ')||'(no name)';
       return '<tr><td>'+escHtml(nm)+'</td><td>'+escHtml(_rvDate(String(c.dob||'').slice(0,10)))+'</td><td>'+escHtml(_rvStamp(c.deleted_at))+'</td><td>'+escHtml(c.deleted_by||'')+'</td>'+
-        (canRestore?'<td class="deleted-actions"><button type="button" class="btn btn-blue" data-restore="'+escHtml(c.id)+'">Restore</button> '+
-          '<button type="button" class="btn btn-red" data-purge="'+escHtml(c.id)+'" data-name="'+escHtml(nm)+'">Delete permanently</button></td>':'')+'</tr>';
+        (canRestore?'<td class="deleted-actions"><button type="button" class="btn btn-blue" data-restore="'+escHtml(c.id)+'" data-version="'+escHtml(c.row_version||'')+'">Restore</button> '+
+          '<button type="button" class="btn btn-red" data-purge="'+escHtml(c.id)+'" data-name="'+escHtml(nm)+'" data-version="'+escHtml(c.row_version||'')+'">Delete permanently</button></td>':'')+'</tr>';
     }).join('')+'</tbody></table></div>';
 }
-function restoreDeletedClient(id){
-  return fetch(API_BASE+'/health-clients/'+encodeURIComponent(id)+'/restore',{method:'POST',headers:apiHeaders()})
+// version: as shown in the list; the server refuses if the client changed since.
+function restoreDeletedClient(id,version){
+  return fetch(API_BASE+'/health-clients/'+encodeURIComponent(id)+'/restore',{method:'POST',headers:apiHeaders(),body:JSON.stringify({expected_version:version||''})})
     .then(_apiOk).then(function(){toast('Restored. The client is back in the list.','success');loadClients();return loadDeletedClients();})
     .catch(function(e){toast('Not restored: '+((e&&e.message)||e),'error',12000);});
 }
 // The button stays off until the name is typed exactly as shown.
-function openPurgeDialog(id,name){
+function openPurgeDialog(id,name,version){
   var m=document.getElementById('purgeModal');if(!m)return;
   var inp=document.getElementById('purgeName'),ok=document.getElementById('purgeOkBtn');
   document.getElementById('purgeWho').textContent=name;
@@ -3023,7 +3023,7 @@ function openPurgeDialog(id,name){
   document.getElementById('purgeCancelBtn').onclick=function(){m.style.display='none';};
   ok.onclick=function(){
     ok.disabled=true;
-    fetch(API_BASE+'/health-clients/'+encodeURIComponent(id)+'/purge?confirm_name='+encodeURIComponent(inp.value.trim()),{method:'DELETE',headers:apiHeaders()})
+    fetch(API_BASE+'/health-clients/'+encodeURIComponent(id)+'/purge',{method:'DELETE',headers:apiHeaders(),body:JSON.stringify({confirm_name:inp.value.trim(),expected_version:version||''})})
       .then(_apiOk).then(function(){m.style.display='none';toast('Deleted permanently.','success');loadDeletedClients();})
       .catch(function(e){ok.disabled=false;toast('Not deleted: '+((e&&e.message)||e),'error',12000);});
   };
@@ -3032,8 +3032,8 @@ function openPurgeDialog(id,name){
 }
 document.addEventListener('click',function(e){
   var t=e.target;if(!t||!t.closest)return;
-  var r=t.closest('[data-restore]');if(r){restoreDeletedClient(r.getAttribute('data-restore'));return;}
-  var p=t.closest('[data-purge]');if(p)openPurgeDialog(p.getAttribute('data-purge'),p.getAttribute('data-name'));
+  var r=t.closest('[data-restore]');if(r){restoreDeletedClient(r.getAttribute('data-restore'),r.getAttribute('data-version'));return;}
+  var p=t.closest('[data-purge]');if(p)openPurgeDialog(p.getAttribute('data-purge'),p.getAttribute('data-name'),p.getAttribute('data-version'));
 });
 function deleteClient(){
   if(!editingId)return;
@@ -3122,7 +3122,7 @@ function _secretAsLoaded(id){
   return !!(el&&_loadedSecrets[id]!==undefined&&norm(el.value)&&norm(el.value)===norm(_loadedSecrets[id]));
 }
 function copyField(id,btn){
-  if(_COPY_FIELDS[id]&&btn&&editingId!=null&&_readViewSupported===true&&_secretAsLoaded(id)){
+  if(_COPY_FIELDS[id]&&btn&&editingId!=null&&_secretAsLoaded(id)){
     btn.setAttribute('data-field',_COPY_FIELDS[id]);
     copySecurely(btn);
     return;
@@ -3490,7 +3490,7 @@ function _copySensitive(inp,btn){
   var row=inp.dataset.field==='ssn'&&inp.closest('.member-row-data');
   if(!row)return false;
   var asLoaded=String(row.dataset.ssnLoaded||'')!==''&&inp.value===row.dataset.ssnLoaded;
-  if(asLoaded&&row.dataset.memberId&&editingId!=null&&_readViewSupported===true){
+  if(asLoaded&&row.dataset.memberId&&editingId!=null){
     btn.setAttribute('data-field','member_ssn');btn.setAttribute('data-member-id',row.dataset.memberId);
     copySecurely(btn);return true;
   }
@@ -3643,7 +3643,7 @@ function lookupZip(el,prefix,forRef){
     var sel=document.getElementById('f_'+prefix+'County');
     var bundled=bundledCounties(zip);
     if(bundled&&bundled.length&&sel){populateCountySel(sel,bundled,null);}
-    else{fetchCountiesForPlaces(data.places,prefix,null,forRef);}
+    else{fetchCountiesForPlaces(data.places,prefix,null,forRef,zip);}
   }).catch(function(){});
 }
 function restoreCounty(zip,prefix,saved,forRef){
@@ -3655,12 +3655,13 @@ function restoreCounty(zip,prefix,saved,forRef){
   fetch('https://api.zippopotam.us/us/'+z).then(function(r){return r.json();}).then(function(data){
     if(!data.places||!data.places.length)return;
     // No guard here: fetchCountiesForPlaces guards the only write that reaches the DOM.
-    fetchCountiesForPlaces(data.places,prefix,saved,forRef);
+    fetchCountiesForPlaces(data.places,prefix,saved,forRef,z);
   }).catch(function(){});
 }
 // Query FCC for every place in the zip (a zip can span counties) and dedupe. One county is selected;
 // several give a dropdown.
-function fetchCountiesForPlaces(places,prefix,saved,forRef){
+// zip: the ZIP this answer is for; if the field holds another one by now, the answer is dropped.
+function fetchCountiesForPlaces(places,prefix,saved,forRef,zip){
   var sel=document.getElementById('f_'+prefix+'County');if(!sel)return;
   Promise.all(places.map(function(p){
     if(!p.latitude||!p.longitude)return Promise.resolve([]);
@@ -3675,6 +3676,9 @@ function fetchCountiesForPlaces(places,prefix,saved,forRef){
     // Capturing `sel` above is no protection: the county field is one static element shared by
     // every patient, so the node that was captured IS the node now on screen. The id is the guard.
     if(!stillOnRef(forRef))return;
+    var zf=document.getElementById('f_'+prefix+'Zip');
+    var cur=zf&&_zip5(zf.value);
+    if(zip&&cur&&cur!==zip)return;
     if(counties.length)populateCountySel(sel,counties,saved);
     else sel.innerHTML='<option value=""></option>';
   });
@@ -4490,7 +4494,8 @@ function _sha256Hex(text){
   },function(){return null;});
 }
 function _importBatch(rows,mapping,allowDuplicates,dryRun){
-  var payload=rows.map(function(r){return clientToDbRow(_importRowToData(r,mapping));});
+  // The batch id is a hash of this body, so it must depend on the rows alone: the server sets app_state on imports.
+  var payload=rows.map(function(r){var b=clientToDbRow(_importRowToData(r,mapping));delete b.app_state;return b;});
   var body=JSON.stringify(payload);
   return _sha256Hex((allowDuplicates?'dup:':'')+body).then(function(id){
     var q=[];if(dryRun)q.push('dry_run=1');if(allowDuplicates)q.push('allow_duplicates=1');if(id)q.push('batch_id='+id);
@@ -4607,10 +4612,7 @@ function retryFailedImportRows(){
   _doImportClients(rows,mapping,_importFailedAllowDup);   // as confirmed, not whatever is on screen now
 }
 // Whether this server checks a file without writing (an older one refuses the empty check, writing nothing).
-function _serverChecksImports(){
-  return fetch(API_BASE+'/health-clients/bulk?dry_run=1',{method:'POST',headers:apiHeaders(),body:'[]'})
-    .then(function(r){return r.ok?r.json().then(function(b){return !!(b&&b.dry_run);},function(){return false;}):false;});
-}
+
 // Every batch is checked by the server before any is written: problems come back by file line.
 function _checkWholeImport(batches,mapping,allowDuplicates){
   var problems=[];
@@ -4635,20 +4637,18 @@ function _doImportClients(rows,mapping,allowDuplicates){
   for(var i=0;i<total;i+=IMPORT_BATCH_SIZE)batches.push({start:i,rows:rows.slice(i,i+IMPORT_BATCH_SIZE)});
   var stop=function(text){if(el){el.innerHTML='';el.style.color='#b00';el.textContent=text;}toast('Nothing was imported.','error',15000);};
   if(el){el.style.color='';el.textContent='Checking all '+total+' rows before importing\u2026';}
-  _serverChecksImports().then(function(has){
-    if(!has)return _writeImport(batches,mapping,allowDuplicates,total);
-    return _checkWholeImport(batches,mapping,allowDuplicates).then(function(problems){
-      if(!problems.length)return _writeImport(batches,mapping,allowDuplicates,total);
-      stop('Nothing was imported. Fix these in the file and choose it again:\n'+problems.slice(0,30).join('\n')+
-        (problems.length>30?'\n\u2026 and '+(problems.length-30)+' more':''));
-    });
+  // No whole-file check, no import: a failed check is never read as "this server can't check".
+  _checkWholeImport(batches,mapping,allowDuplicates).then(function(problems){
+    if(!problems.length)return _writeImport(batches,mapping,allowDuplicates,total);
+    stop('Nothing was imported. Fix these in the file and choose it again:\n'+problems.slice(0,30).join('\n')+
+      (problems.length>30?'\n\u2026 and '+(problems.length-30)+' more':''));
   }).catch(function(e){
     stop('Nothing was imported: the file could not be checked ('+((e&&e.message)||'network error')+'). Try again.');
   });
 }
 function _writeImport(batches,mapping,allowDuplicates,total){
   var el=document.getElementById('importStatus');
-  var imported=0,failures=[],earlier=0,lost=0;
+  var imported=0,failures=[],earlier=0,lost=0,goneSince=0;
   // Sequential, not Promise.all: batches share one connection pool, and a failure part-way
   // through should not be racing the batches behind it.
   return batches.reduce(function(chain,b){
@@ -4656,7 +4656,10 @@ function _writeImport(batches,mapping,allowDuplicates,total){
       if(el)el.textContent='Importing '+(b.start+1)+'\u2013'+(b.start+b.rows.length)+' of '+total+'\u2026';
       return _importBatch(b.rows,mapping,allowDuplicates).then(function(res){
         imported+=(res&&typeof res.inserted==='number')?res.inserted:b.rows.length;
-        if(res&&res.already_imported)earlier+=(typeof res.inserted==='number'?res.inserted:b.rows.length);
+        if(res&&res.already_imported){
+          earlier+=(typeof res.inserted==='number'?res.inserted:b.rows.length);
+          if(res.since)goneSince+=(res.since.deleted||0)+(res.since.purged||0);
+        }
       },function(e){
         // The batch rolled back: report its rows by file line.
         var msg=String((e&&e.message)||e);
@@ -4675,7 +4678,7 @@ function _writeImport(batches,mapping,allowDuplicates,total){
     // front recorded "N records imported" even when every batch rolled back and nothing landed.
     // Batches the server already had (an earlier attempt that did go in) count as done, not new.
     var fresh=imported-earlier;
-    var earlierNote=earlier?(' '+earlier+' had already gone in on an earlier attempt and were not added again.'):'';
+    var earlierNote=earlier?(' '+earlier+' had already gone in on an earlier attempt and were not added again'+(goneSince?(' ('+goneSince+' of them deleted since)'):'')+'.'):'';
     try{logActivity('import',fresh+' of '+total+' client records imported from a file by '+currentUserEmail()+(earlier?(' ('+earlier+' already imported earlier)'):''));}catch(e){}
     if(el){
       el.innerHTML='';
@@ -5397,14 +5400,6 @@ function renderClientDocs(clientId,docs){
   if(_docUploadFailed[clientId]){document.getElementById('docUploadStatus').textContent=_docUploadFailed[clientId];delete _docUploadFailed[clientId];}
 }
 var _docUploadFailed={};
-// One id per picked file, kept across retries, so a file that went in without an answer isn't stored twice.
-var _uploadIds=typeof WeakMap==='function'?new WeakMap():null;
-function _uploadIdFor(file){
-  if(!_uploadIds)return '';
-  var id=_uploadIds.get(file);
-  if(!id){id='u'+_newOpId().replace(/[^A-Za-z0-9]/g,'').slice(0,40);_uploadIds.set(file,id);}
-  return id;
-}
 function uploadClientDoc(clientId){
   // The upload box must belong to the record on screen, never one left over from before.
   if(!editingId||!stillOnRecord(clientId)){toast('Open the client first, then upload.','error');return;}
@@ -5418,7 +5413,8 @@ function uploadClientDoc(clientId){
     fd.append('file',file);
     fd.append('clientType','health');
     fd.append('clientId',clientId);
-    var uid=_uploadIdFor(file);if(uid)fd.append('uploadId',uid);
+    // No upload id: the server names the file from the client and its contents, so the same file is never
+    // stored twice, whether it is a retry or picked again.
     // Resolve to a per-file verdict rather than letting one rejection abandon the whole batch —
     // with Promise.all a single failure hid the fate of every other file in the selection.
     return fetch(API_BASE+'/documents',{method:'POST',headers:authUploadHeaders(),body:fd})
@@ -5456,7 +5452,7 @@ function uploadClientDoc(clientId){
     } else if(stillOpen){
       status.textContent='';input.value='';
       var again=results.filter(function(x){return x.existing;});
-      if(again.length)toast(again.map(function(x){return x.name;}).join(', ')+' had already been uploaded (the first answer was lost) and was not stored twice.','info',10000);
+      if(again.length)toast(again.map(function(x){return x.name;}).join(', ')+' is already on file for this client, so it was not stored twice.','info',10000);
     }
     if(okCount&&stillOpen)loadClientDocs(clientId);
   });
@@ -5464,11 +5460,14 @@ function uploadClientDoc(clientId){
 function openClientDoc(clientId,name){
   // Opened now, while the click still counts, so a pop-up blocker allows it; pointed at the file once
   // the server has logged the open.
-  var w=window.open('about:blank','_blank');
+  var w=window.open('about:blank','_blank'),gen=_sessionGen;
   if(w)try{w.opener=null;}catch(e){}
   return fetch(API_BASE+'/documents/open',{method:'POST',headers:apiHeaders(),body:JSON.stringify({clientType:'health',clientId:clientId,name:name})})
     .then(function(r){return r.json().catch(function(){return {};}).then(function(b){if(!r.ok||!/^https:\/\//i.test(b.url||''))throw new Error(b.error||('HTTP '+r.status));return b.url;});})
-    .then(function(url){if(w)w.location.href=url;else toast('Allow pop-ups for this site to open files.','info');})
+    .then(function(url){
+      if(gen!==_sessionGen){if(w)try{w.close();}catch(e){}return;}   // signed out meanwhile
+      if(w)w.location.href=url;else toast('Allow pop-ups for this site to open files.','info');
+    })
     .catch(function(err){if(w)try{w.close();}catch(e){}toast('Could not open the file: '+((err&&err.message)||'try again'),'error');});
 }
 function deleteClientDoc(clientId,encodedName){

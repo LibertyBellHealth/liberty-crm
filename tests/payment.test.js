@@ -39,18 +39,13 @@ test('a saved card or bank number is copied through the server, which logs it', 
   }
 });
 
-test('a number typed here and not saved is copied straight away; so is everything on an older server or a new client', async () => {
+test('a number typed here and not saved is copied straight away; so is everything on a new client', async () => {
   const w = loadApp();
   let calls = setup(w);
   w.document.getElementById('f_account').value = '000999999';
   w.copyField('f_account', btn(w)); await tick();
   assert.strictEqual(calls.posts.length, 0);
   assert.deepStrictEqual(calls.clip, ['000999999']);
-
-  calls = setup(w, { server: false });
-  w.copyField('f_routing', btn(w)); await tick();
-  assert.strictEqual(calls.posts.length, 0, 'no logged copy on a server without one');
-  assert.deepStrictEqual(calls.clip, ['011000015']);
 
   calls = setup(w);
   w.clearForm();
