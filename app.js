@@ -2998,17 +2998,18 @@ function _renderDeletedClients(list,canRestore){
     list.map(function(c){
       var nm=[c.first_name,c.last_name].filter(Boolean).join(' ')||'(no name)';
       return '<tr><td>'+escHtml(nm)+'</td><td>'+escHtml(_rvDate(String(c.dob||'').slice(0,10)))+'</td><td>'+escHtml(_rvStamp(c.deleted_at))+'</td><td>'+escHtml(c.deleted_by||'')+'</td>'+
-        (canRestore?'<td class="deleted-actions"><button type="button" class="btn btn-blue" data-restore="'+escHtml(c.id)+'">Restore</button> '+
-          '<button type="button" class="btn btn-red" data-purge="'+escHtml(c.id)+'" data-name="'+escHtml(nm)+'">Delete permanently</button></td>':'')+'</tr>';
+        (canRestore?'<td class="deleted-actions"><button type="button" class="btn btn-blue" data-restore="'+escHtml(c.id)+'" data-version="'+escHtml(c.row_version||'')+'">Restore</button> '+
+          '<button type="button" class="btn btn-red" data-purge="'+escHtml(c.id)+'" data-name="'+escHtml(nm)+'" data-version="'+escHtml(c.row_version||'')+'">Delete permanently</button></td>':'')+'</tr>';
     }).join('')+'</tbody></table></div>';
 }
-function restoreDeletedClient(id){
-  return fetch(API_BASE+'/health-clients/'+encodeURIComponent(id)+'/restore',{method:'POST',headers:apiHeaders()})
+// version: as shown in the list; the server refuses if the client changed since.
+function restoreDeletedClient(id,version){
+  return fetch(API_BASE+'/health-clients/'+encodeURIComponent(id)+'/restore',{method:'POST',headers:apiHeaders(),body:JSON.stringify({expected_version:version||''})})
     .then(_apiOk).then(function(){toast('Restored. The client is back in the list.','success');loadClients();return loadDeletedClients();})
     .catch(function(e){toast('Not restored: '+((e&&e.message)||e),'error',12000);});
 }
 // The button stays off until the name is typed exactly as shown.
-function openPurgeDialog(id,name){
+function openPurgeDialog(id,name,version){
   var m=document.getElementById('purgeModal');if(!m)return;
   var inp=document.getElementById('purgeName'),ok=document.getElementById('purgeOkBtn');
   document.getElementById('purgeWho').textContent=name;
@@ -3018,7 +3019,7 @@ function openPurgeDialog(id,name){
   document.getElementById('purgeCancelBtn').onclick=function(){m.style.display='none';};
   ok.onclick=function(){
     ok.disabled=true;
-    fetch(API_BASE+'/health-clients/'+encodeURIComponent(id)+'/purge?confirm_name='+encodeURIComponent(inp.value.trim()),{method:'DELETE',headers:apiHeaders()})
+    fetch(API_BASE+'/health-clients/'+encodeURIComponent(id)+'/purge',{method:'DELETE',headers:apiHeaders(),body:JSON.stringify({confirm_name:inp.value.trim(),expected_version:version||''})})
       .then(_apiOk).then(function(){m.style.display='none';toast('Deleted permanently.','success');loadDeletedClients();})
       .catch(function(e){ok.disabled=false;toast('Not deleted: '+((e&&e.message)||e),'error',12000);});
   };
@@ -3027,8 +3028,8 @@ function openPurgeDialog(id,name){
 }
 document.addEventListener('click',function(e){
   var t=e.target;if(!t||!t.closest)return;
-  var r=t.closest('[data-restore]');if(r){restoreDeletedClient(r.getAttribute('data-restore'));return;}
-  var p=t.closest('[data-purge]');if(p)openPurgeDialog(p.getAttribute('data-purge'),p.getAttribute('data-name'));
+  var r=t.closest('[data-restore]');if(r){restoreDeletedClient(r.getAttribute('data-restore'),r.getAttribute('data-version'));return;}
+  var p=t.closest('[data-purge]');if(p)openPurgeDialog(p.getAttribute('data-purge'),p.getAttribute('data-name'),p.getAttribute('data-version'));
 });
 function deleteClient(){
   if(!editingId)return;

@@ -99,11 +99,11 @@ function deletedPage(w, list, canRestore) {
   w.document.body.insertAdjacentHTML('beforeend', '<div id="deletedClientsList"></div>' + piece('purgeModal'));
   const calls = { reqs: [], toasts: [] };
   stub(w, { toast: (m) => calls.toasts.push(String(m)), loadClients: () => {},
-    fetch: (url, opts) => { calls.reqs.push({ url: String(url), method: (opts && opts.method) || 'GET' });
+    fetch: (url, opts) => { calls.reqs.push({ url: String(url), method: (opts && opts.method) || 'GET', body: opts && opts.body });
       return /health-clients-deleted/.test(url) ? resp(200, { can_restore: canRestore, clients: list }) : resp(200, {}); } });
   return calls;
 }
-const ZZ = [{ id: 7, first_name: 'Zzgone', last_name: 'Zztest', dob: '1980-01-02', deleted_at: '2026-12-21T15:00:00Z', deleted_by: 'agent@example.com' }];
+const ZZ = [{ id: 7, first_name: 'Zzgone', last_name: 'Zztest', dob: '1980-01-02', deleted_at: '2026-12-21T15:00:00Z', deleted_by: 'agent@example.com', row_version: 'AA00000000000007' }];
 
 test('staff see deleted clients but no Restore or Delete permanently', async () => {
   const w = loadApp(); deletedPage(w, ZZ, false);
@@ -119,7 +119,9 @@ test('an agent restores with one click', async () => {
   await w.loadDeletedClients();
   w.document.querySelector('[data-restore]').click();
   await tick(); await tick(); await tick();
-  assert.ok(calls.reqs.some((r) => r.method === 'POST' && /\/health-clients\/7\/restore$/.test(r.url)));
+  const r = calls.reqs.find((x) => x.method === 'POST' && /\/health-clients\/7\/restore$/.test(x.url));
+  assert.ok(r);
+  assert.deepStrictEqual(JSON.parse(r.body), { expected_version: 'AA00000000000007' }, 'with the version shown in the list');
 });
 
 test('permanent delete stays off until the full name is typed, then sends it', async () => {
@@ -135,7 +137,8 @@ test('permanent delete stays off until the full name is typed, then sends it', a
   type('  zzgone   zztest '); assert.strictEqual(ok.disabled, false);
   ok.click(); await tick(); await tick();
   const del = calls.reqs.find((r) => r.method === 'DELETE');
-  assert.match(del.url, /\/health-clients\/7\/purge\?confirm_name=zzgone%20%20%20zztest$/);
+  assert.match(del.url, /\/health-clients\/7\/purge$/, 'the name stays out of the URL');
+  assert.deepStrictEqual(JSON.parse(del.body), { confirm_name: 'zzgone   zztest', expected_version: 'AA00000000000007' }, 'with the version shown in the list');
 });
 
 test('household History says what each value was, and never shows an SSN', () => {
