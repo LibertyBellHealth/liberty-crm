@@ -5758,7 +5758,7 @@ function deleteTodo(id){
   if(!t)return;
   showConfirm('Delete this task?',function(){
     // Remove locally only once the server has accepted it, or the task returns at the next load.
-    deleteTaskAPI(t.dbId,t.rowVersion).then(function(){
+    deleteTaskAPI(t.dbId,t.rowVersion||t.version).then(function(){
       _todos=_todos.filter(function(x){return x!==t;});
       renderTodos();
     }).catch(function(e){
@@ -5774,7 +5774,7 @@ function clearCompletedTodos(){
   if(!doneTasks.length){toast('No completed tasks to clear.','info');return;}
   showConfirm('Remove '+doneTasks.length+' completed task'+(doneTasks.length!==1?'s':'')+'?',function(){
     Promise.all(doneTasks.map(function(t){
-      return deleteTaskAPI(t.dbId,t.rowVersion).then(function(){return t;}).catch(function(){return null;});
+      return deleteTaskAPI(t.dbId,t.rowVersion||t.version).then(function(){return t;}).catch(function(){return null;});
     })).then(function(results){
       var removed=results.filter(Boolean);
       _todos=_todos.filter(function(x){return removed.indexOf(x)<0;});
