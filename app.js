@@ -2680,7 +2680,7 @@ function renderRecordView(row){
       return '<tr>'+cell(p.name.filter(function(x){return _rvText(x);}).join(' '))+cell(p.relation)+cell(_rvDate(p.dob))+'<td>'+(a!=null?a:RV_DASH)+'</td>'+
         cell(p.gender)+cell(p.married)+cell(p.tobacco)+cell(p.height)+cell(p.weight)+cell(p.insured)+'<td class="rv-nowrap">'+ssnCell+'</td></tr>';
     }).join('')+'</tbody></table></div>';
-  out.push(_rvSection('household','Household ('+people.length+')',_rvHouseholdLinks(row)+hh+_rvMemberHistory(row.members||[])+_rvGrid([_rvSecret("Mother's maiden name",row.mothers_maiden,'mothers_maiden')])));
+  out.push(_rvSection('household','Household ('+people.length+')',_rvHouseholdLinks(row)+hh+_rvMemberHistory(row.members||[],row.removed_members)+_rvGrid([_rvSecret("Mother's maiden name",row.mothers_maiden,'mothers_maiden')])));
 
   // Address & contact
   var bill=_rvText(c.f_billAddress),bm=bill.match(/^\[(BILL(?:ING)?|BOTH|MAIL(?:ING)?)\]\s*(.*)$/i);
@@ -2740,9 +2740,15 @@ function renderRecordView(row){
 // Each member's earlier values, newest first. The SSN itself is never kept, only that it changed.
 var _RV_MEMBER_LABELS={first_name:'First name',middle_initial:'MI',last_name:'Last name',relation:'Relation',dob:'DOB',dob_text:'DOB',gender:'Gender',
   married:'Married',tobacco:'Tobacco',height:'Height',weight:'Weight',insured:'Insured'};
-function _rvMemberHistory(members){
+// removed: people who left the household (names, when, by whom, their past changes; never an SSN).
+function _rvMemberHistory(members,removed){
   var items=[];
-  members.forEach(function(m){
+  (Array.isArray(removed)?removed:[]).forEach(function(m){
+    var nm=[m.first_name,m.last_name].map(_rvText).filter(Boolean).join(' ')||'A household member';
+    items.push('<li><b>'+escHtml(_rvStamp(m.removed_at))+'</b>'+(m.removed_by?' · '+escHtml(m.removed_by):'')+' · '+escHtml(nm)+': '+
+      escHtml(m.moved_to_client_id?'moved to their own application':'removed from the household')+'</li>');
+  });
+  members.concat(Array.isArray(removed)?removed:[]).forEach(function(m){
     var nm=[m.first_name,m.last_name].map(_rvText).filter(Boolean).join(' ')||'A household member';
     (Array.isArray(m.history)?m.history:[]).forEach(function(h){
       var pv=h.previous||{},was=[];
@@ -2939,7 +2945,9 @@ function saveClient(onSuccess,allowDuplicate){
     // The report of what happened is never suppressed, only named — by now the operator may be
     // looking at somebody else, and "Client saved!" would be about the wrong person.
     if(moving){
-      toast('Saved. '+moving.name+' now has their own application and has left the household of '+moving.household+'.','success',8000);
+      var lnc=res&&res.last_name_changed;
+      toast('Saved. '+moving.name+' now has their own application and has left the household of '+moving.household+'.'+
+        (lnc?' Note: the last name was '+(lnc.was||'different')+' in the household and is now '+(data.f_lastName||'')+'.':''),'success',lnc?12000:8000);
       return;
     }
     toast(still?'Client saved!':('Saved '+(_auditName(data)||'that client')+'.'),'success');
