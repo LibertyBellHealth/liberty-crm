@@ -137,8 +137,8 @@ function aiTrack(name, props) {
   try {
     var ai = window.appInsights;
     if (ai && ai.trackEvent) {
-      var acc = msalInstance && msalInstance.getAllAccounts && msalInstance.getAllAccounts();
-      var user = (acc && acc.length) ? acc[0].username : 'unknown';
+      var a1 = _activeAccount();
+      var user = a1 ? a1.username : 'unknown';
       ai.trackEvent({ name: name }, Object.assign({ user: user, site: 'crm' }, _aiScrub(props)));
     }
   } catch (e) { /* silent */ }
@@ -212,10 +212,13 @@ function initMSAL(){
     msalInstance.handleRedirectPromise().then(function(resp){
       if(resp&&resp.account){onSignedIn(resp.account);return;}
       var accounts=msalInstance.getAllAccounts();
-      if(accounts.length>0){
-        // Already signed in on this device — attempt silent Microsoft SSO
+      var active=null;try{active=msalInstance.getActiveAccount();}catch(e){}
+      // Never "the first cached account": with more than one on this browser and none chosen, sign in again
+      // and pick.
+      var pickFrom=active?[active]:accounts;
+      if(pickFrom.length===1){
         setAuthMsg('Signing you in…');
-        onSignedIn(accounts[0]);
+        onSignedIn(pickFrom[0]);
       } else {
         // No cached account — reveal the Sign In button
         showAuthScreen();
@@ -233,6 +236,12 @@ function showAuthScreen(){
   setAuthMsg('Sign in with your Microsoft 365 account to continue');
   if(btn)btn.style.display='inline-block';
 }
+// Signed out (or switched account) in another tab: this tab follows, rather than going on as someone gone.
+window.addEventListener('storage',function(){
+  if(!_signedInId||!msalInstance)return;
+  var all=[];try{all=msalInstance.getAllAccounts()||[];}catch(e){}
+  if(!all.some(function(x){return x.homeAccountId===_signedInId;})){clearCRMStorage();window.location.reload();}
+});
 function onSignedIn(account){
   var email=(account&&(account.username||account.name||'')).toLowerCase();
   if(!ALLOWED_USERS.map(function(u){return u.toLowerCase();}).includes(email)){
@@ -256,6 +265,10 @@ function onSignedIn(account){
     setTimeout(function(){msalInstance.logoutRedirect({redirectUri:REDIRECT_URI});},4000);
     return;
   }
+  // Another account than the one this page was signed in as: nothing of the last person stays on screen.
+  if(_signedInId&&account.homeAccountId!==_signedInId){clearCRMStorage();window.location.reload();return;}
+  _signedInId=account.homeAccountId||null;
+  try{msalInstance.setActiveAccount(account);}catch(e){}
   document.getElementById('authScreen').style.display='none';
   document.getElementById('mainApp').style.display='flex';
   document.getElementById('userEmail').textContent=email;
@@ -291,7 +304,7 @@ window.addEventListener('hashchange',routeFromHash);
 var API_SCOPE='api://'+API_APP_ID+'/user_impersonation';
 // Only Graph scopes in loginRedirect — API_SCOPE from different resource causes 400 on token endpoint.
 // refreshApiToken() acquires API token silently after login (admin consent already granted).
-function signIn(){msalInstance.loginRedirect({scopes:['openid','profile'],redirectUri:REDIRECT_URI});}
+function signIn(){msalInstance.loginRedirect({scopes:['openid','profile'],redirectUri:REDIRECT_URI,prompt:'select_account'});}
 function signOut(){
   aiTrack('UserSignOut',{});
   // keepalive on the audit POST lets it survive the logout redirect below.
@@ -310,8 +323,8 @@ function signOut(){
 // `who`/`actor` are set server-side from the signed-in identity, so a caller cannot forge them.
 function currentUserEmail(){
   try{
-    var acc=msalInstance&&msalInstance.getAllAccounts&&msalInstance.getAllAccounts();
-    return (acc&&acc.length?acc[0].username:null)||'Unknown';
+    var a=_activeAccount();
+    return (a&&a.username)||'Unknown';
   }catch(e){return 'Unknown';}
 }
 // MUST match what documents.js writes for clientType=health:
@@ -473,26 +486,37 @@ function loadSettingsAPI(){
 
 function apiHeaders(){var h={'Content-Type':'application/json'};if(_apiToken)h['Authorization']='Bearer '+_apiToken;return h;}
 function authUploadHeaders(){return _apiToken?{'Authorization':'Bearer '+_apiToken}:{};}
+// The one account this session signed in as. Every token is asked for that account and checked on the way
+// back; a token that arrives after sign-out (another session generation) is thrown away.
+var _signedInId=null;
+function _activeAccount(){
+  if(!msalInstance)return null;
+  var a=null;try{a=msalInstance.getActiveAccount&&msalInstance.getActiveAccount();}catch(e){}
+  if(a&&(!_signedInId||a.homeAccountId===_signedInId))return a;
+  if(_signedInId){var all=[];try{all=msalInstance.getAllAccounts()||[];}catch(e){}return all.filter(function(x){return x.homeAccountId===_signedInId;})[0]||null;}
+  return null;
+}
 async function refreshApiToken(){
   if(!msalInstance)return;
-  var accounts=msalInstance.getAllAccounts();if(!accounts.length)return;
-  try{
-    var res=await msalInstance.acquireTokenSilent({scopes:[API_SCOPE],account:accounts[0]});
+  var acct=_activeAccount();if(!acct)return;
+  var gen=_sessionGen;
+  var take=function(res){
+    if(gen!==_sessionGen||!res||!res.account||res.account.homeAccountId!==acct.homeAccountId)return false;
     _apiToken=res.accessToken;
     var ttl=res.expiresOn?(res.expiresOn.getTime()-Date.now()-600000):3000000;
     // Keep the handle: an uncancelled refresh timer re-acquires a token after sign-out and defeats the
     // idle sign-out.
     clearTimeout(_apiTokenTimer);
     _apiTokenTimer=setTimeout(refreshApiToken,Math.max(ttl,60000));
+    return true;
+  };
+  try{
+    take(await msalInstance.acquireTokenSilent({scopes:[API_SCOPE],account:acct}));
   }catch(e){
+    if(gen!==_sessionGen)return;
     console.warn('API token silent refresh failed, opening consent popup:',e);
-    try{
-      var r2=await msalInstance.acquireTokenPopup({scopes:[API_SCOPE]});
-      _apiToken=r2.accessToken;
-      var ttl2=r2.expiresOn?(r2.expiresOn.getTime()-Date.now()-600000):3000000;
-      clearTimeout(_apiTokenTimer);
-      _apiTokenTimer=setTimeout(refreshApiToken,Math.max(ttl2,60000));
-    }catch(e2){console.warn('API token popup also failed:',e2);}
+    try{take(await msalInstance.acquireTokenPopup({scopes:[API_SCOPE],account:acct,loginHint:acct.username}));}
+    catch(e2){console.warn('API token popup also failed:',e2);}
   }
 }
 
@@ -1607,7 +1631,7 @@ function setFormData(data){
   if(data.f_billZip)restoreCounty(data.f_billZip,'bill',data.f_billCounty,recordRef());
   updateMemberCount();checkWaiveDental();
   // A stored total (e.g. imported) stands until a premium is edited; recompute only when there is none.
-  if(String(data.f_totalMonthly||'').trim())_showTotalMonthly(moneyNum(data.f_totalMonthly));
+  if(String(data.f_totalMonthly||'').trim())_showTotalMonthly(moneyNum(data.f_totalMonthly),true);
   else calcTotalMonthly();
   // Age goes stale after each birthday; recompute it from the DOB on every open. With no DOB the
   // stored age (an import, say) stays: blanking it here would erase it on the next save.
@@ -2311,17 +2335,20 @@ function addContactLog(form){
   var body={kind:el('kind').value,direction:el('direction').value||null,contacted_at:el('contacted_at').value,note:el('note').value.trim()};
   if(!body.note){toast('Say what it was about first.','info');el('note').focus();return;}
   form.dataset.busy='1';
+  // Locked while saving: the section is redrawn when it's done, and anything typed meanwhile would be lost.
+  var lock=function(on){Array.prototype.forEach.call(form.querySelectorAll('input,select,textarea,button'),function(x){x.disabled=on;});};
+  lock(true);
   fetch(API_BASE+'/health-clients/'+encodeURIComponent(id)+'/contacts',{method:'POST',headers:apiHeaders(),body:JSON.stringify(body)})
     .then(function(r){return r.json().catch(function(){return {};}).then(function(b){if(!r.ok)throw new Error(b.error||('HTTP '+r.status));return b;});})
     .then(function(b){
-      delete form.dataset.busy;
+      delete form.dataset.busy;lock(false);
       if(!stillOnRef(ref)||_recordViewRow!==row)return;
       row.contacts.unshift({contact_id:b.contact_id,kind:body.kind,direction:body.direction,contacted_at:body.contacted_at,note:body.note,created_by:currentUserEmail()});
       row.contacts.sort(function(a,c){return String(c.contacted_at).slice(0,10)<String(a.contacted_at).slice(0,10)?-1:String(c.contacted_at).slice(0,10)>String(a.contacted_at).slice(0,10)?1:(c.contact_id||0)-(a.contact_id||0);});
       _clRefresh();
       toast('Added to the contact log.','success',2000);
     })
-    .catch(function(err){delete form.dataset.busy;toast('Not added: '+((err&&err.message)||'try again'),'error');});
+    .catch(function(err){delete form.dataset.busy;lock(false);toast('Not added: '+((err&&err.message)||'try again'),'error');});
 }
 function removeContactLog(contactId){
   if(editingId==null||!_recordViewRow)return;
@@ -3260,8 +3287,21 @@ function copyText(txt,btn){
   navigator.clipboard.writeText(txt);
   if(btn){var orig=btn.innerHTML;btn.classList.add('copied');btn.innerHTML=SVG_CHECK;setTimeout(function(){btn.classList.remove('copied');btn.innerHTML=orig;},1200);}
 }
-function toggleMedicare(){document.getElementById('medicareFields').style.display=document.getElementById('f_hasMedicare').checked?'block':'none';}
-function toggleMedicaid(){document.getElementById('medicaidFields').style.display=document.getElementById('f_hasMedicaid').checked?'block':'none';}
+// A number on file counts as having the program, so unticking with a number still there would tick itself
+// again after saving. Unticking asks whether to remove the number too.
+function _toggleProgram(box,fields,numId,label){
+  var cb=document.getElementById(box),num=document.getElementById(numId);
+  var show=function(){document.getElementById(fields).style.display=cb.checked?'block':'none';};
+  if(!cb.checked&&num&&String(num.value||'').trim()){
+    showConfirm('Remove the '+label+' number too? While it is on file, the client counts as having '+label+'.',function(){
+      num.value='';markFormDirty();show();
+    },{title:'No '+label+'?',okText:'Remove the number',danger:false,onCancel:function(){cb.checked=true;show();}});
+    return;
+  }
+  show();
+}
+function toggleMedicare(){_toggleProgram('f_hasMedicare','medicareFields','f_medicareNum','Medicare');}
+function toggleMedicaid(){_toggleProgram('f_hasMedicaid','medicaidFields','f_medicaid','Medicaid');}
 function toggleMailingAddress(){
   var cb=document.getElementById('f_diffMailing');
   var sec=document.getElementById('mailingAddressSection');
@@ -3530,13 +3570,15 @@ function updateOtherIncomeAddBtn(){
 }
 function calcTotalMonthly(){
   var pEl=document.getElementById('f_premium');
+  var any=!!(pEl&&String(pEl.value||'').trim());
   var h=pEl?parseFloat((pEl.value||'').replace(/[^0-9.]/g,''))||0:0;
-  var a=0;document.querySelectorAll('.ancil-row-data').forEach(function(row){var p=row.querySelector('[data-field="premium"]');a+=parseFloat((p&&p.value||'').replace(/[^0-9.]/g,''))||0;});
-  _showTotalMonthly(h+a);
+  var a=0;document.querySelectorAll('.ancil-row-data').forEach(function(row){var p=row.querySelector('[data-field="premium"]');if(p&&String(p.value||'').trim())any=true;a+=parseFloat((p&&p.value||'').replace(/[^0-9.]/g,''))||0;});
+  _showTotalMonthly(h+a,any);
 }
-function _showTotalMonthly(totalMonthly){
+// A typed $0 premium is a real $0.00 total, not a blank one.
+function _showTotalMonthly(totalMonthly,anyTyped){
   var disp=document.getElementById('totalMonthlyDisplay');if(disp)disp.textContent='$'+totalMonthly.toFixed(2);
-  var hid=document.getElementById('f_totalMonthly');if(hid)hid.value=totalMonthly>0?'$'+totalMonthly.toFixed(2):'';
+  var hid=document.getElementById('f_totalMonthly');if(hid)hid.value=(totalMonthly>0||anyTyped)?'$'+totalMonthly.toFixed(2):'';
 }
 function checkWaiveDental(){/* no-op — waive dental is now inline in the Dental ancillary row */}
 /* Credit card formatting: Amex (starts with 3) → 4-6-5; everything else → 4-4-4-4 */
@@ -3817,8 +3859,8 @@ function fetchCountiesForPlaces(places,prefix,saved,forRef,zip){
     var zf=document.getElementById('f_'+prefix+'Zip');
     var cur=zf&&_zip5(zf.value);
     if(zip&&cur&&cur!==zip)return;
-    if(counties.length)populateCountySel(sel,counties,saved);
-    else sel.innerHTML='<option value=""></option>';
+    // Nothing found (lookup down): the saved county stays selected, never blanked.
+    populateCountySel(sel,counties,saved||sel.value);
   });
 }
 
@@ -3975,10 +4017,10 @@ function updateBulkBtn(){var n=document.querySelectorAll('.row-cb:checked').leng
 function bulkDelete(){
   var ids=Array.from(document.querySelectorAll('.row-cb:checked')).map(function(cb){return cb.dataset.id;});
   if(!ids.length)return;
+  // Names and versions as they were when Delete was clicked: a list refresh while the dialog is open must
+  // not hand over a newer version, or a record someone just changed would be deleted anyway.
+  var names={},versions={};ids.forEach(function(id){var c=clients.find(function(x){return String(x._id)===String(id);});names[id]=_auditName(c);versions[id]=c&&c.f_rowVersion;});
   showConfirm('Delete '+ids.length+' client'+(ids.length===1?'':'s')+'? This cannot be undone.',function(){
-    // Names are resolved now, while the records are still in the list; each is logged only once its
-    // delete has actually succeeded.
-    var names={},versions={};ids.forEach(function(id){var c=clients.find(function(x){return String(x._id)===String(id);});names[id]=_auditName(c);versions[id]=c&&c.f_rowVersion;});
     Promise.allSettled(ids.map(function(id){return deleteClientAPI(id,versions[id]);})).then(function(results){
       var done=0,failed=0;
       results.forEach(function(r,i){
@@ -4102,7 +4144,7 @@ function runReportSpec(spec,today){
     if(f.policyStatus==='None'){if(plans.length)return;}
     else if(planFilter){matching=plans.filter(function(p){return _planMatches(p,f);});if(!matching.length)return;}
     else if(f.scope==='history')matching=plans;
-    rows.push({client:c,matching:matching,milestones:_milestones(c,today)});
+    rows.push({client:c,matching:matching,byPlan:!!planFilter,milestones:_milestones(c,today)});
   });
   var cols=f.columns&&f.columns.length?f.columns.slice():REPORT_DEFAULT_COLUMNS.slice();
   if((f.template==='turn26'||f.template==='turn65')&&cols.indexOf('milestones')<0)cols.push('milestones');
@@ -4115,13 +4157,15 @@ function _planText(p){
   return bits+(when?' ('+when+')':'');
 }
 function reportCell(key,r){
-  var c=r.client,h=_currentHealth(c);
+  // Filtered by plan: the plan columns describe the plan that matched (a dental plan's carrier and premium),
+  // not the health plan beside it.
+  var c=r.client,h=r.byPlan&&r.matching&&r.matching.length?r.matching[0]:_currentHealth(c);
   switch(key){
     case 'name':return ((c.f_firstName||'')+' '+(c.f_lastName||'')).trim();
     case 'dob':return c.f_dob?_rvDate(_isoDay(c.f_dob)||c.f_dob):'';
     case 'phone':return c.f_phone||'';
     case 'email':return c.f_email||'';
-    case 'planType':return h?(h.coverage_type||''):'';
+    case 'planType':return h?(h.coverage_type||(r.byPlan&&h.line!=='Health'?h.line:'')||''):'';
     case 'planName':return h?(h.plan_name||''):'';
     case 'carrier':return h?(h.carrier||''):'';
     case 'ancillary':return reportPlans(c).filter(function(p){return !p.removed_at&&p.line!=='Health';}).map(function(p){return p.line+(p.carrier?': '+p.carrier:'');}).join('; ');
@@ -4597,6 +4641,10 @@ function _fullAppData(row,m,data){
   if(m._pdf&&!String(data.f_planCarrier||'').trim()&&data.f_planName){var best=_carrierFromPlanName(data.f_planName);if(best)data.f_planCarrier=best;}
   return data;
 }
+var _PREVIEW_MASK=(function(){
+  var last4=function(v){var d=v.replace(/\D/g,'');return '••••'+(d.length>4?d.slice(-4):'');};
+  return {f_ssn:last4,f_routing:last4,f_account:last4,f_cardNumber:last4,f_cardExp:function(){return '••/••';},f_cvv:function(){return '•••';},f_mothersMaiden:function(){return '•••••';}};
+})();
 function renderImportPreview(){
   var host=document.getElementById('importPreview');if(!host)return;
   host.innerHTML='';
@@ -4617,7 +4665,10 @@ function renderImportPreview(){
     var data=_importRowToData(row),tr=document.createElement('tr');
     keys.forEach(function(k){
       var td=document.createElement('td');
-      td.textContent=data[k]===undefined?'':String(data[k]);
+      var v=data[k]===undefined?'':String(data[k]);
+      // Only the last four of an SSN, bank or card number on screen; the mother's maiden name not at all.
+      if(_PREVIEW_MASK[k]&&v.trim())v=_PREVIEW_MASK[k](v);
+      td.textContent=v;
       tr.appendChild(td);
     });
     tb.appendChild(tr);
@@ -6023,8 +6074,8 @@ var REPORT_FIELDS=[
   ['premium','Premium',true],['subsidy','Subsidy',false],['totalMonthly','Total Monthly',false],['healthEffective','Health Effective',false],
   ['medicare','Medicare',false],['medicaid','Medicaid',false],
   ['agent','Agent',true],['leadSource','Lead Source',false],['leadDate','Lead Date',false],['renewed','Renewed',false],
-  ['bankName','Bank Name',false],['accountType','Account Type',false],['routing','Routing',false],['account','Account Number',false],['accountName','Name on Account',false],
-  ['cardType','Card Type',false],['cardNumber','Card Number',false],['cardExp','Card Exp',false],
+  ['bankName','Bank Name',false],['accountType','Account Type',false],['accountName','Name on Account',false],
+  ['cardType','Card Type',false],
   ['primaryEmployer','Primary Employer',false],['primaryIncome','Primary Income',false],['spouseEmployer','Spouse Employer',false],['spouseIncome','Spouse Income',false],
   ['otherIncome1','Other Income 1',false],['otherIncomeAmt1','Other Income Amt 1',false],['otherIncome2','Other Income 2',false],['otherIncomeAmt2','Other Income Amt 2',false],
   ['totalIncome','Total Income',false],['notes','Notes',false]
@@ -6070,6 +6121,9 @@ document.addEventListener('change',function(e){if(e.target&&e.target.id&&e.targe
 function exportAdvSearchExcel(){
   // §164.528: a bulk export of client records is a disclosure and must leave an audit record.
   if(!_advSearchResults.length)return;
+  // Searched again first, so the file reflects edits and deletes made since the search ran.
+  try{runAdvSearch();}catch(e){}
+  if(!_advSearchResults.length){toast('No clients match the search any more.','info');return;}
   var chosen=REPORT_FIELDS.filter(function(f){var el=document.getElementById('rpt_'+f[0]);return el?el.checked:f[2];});
   if(!chosen.length){toast('Select at least one column in "Columns to Include"','error');return;}
   var rows=[chosen.map(function(f){return f[1];})];
@@ -6119,6 +6173,12 @@ function _saveTaskNow(t){
       t._unsaved=false;
       return res;
     });
+}
+// A delete waits for the task's own saves: a new task's id only exists once its create returns, and a delete
+// sent before that would do nothing while the create still lands (the task comes back on the next load).
+function _deleteTask(t){
+  var go=function(){return deleteTaskAPI(t.dbId,t.rowVersion||t.version);};
+  return (t._saveQ||Promise.resolve()).then(go,go);
 }
 function deleteTaskAPI(dbId,rowVersion){
   if(!dbId)return Promise.resolve();
@@ -6174,6 +6234,8 @@ function migrateLegacyTodos(){
     if(results.every(Boolean)){
       try{localStorage.removeItem('crm_todos');}catch(e){}
     } else {
+      // Keep only the ones that failed: the rest are on the server, and retrying them would add copies.
+      try{localStorage.setItem('crm_todos',JSON.stringify(legacy.filter(function(t,i){return !results[i];})));}catch(e){}
       toast('Some tasks could not be moved to the server and are still only on this device. They will retry at next sign-in.','error',15000);
     }
   });
@@ -6210,12 +6272,14 @@ function toggleTodo(id){
     if(e&&e.status===409){
       // The other agent changed this task first; show theirs rather than overwrite it.
       toast('That task was changed by someone else just now. The list has been reloaded — check it and tick again if needed.','error',12000);
-      try{loadTasksAPI();}catch(_){}
+      try{loadTasksAPI().then(function(){_rerenderClientTodos(t);});}catch(_){}
       return;
     }
     // Put the tick back. A checkbox that stays ticked after a failed save is a lie the agent
     // acts on — the task reappears as outstanding at the next load with no explanation.
     if(t.done===mine)t.done=before;renderTodos();
+    // The client's own task list shows the tick too.
+    _rerenderClientTodos(t);
     if(_taskGone(e))return;
     toast('Could not update that task: '+((e&&e.message)||e),'error',10000);
   });
@@ -6225,7 +6289,7 @@ function deleteTodo(id){
   if(!t)return;
   showConfirm('Delete this task?',function(){
     // Remove locally only once the server has accepted it, or the task returns at the next load.
-    deleteTaskAPI(t.dbId,t.rowVersion||t.version).then(function(){
+    _deleteTask(t).then(function(){
       _todos=_todos.filter(function(x){return x!==t;});
       renderTodos();
     }).catch(function(e){
@@ -6241,7 +6305,7 @@ function clearCompletedTodos(){
   if(!doneTasks.length){toast('No completed tasks to clear.','info');return;}
   showConfirm('Remove '+doneTasks.length+' completed task'+(doneTasks.length!==1?'s':'')+'?',function(){
     Promise.all(doneTasks.map(function(t){
-      return deleteTaskAPI(t.dbId,t.rowVersion||t.version).then(function(){return t;}).catch(function(){return null;});
+      return _deleteTask(t).then(function(){return t;}).catch(function(){return null;});
     })).then(function(results){
       var removed=results.filter(Boolean);
       _todos=_todos.filter(function(x){return removed.indexOf(x)<0;});
@@ -6342,6 +6406,11 @@ function assignTodo(id,who){
 }
 
 // Show client tasks on client form (called after setFormData)
+// Redrawn only when that client's task list is the one on screen.
+function _rerenderClientTodos(t){
+  if(!t||t.clientId==null||t.clientId===''||!document.getElementById('clientTodoSection')||String(editingId)!==String(t.clientId))return;
+  try{renderClientTodos(String(t.clientId));}catch(e){}
+}
 function renderClientTodos(clientId){
   var existing=document.getElementById('clientTodoSection');
   if(existing)existing.remove();

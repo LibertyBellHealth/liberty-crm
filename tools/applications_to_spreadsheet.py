@@ -193,16 +193,21 @@ def main(folder, out):
         c.font = Font(bold=True)
     ws.freeze_panes = 'B2'
     done, failed, no_form, people, unread = 0, 0, 0, 0, {}
-    for name in files:
+    # File names are often client names, so the screen shows only their position (alphabetical order);
+    # the names go to a problems file next to the spreadsheet, which stays on this computer.
+    problems = []
+    for pos, name in enumerate(files, 1):
         try:
             f = fields_of(os.path.join(folder, name))
         except Exception:
             failed += 1
-            print(f'  could not open: {name}')
+            print(f'  could not open: PDF #{pos}')
+            problems.append(f'#{pos} could not open: {name}')
             continue
         if not f:
             no_form += 1
-            print(f'  no fillable fields (a scan or a flattened copy?): {name}')
+            print(f'  no fillable fields (a scan or a flattened copy?): PDF #{pos}')
+            problems.append(f'#{pos} no fillable fields: {name}')
             continue
         r = row_for(Spy(f), name)
         ws.append([r.get(c, '') for c in cols])
@@ -224,6 +229,11 @@ def main(folder, out):
     if TWO_DIGIT_YEARS[0]:
         print(f'Dates with a two-digit year (century chosen; spot-check them): {TWO_DIGIT_YEARS[0]}')
     print('Never read into the spreadsheet: the card security code (CVV).')
+    if problems:
+        pf = os.path.splitext(out)[0] + '-problems.txt'
+        with open(pf, 'w') as fh:
+            fh.write('\n'.join(problems) + '\n')
+        print(f'Which PDFs those are (names, kept on this computer): {pf}')
     print(f'Saved: {out}')
 
 
