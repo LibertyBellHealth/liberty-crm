@@ -646,7 +646,8 @@
           <h3 style="margin-bottom:8px;">Upload an Excel or CSV file</h3>
           <p style="font-size:12px;color:#666;margin-bottom:12px;">One row per client; the first row must be the column headers. <a href="#" onclick="downloadImportTemplate();return false;" style="color:#1a6fc4;">Download the template (.xlsx)</a> &mdash; its columns match the CRM exactly. Format the SSN column as Text in Excel so it keeps every digit.</p>
           <p style="font-size:12px;color:#666;margin-bottom:12px;"><a href="#" onclick="showView('settings');return false;" style="color:#1a6fc4;">&#8592; Back to Settings</a></p>
-          <div class="drop-zone" onclick="document.getElementById('csvFile').click()">Click to select an Excel (.xlsx) or CSV file
+          <div id="importLockedNote" role="status" style="display:none;background:#fff4e5;border:1px solid #f0b46a;border-radius:6px;padding:10px 12px;margin-bottom:12px;font-size:13px;">The client import is switched off, so no file can be imported. An agent can switch it back on in Settings (Import CSV), for example after buying another book of business.</div>
+          <div class="drop-zone" id="importDropZone" onclick="document.getElementById('csvFile').click()">Click to select an Excel (.xlsx) or CSV file
             <input type="file" id="csvFile" accept=".xlsx,.xls,.csv" style="display:none;" onchange="handleCSV(event)">
           </div>
           <div id="csvFileProblems" role="alert" style="display:none;color:#b00;font-size:13px;margin-top:10px;white-space:pre-line;"></div>
@@ -1031,7 +1032,9 @@
           <div class="form-section">
             <div class="form-section-title">&#8593; Import CSV</div>
             <p style="font-size:11px;color:#666;margin-bottom:12px;">Import clients from an Excel (.xlsx) or CSV file, one row per client, with column headers in the first row.</p>
+            <p id="importSwitchState" style="font-size:12px;margin-bottom:10px;"></p>
             <button class="btn btn-blue" onclick="showView('import')">Open the importer</button>
+            <button class="btn" id="importSwitchBtn" style="display:none;margin-left:6px;" onclick="toggleImportSwitch()"></button>
           </div>
           <div class="form-section">
             <div class="form-section-title">&#128465; Data Management</div>

@@ -759,6 +759,7 @@ function _doShowView(v){
   if(v==='dashboard')renderDashboard();
   if(v==='reports'){renderReportCards();loadSavedReports();}
   if(v==='advSearch'){var nr=document.getElementById('navReports');if(nr)nr.classList.add('active');}
+  if(v==='settings'||v==='import'){try{_renderImportSwitch();_readImportSwitch();}catch(e){}}
   if(v==='settings'){renderSettings();populateDefaultAgentSelect();try{loadDeletedClients();}catch(e){}}
   if(v==='advSearch')populateAdvSearchCarriers();
   if(v==='recent')renderRecentRecords();
@@ -4852,6 +4853,47 @@ function _fillNewClientFromRow(row,fileName){
   markFormDirty();
   try{logActivity('pdf_fill','new client form filled from an application PDF by '+currentUserEmail());}catch(e){}
   toast('Filled from '+fileName+'. Check every section against the application, then Save. The PDF is not kept.','success',12000);
+}
+// ── Import on/off ───────────────────────────────────────────────────────────────────────────────────
+// After the one-time import an agent switches the import off, so an old or wrong file can't be loaded by
+// mistake. The server enforces it (no import while off; only an agent may switch); this only shows it.
+// null = not known yet (treated as on, as the server does).
+var _importEnabled=null,_importSwitchStored=null;   // the stored value as read, for _expected
+function _readImportSwitch(){
+  if(!_apiToken)return Promise.resolve(_importEnabled);
+  return fetch(API_BASE+'/settings?scope=health',{headers:apiHeaders()}).then(_apiOk).then(function(r){return r.json();})
+    .then(function(s){var v=s&&Object.prototype.hasOwnProperty.call(s,'import_enabled')?s.import_enabled:null;
+      _importSwitchStored=v;_importEnabled=v!==false;_renderImportSwitch();return _importEnabled;},
+      function(){_renderImportSwitch();return _importEnabled;});
+}
+function _renderImportSwitch(){
+  var off=_importEnabled===false;
+  var st=document.getElementById('importSwitchState'),btn=document.getElementById('importSwitchBtn');
+  if(st)st.textContent=_importEnabled===null?'':off?'The import is switched off.':'The import is on. Switch it off once the one-time import is done.';
+  if(btn){btn.style.display=_importEnabled===null?'none':'';btn.textContent=off?'Switch import on':'Switch import off';}
+  var note=document.getElementById('importLockedNote'),dz=document.getElementById('importDropZone');
+  if(note)note.style.display=off?'block':'none';
+  if(dz)dz.style.display=off?'none':'';
+  if(off){var ms=document.getElementById('mappingSection');if(ms)ms.style.display='none';}
+}
+function toggleImportSwitch(){
+  if(_importEnabled===null)return;
+  var turnOn=_importEnabled===false;
+  var go=function(){
+    // Says what it replaces, so two agents switching at once can't silently undo each other.
+    var cur=_importSwitchStored;
+    fetch(API_BASE+'/settings',{method:'POST',headers:apiHeaders(),body:JSON.stringify({scope:'health',import_enabled:turnOn,_expected:{import_enabled:cur}})})
+      .then(_apiOk).then(function(){
+        _importEnabled=turnOn;_importSwitchStored=turnOn;_renderImportSwitch();
+        try{logActivity('import_switch','client import switched '+(turnOn?'on':'off')+' by '+currentUserEmail());}catch(e){}
+        toast('The client import is now '+(turnOn?'on':'off')+'.','success');
+      },function(e){
+        if(e&&e.status===409){_importEnabled=null;_readImportSwitch();toast('Someone else changed this just now. Check it and try again.','error');return;}
+        toast(e&&e.status===403?'Only an agent can switch the client import on or off.':'Not changed: '+((e&&e.message)||'network error'),'error',10000);
+      });
+  };
+  if(turnOn)showConfirm('Switch the client import back on?\n\nOnly do this to bring in a new set of clients (for example, a book of business you bought). Switch it off again when you are done.',go,{title:'Switch import on',okText:'Switch on'});
+  else go();
 }
 // What a full-application import will add, in counts.
 function _fullAppSummary(rows,mapping){
