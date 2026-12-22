@@ -137,8 +137,8 @@ function aiTrack(name, props) {
   try {
     var ai = window.appInsights;
     if (ai && ai.trackEvent) {
-      var acc = msalInstance && msalInstance.getAllAccounts && msalInstance.getAllAccounts();
-      var user = (acc && acc.length) ? acc[0].username : 'unknown';
+      var a1 = _activeAccount();
+      var user = a1 ? a1.username : 'unknown';
       ai.trackEvent({ name: name }, Object.assign({ user: user, site: 'crm' }, _aiScrub(props)));
     }
   } catch (e) { /* silent */ }
@@ -212,10 +212,13 @@ function initMSAL(){
     msalInstance.handleRedirectPromise().then(function(resp){
       if(resp&&resp.account){onSignedIn(resp.account);return;}
       var accounts=msalInstance.getAllAccounts();
-      if(accounts.length>0){
-        // Already signed in on this device — attempt silent Microsoft SSO
+      var active=null;try{active=msalInstance.getActiveAccount();}catch(e){}
+      // Never "the first cached account": with more than one on this browser and none chosen, sign in again
+      // and pick.
+      var pickFrom=active?[active]:accounts;
+      if(pickFrom.length===1){
         setAuthMsg('Signing you in…');
-        onSignedIn(accounts[0]);
+        onSignedIn(pickFrom[0]);
       } else {
         // No cached account — reveal the Sign In button
         showAuthScreen();
@@ -233,6 +236,12 @@ function showAuthScreen(){
   setAuthMsg('Sign in with your Microsoft 365 account to continue');
   if(btn)btn.style.display='inline-block';
 }
+// Signed out (or switched account) in another tab: this tab follows, rather than going on as someone gone.
+window.addEventListener('storage',function(){
+  if(!_signedInId||!msalInstance)return;
+  var all=[];try{all=msalInstance.getAllAccounts()||[];}catch(e){}
+  if(!all.some(function(x){return x.homeAccountId===_signedInId;})){clearCRMStorage();window.location.reload();}
+});
 function onSignedIn(account){
   var email=(account&&(account.username||account.name||'')).toLowerCase();
   if(!ALLOWED_USERS.map(function(u){return u.toLowerCase();}).includes(email)){
@@ -256,6 +265,10 @@ function onSignedIn(account){
     setTimeout(function(){msalInstance.logoutRedirect({redirectUri:REDIRECT_URI});},4000);
     return;
   }
+  // Another account than the one this page was signed in as: nothing of the last person stays on screen.
+  if(_signedInId&&account.homeAccountId!==_signedInId){clearCRMStorage();window.location.reload();return;}
+  _signedInId=account.homeAccountId||null;
+  try{msalInstance.setActiveAccount(account);}catch(e){}
   document.getElementById('authScreen').style.display='none';
   document.getElementById('mainApp').style.display='flex';
   document.getElementById('userEmail').textContent=email;
@@ -291,11 +304,12 @@ window.addEventListener('hashchange',routeFromHash);
 var API_SCOPE='api://'+API_APP_ID+'/user_impersonation';
 // Only Graph scopes in loginRedirect — API_SCOPE from different resource causes 400 on token endpoint.
 // refreshApiToken() acquires API token silently after login (admin consent already granted).
-function signIn(){msalInstance.loginRedirect({scopes:['openid','profile'],redirectUri:REDIRECT_URI});}
+function signIn(){msalInstance.loginRedirect({scopes:['openid','profile'],redirectUri:REDIRECT_URI,prompt:'select_account'});}
 function signOut(){
   aiTrack('UserSignOut',{});
   // keepalive on the audit POST lets it survive the logout redirect below.
   try{logActivity('auth','Signed out');}catch(e){}
+  _importRun=null;_importFailedRows=[];_importFailedMapping=null;
   clearCRMStorage();
   clearTimeout(_sessionTimer);clearTimeout(_sessionWarnTimer);
   clearTimeout(_apiTokenTimer);_apiTokenTimer=null;
@@ -309,8 +323,8 @@ function signOut(){
 // `who`/`actor` are set server-side from the signed-in identity, so a caller cannot forge them.
 function currentUserEmail(){
   try{
-    var acc=msalInstance&&msalInstance.getAllAccounts&&msalInstance.getAllAccounts();
-    return (acc&&acc.length?acc[0].username:null)||'Unknown';
+    var a=_activeAccount();
+    return (a&&a.username)||'Unknown';
   }catch(e){return 'Unknown';}
 }
 // MUST match what documents.js writes for clientType=health:
@@ -472,26 +486,37 @@ function loadSettingsAPI(){
 
 function apiHeaders(){var h={'Content-Type':'application/json'};if(_apiToken)h['Authorization']='Bearer '+_apiToken;return h;}
 function authUploadHeaders(){return _apiToken?{'Authorization':'Bearer '+_apiToken}:{};}
+// The one account this session signed in as. Every token is asked for that account and checked on the way
+// back; a token that arrives after sign-out (another session generation) is thrown away.
+var _signedInId=null;
+function _activeAccount(){
+  if(!msalInstance)return null;
+  var a=null;try{a=msalInstance.getActiveAccount&&msalInstance.getActiveAccount();}catch(e){}
+  if(a&&(!_signedInId||a.homeAccountId===_signedInId))return a;
+  if(_signedInId){var all=[];try{all=msalInstance.getAllAccounts()||[];}catch(e){}return all.filter(function(x){return x.homeAccountId===_signedInId;})[0]||null;}
+  return null;
+}
 async function refreshApiToken(){
   if(!msalInstance)return;
-  var accounts=msalInstance.getAllAccounts();if(!accounts.length)return;
-  try{
-    var res=await msalInstance.acquireTokenSilent({scopes:[API_SCOPE],account:accounts[0]});
+  var acct=_activeAccount();if(!acct)return;
+  var gen=_sessionGen;
+  var take=function(res){
+    if(gen!==_sessionGen||!res||!res.account||res.account.homeAccountId!==acct.homeAccountId)return false;
     _apiToken=res.accessToken;
     var ttl=res.expiresOn?(res.expiresOn.getTime()-Date.now()-600000):3000000;
     // Keep the handle: an uncancelled refresh timer re-acquires a token after sign-out and defeats the
     // idle sign-out.
     clearTimeout(_apiTokenTimer);
     _apiTokenTimer=setTimeout(refreshApiToken,Math.max(ttl,60000));
+    return true;
+  };
+  try{
+    take(await msalInstance.acquireTokenSilent({scopes:[API_SCOPE],account:acct}));
   }catch(e){
+    if(gen!==_sessionGen)return;
     console.warn('API token silent refresh failed, opening consent popup:',e);
-    try{
-      var r2=await msalInstance.acquireTokenPopup({scopes:[API_SCOPE]});
-      _apiToken=r2.accessToken;
-      var ttl2=r2.expiresOn?(r2.expiresOn.getTime()-Date.now()-600000):3000000;
-      clearTimeout(_apiTokenTimer);
-      _apiTokenTimer=setTimeout(refreshApiToken,Math.max(ttl2,60000));
-    }catch(e2){console.warn('API token popup also failed:',e2);}
+    try{take(await msalInstance.acquireTokenPopup({scopes:[API_SCOPE],account:acct,loginHint:acct.username}));}
+    catch(e2){console.warn('API token popup also failed:',e2);}
   }
 }
 
@@ -680,9 +705,25 @@ function _sensitiveProblem(field,v){
 var _SENSITIVE_FORM=[['f_ssn','ssn','SSN'],['f_cardNumber','card_number','Card number'],['f_cardExp','card_exp','Card expiration'],
   ['f_routing','routing','Routing number'],['f_account','account_num','Account number']];
 // The problems on a form before saving, as text, or ''.
+function _moneyProblem(v,noNeg){
+  var t=String(v==null?'':v).trim();
+  if(!t)return '';
+  if(t.replace(/[^.]/g,'').length>1)return 'is not a valid amount';
+  if(noNeg&&/^-|^\$?\s*-|-\$/.test(t)&&parseFloat(t.replace(/[^0-9.]/g,''))>0)return 'can\'t be negative';
+  return '';
+}
 function _formNumberProblems(data){
   var out=[];
   _SENSITIVE_FORM.forEach(function(f){var p=_sensitiveProblem(f[1],data[f[0]]);if(p)out.push(f[2]+' '+p);});
+  [['f_premium','Premium',1],['f_totalPremium','Total Premium',1],['f_subsidy','Subsidy',1]].forEach(function(f){
+    var p=_moneyProblem(data[f[0]],f[2]);if(p)out.push(f[1]+' '+p);
+  });
+  document.querySelectorAll('.ancil-row-data [data-field="premium"]').forEach(function(el,i){
+    var p=_moneyProblem(el.value,1);if(p)out.push('Other plan '+(i+1)+' premium '+p);
+  });
+  document.querySelectorAll('input.needs-check[oninput*="fmtMoney"]').forEach(function(el){
+    if(String(el.value||'').replace(/[^.]/g,'').length>1)out.push('an amount ('+el.value+') is not valid');
+  });
   ((data._records&&data._records.members)||[]).forEach(function(m,i){
     var p=_sensitiveProblem('ssn',m&&m.ssn);if(p)out.push('Household member '+(i+1)+(m.first_name?' ('+m.first_name+')':'')+' SSN '+p);
   });
@@ -705,12 +746,17 @@ function _apiOk(r){
     if(body&&Array.isArray(body.row_errors))err.rowErrors=body.row_errors;
     if(body&&body.conflicts&&typeof body.conflicts==='object')err.conflicts=body.conflicts;
     if(body&&body.identity_mismatch)err.identityMismatch=true;
+    if(body&&Array.isArray(body.member_identity))err.memberIdentity=body.member_identity;
+    if(body&&body.client_identity)err.clientIdentity=true;
     throw err;
   });
 }
+// The exact name and birthday the operator said are still the same applicant (server asks on a change).
+var _applicantConfirmed=null;
 function saveClientAPI(data,id,allowDuplicate){
   var body=clientToDbRow(data);
   if(id)body.id=id;
+  if(id&&_applicantConfirmed)body.identity_confirmed=_applicantConfirmed;
   if(allowDuplicate)body.allow_duplicate=true;
   // Every update carries the version it was edited from; the server refuses one without it.
   if(id&&_rowVersion)body.expected_version=_rowVersion;
@@ -719,7 +765,8 @@ function saveClientAPI(data,id,allowDuplicate){
   if(!id&&data._opId)body.op_id=data._opId;
   if(!id&&_moveFrom){
     body.from_member={client_id:_moveFrom.client_id,member_id:_moveFrom.member_id,expected_version:_moveFrom.expected_version};
-    if(_moveFrom.identity_confirmed)body.from_member.identity_confirmed=true;
+    // The yes is for these exact values; the server checks them again.
+    if(_moveFrom.identity_confirmed)body.from_member.identity_confirmed=_moveFrom.identity_confirmed;
   }
   return fetch(API_BASE+'/health-clients',{method:'POST',headers:apiHeaders(),body:JSON.stringify(body)})
     .then(_apiOk).then(function(r){return r.json();});
@@ -869,7 +916,7 @@ function parseDiscoveryText(text){
     // Primary-only single-value fields
     if(section==='primary'){
       if(label==='lead source'){setPrimary('leadSource',val);continue;}
-      if(label==='phone number'||label==='phone'){setPrimary('phone',formatPhoneStr(val));continue;}
+      if(label==='phone number'||label==='phone'){var px=_splitPhoneExt(val);setPrimary('phone',formatPhoneStr(px?px[1]:val));if(px)setPrimary('phoneExt',px[2]);continue;}
       if(label==='inquiry date'||label==='lead date'){setPrimary('leadDate',parseDateStr(val));continue;}
       if(label==='time'){notesExtras.push('Inquiry time: '+val);continue;}
       if(label==='name'){
@@ -882,7 +929,7 @@ function parseDiscoveryText(text){
       if(label==='state'){setPrimary('resSt',val.toUpperCase().slice(0,2));continue;}
       if(label==='zip'){setPrimary('resZip',val.replace(/\D/g,'').slice(0,5));continue;}
       if(label==='county'){setPrimary('resCounty',val);continue;}
-      if(label==='household income'){setPrimary('primaryIncome',val.replace(/[^\d.]/g,''));continue;}
+      if(label==='household income'){setPrimary('primaryIncome',_moneyChars(val));continue;}
     }
 
     // A household member's name: "First [Middle] Last", same split as the primary.
@@ -904,9 +951,15 @@ function parseDiscoveryText(text){
     else if(normLabel==='weight')mapField='weight';
     if(!mapField)continue;
     // Normalize DOB to yyyy-mm-dd; normalize M/F to M or F
-    if(mapField==='dob')val=parseDateStr(val);
+    if(mapField==='dob')val=parseDateStr(val,true);
     if(mapField==='gender'){var g=val.toUpperCase().charAt(0);val=(g==='M'||g==='F')?g:'';if(!val)continue;}
-    if(mapField==='tobacco'){var t=val.toLowerCase();val=/^y|1|smok/.test(t)?'Yes':(/^n|0/.test(t)?'No':'');if(!val)continue;}
+    if(mapField==='tobacco'){
+      // Only a clear answer becomes Yes/No; anything else (quit, vaping, "non-smoker") stays blank and is kept
+      // word for word in the notes for the agent to check.
+      var tob=_tobaccoAnswer(val);
+      if(!tob){notesExtras.push('Tobacco, check'+(isPrimaryScope?'':' ('+section.replace(/(\d+)$/,' $1')+')')+': '+val);continue;}
+      val=tob;
+    }
 
     if(isPrimaryScope){setPrimary(mapField,val);}
     else if(section==='spouse'){setMember('spouse','Spouse',mapField,val);}
@@ -925,13 +978,25 @@ function parseDiscoveryText(text){
 
   return {data:data,members:memberList,meds:meds,doctors:doctors,notesExtras:notesExtras};
 }
-function parseDateStr(s){
+function _tobaccoAnswer(v){
+  var t=String(v||'').trim().toLowerCase().replace(/[.!]+$/,'');
+  if(/^(yes|y|smoker|current smoker|current tobacco user|tobacco user|smokes)$/.test(t))return 'Yes';
+  if(/^(no|n|never|never smoked|never used tobacco|none)$/.test(t))return 'No';
+  return '';
+}
+// born: a two-digit year is the latest one not in the future (a birthday is never ahead of today).
+function parseDateStr(s,born){
   // Accepts YYYY-MM-DD, MM/DD/YYYY, MM/DD/YY, M-D-YY, etc. Returns YYYY-MM-DD or original.
   if(!s)return s;var t=s.trim();
   var iso=t.match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})$/);
   if(iso)return iso[1]+'-'+String(iso[2]).padStart(2,'0')+'-'+String(iso[3]).padStart(2,'0');
   var us=t.match(/^(\d{1,2})[-\/](\d{1,2})[-\/](\d{2,4})$/);
-  if(us){var y=us[3];if(y.length===2)y=(parseInt(y)>30?'19':'20')+y;return y+'-'+String(us[1]).padStart(2,'0')+'-'+String(us[2]).padStart(2,'0');}
+  if(us){var y=us[3],mo=String(us[1]).padStart(2,'0'),dd=String(us[2]).padStart(2,'0');
+    if(y.length===2){
+      if(born){var now=new Date(),c=now.getFullYear()-now.getFullYear()%100,iso=(c+ +y)+'-'+mo+'-'+dd,today=now.toISOString().slice(0,10);y=String(iso>today?c-100+ +y:c+ +y);}
+      else y=(parseInt(y)>30?'19':'20')+y;
+    }
+    return y+'-'+mo+'-'+dd;}
   return t;
 }
 // Strict date reader for values that land in <input type="date">, which shows (and saves) '' for
@@ -949,7 +1014,16 @@ function _isoDate(s){
   if(dt.getUTCFullYear()!==y||dt.getUTCMonth()!==mo-1||dt.getUTCDate()!==d)return null;
   return y+'-'+String(mo).padStart(2,'0')+'-'+String(d).padStart(2,'0');
 }
-function formatPhoneStr(s){var d=(s||'').replace(/\D/g,'').slice(0,10);if(d.length!==10)return s;return '('+d.slice(0,3)+') '+d.slice(3,6)+'-'+d.slice(6);}
+// A leading US country code (1) is dropped, not the last digit.
+function _phoneDigits(v){var d=String(v||'').replace(/\D/g,'');return d.length===11&&d.charAt(0)==='1'?d.slice(1):d;}
+// An extension is kept apart, so "+1 313 555 0101 ext 22" doesn't become a wrong 10-digit number.
+function _splitPhoneExt(s){return String(s||'').match(/^(.*?)\s*(?:,|;)?\s*(?:ext\.?|extension|x)\s*(\d{1,6})\s*$/i);}
+function formatPhoneStr(s){
+  var m=_splitPhoneExt(s);
+  var main=m?m[1]:s,d=_phoneDigits(main);
+  if(d.length!==10)return s;
+  return '('+d.slice(0,3)+') '+d.slice(3,6)+'-'+d.slice(6)+(m?' ext '+m[2]:'');
+}
 
 function importDiscoveryPaste(){
   var text=document.getElementById('discoveryPasteInput').value||'';
@@ -990,7 +1064,9 @@ function importDiscoveryPaste(){
     if(parsed.data.f_resZip){try{lookupZip(document.getElementById('f_resZip'),'res',forRef);}catch(e){}}
     markFormDirty();
     updateMemberCount();
-    toast('Imported '+parsed.members.length+' member'+(parsed.members.length===1?'':'s')+' + '+parsed.meds.length+' med'+(parsed.meds.length===1?'':'s')+' + '+parsed.doctors.length+' doctor'+(parsed.doctors.length===1?'':'s'),'success');
+    var chk=parsed.meds.filter(function(m){return m.check;}).length+parsed.notesExtras.filter(function(n){return /^Tobacco, check/.test(n);}).length;
+    toast('Imported '+parsed.members.length+' member'+(parsed.members.length===1?'':'s')+' + '+parsed.meds.length+' med'+(parsed.meds.length===1?'':'s')+' + '+parsed.doctors.length+' doctor'+(parsed.doctors.length===1?'':'s')+
+      (chk?'. '+chk+' answer'+(chk===1?'':'s')+' need checking: medications marked in orange, tobacco answers in the notes.':''),chk?'info':'success',chk?12000:4000);
   },80);
 }
 
@@ -1006,6 +1082,8 @@ function startNewApp(type){
   try{addDoctorRow();}catch(e){}
   try{addMedRow();}catch(e){}
   try{loadCarriersToSelect();}catch(e){}
+  // Shows who each plan covers from the start, so it is decided before the first save.
+  try{_attachRecords({health:null,others:[],past:[],members:[],isNew:true});}catch(e){}
   document.getElementById('formTitle').textContent='New Health Application';
   document.getElementById('deleteBtn').style.display='none';
   document.getElementById('deleteBtn2').style.display='none';
@@ -1393,6 +1471,7 @@ function _clearOffListOptions(){
 }
 function clearForm(){
   _loadedSecrets={};
+  _pdfCarry=null;
   _syncContactFields();
   clearFormDirty();
   try{_attachRecords(null);}catch(e){}
@@ -1526,7 +1605,10 @@ function setFormData(data){
   document.getElementById('ancilContainer').innerHTML='';
   if(data.ancilPlans&&data.ancilPlans.length)data.ancilPlans.forEach(function(a){addAncilRow(a);});
   var oiC=document.getElementById('otherIncomeContainer');
-  if(oiC){oiC.innerHTML='';for(var i=1;i<=3;i++){var s=data['f_otherIncome'+i],a=data['f_otherIncomeAmt'+i];if(s||a)addOtherIncomeRow({source:s||'',amount:a||''});}updateOtherIncomeAddBtn();}
+  if(oiC){oiC.innerHTML='';for(var i=1;i<=3;i++){var s=data['f_otherIncome'+i],a=data['f_otherIncomeAmt'+i];if(s||a)addOtherIncomeRow({source:s||'',amount:a||''},true);}updateOtherIncomeAddBtn();}
+  // Kept as saved when there is a total; worked out when there is none (an import with incomes but no total).
+  var ti=document.getElementById('f_totalIncome');
+  if(ti&&!String(ti.value||'').trim())calcTotalIncome();
   // A number on file ticks the box, so it can't sit hidden and be reported as "No".
   var mcChecked=data.f_hasMedicare===true||data.f_hasMedicare==='true'||data.f_hasMedicare==='1'||!!String(data.f_medicareNum||'').trim();
   var mcdChecked=data.f_hasMedicaid===true||data.f_hasMedicaid==='true'||data.f_hasMedicaid==='1'||!!String(data.f_medicaid||'').trim();
@@ -1579,7 +1661,7 @@ function setFormData(data){
   if(data.f_billZip)restoreCounty(data.f_billZip,'bill',data.f_billCounty,recordRef());
   updateMemberCount();checkWaiveDental();
   // A stored total (e.g. imported) stands until a premium is edited; recompute only when there is none.
-  if(String(data.f_totalMonthly||'').trim())_showTotalMonthly(moneyNum(data.f_totalMonthly));
+  if(String(data.f_totalMonthly||'').trim())_showTotalMonthly(moneyNum(data.f_totalMonthly),true);
   else calcTotalMonthly();
   // Age goes stale after each birthday; recompute it from the DOB on every open. With no DOB the
   // stored age (an import, say) stays: blanking it here would erase it on the next save.
@@ -1589,6 +1671,7 @@ function setFormData(data){
 // Every way of opening a record comes through here (search bars, Recent, task links, Back/Forward),
 // so the unsaved-changes check lives here rather than at each caller.
 function editClient(id){
+  _applicantConfirmed=null;
   var fromId=editingId;
   guardUnsavedChanges(function(){openRecordView(id);},function(){
     // Back/Forward has already changed the URL; put it back without firing hashchange.
@@ -1707,7 +1790,9 @@ function _dropRecordSections(){
 // When the server sends plans[] and members[] (Phase 2), each plan line and household row on the form
 // is tied to its record, and Save sends them as records: an edit keeps the old version in History,
 // a removed plan goes to Past plans. Without them the form saves the old way.
-var _serverRecords=false; // the server keeps plans and households as records, so a new client can be sent that way
+// The Health server keeps plans and households as records (all of them, since Round A), so a new client is
+// always sent that way, even before the client list has loaded.
+var _serverRecords=true;
 function _noteRecordsServer(r){try{if(r&&r.headers&&r.headers.get('X-Health-Records')==='1')_serverRecords=true;}catch(e){}}
 var _formRecords=null;   // {health, others, past, members} from the full record, or null
 var _recordsStale=false; // saved as records: new IDs exist, so reopen before saving again
@@ -1745,8 +1830,20 @@ function _recordsFromRow(row){
 }
 function _memberRows(){return Array.prototype.slice.call(document.querySelectorAll('#membersContainer .member-row-data'));}
 function _rowFirst(row){var f=row.querySelector('[data-field="firstName"]'),l=row.querySelector('[data-field="lastName"]');return (f&&f.value.trim())||(l&&l.value.trim())||'(no name)';}
-function _defaultCovers(){return {applicant:true,keys:_memberRows().map(function(r){return r.dataset.mkey;}).filter(Boolean)};}
-function _coversOf(el){try{return el&&el.dataset.covers?JSON.parse(el.dataset.covers):_defaultCovers();}catch(e){return _defaultCovers();}}
+// A plan with no saved or picked coverage: the health plan follows the Insured answers (live, until the agent
+// picks), other plans start with nobody. Never "everyone": a person is only on a plan when marked or picked.
+function _defaultCovers(el){
+  return (!el||el.id==='healthPlanRec')?_insuredCovers():{applicant:false,keys:[]};
+}
+function _insuredCovers(){
+  var ins=document.getElementById('f_insured'),keys=[];
+  _memberRows().forEach(function(r){
+    var f=r.querySelector('[data-field="insured"]');
+    if(f&&String(f.value||'').trim().toLowerCase()==='yes'){if(!r.dataset.mkey)r.dataset.mkey='ref:new'+(++_memberRefSeq);keys.push(r.dataset.mkey);}
+  });
+  return {applicant:!/^(no|chip|chips)$/i.test(String((ins&&ins.value)||'').trim()),keys:keys};
+}
+function _coversOf(el){try{return el&&el.dataset.covers?JSON.parse(el.dataset.covers):_defaultCovers(el);}catch(e){return _defaultCovers(el);}}
 function _coversLabel(cv){
   var names=[];
   if(cv.applicant){var fn=document.getElementById('f_firstName');names.push((fn&&fn.value.trim())||'Applicant');}
@@ -1769,6 +1866,12 @@ function _renderPlanLine(el){
   if(typed.length&&el.dataset.removed!=='1')html+='<span class="plan-note">Kept as typed: '+escHtml(typed.map(function(k){return k.replace(/_/g,' ')+' "'+p.unreadable_values[k]+'"';}).join('; '))+'</span>';
   host.innerHTML=html;
 }
+// The "Covers:" lines follow Insured answers and names as they are typed.
+document.addEventListener('change',function(e){
+  var t=e.target;if(!t)return;
+  var f=t.dataset&&t.dataset.field;
+  if(t.id==='f_insured'||t.id==='f_firstName'||f==='insured'||f==='firstName')_refreshCoversLabels();
+});
 function _refreshCoversLabels(){
   if(!_formRecords)return;
   var els=[document.getElementById('healthPlanRec')].concat(Array.prototype.slice.call(document.querySelectorAll('#ancilContainer .ancil-row-wrap')));
@@ -1816,6 +1919,7 @@ function removeHealthPlan(){
     if(!stillOnRef(ref))return;
     var hl=document.getElementById('healthPlanRec');if(!hl)return;
     hl._undo=_HEALTH_MAP.map(function(x){var e=document.getElementById('f_'+x[1]);return e?e.value:'';});
+    hl._undoCovers=hl.dataset.covers==null?null:hl.dataset.covers;
     _HEALTH_MAP.forEach(function(x){var e=document.getElementById('f_'+x[1]);if(e)e.value='';});
     hl.dataset.removed='1';
     markFormDirty();try{calcTotalMonthly();}catch(e){}
@@ -1826,6 +1930,7 @@ function undoRemoveHealthPlan(){
   var hl=document.getElementById('healthPlanRec');if(!hl||!hl._undo)return;
   _HEALTH_MAP.forEach(function(x,i){var e=document.getElementById('f_'+x[1]);if(!e)return;if(e.tagName==='SELECT')_setSelectValue(e,hl._undo[i]);else e.value=hl._undo[i];});
   delete hl.dataset.removed;hl._undo=null;
+  if(hl._undoCovers==null)delete hl.dataset.covers;else hl.dataset.covers=hl._undoCovers;hl._undoCovers=null;
   markFormDirty();try{calcTotalMonthly();}catch(e){}
   _renderPlanLine(hl);
 }
@@ -1911,17 +2016,20 @@ function _collectRecords(){
     if(!row.dataset.mkey)row.dataset.mkey='ref:new'+(++_memberRefSeq);
     var key=row.dataset.mkey;
     if(row.dataset.memberId)o.member_id=+row.dataset.memberId;
-    else{if(row.dataset.memberIndex!=null&&row.dataset.memberIndex!=='')o.index=+row.dataset.memberIndex;o.ref=key.slice(4);}
+    if(row.dataset.idConfirmed){try{o.identity_confirmed=JSON.parse(row.dataset.idConfirmed);}catch(e){}}
+    if(!row.dataset.memberId){if(row.dataset.memberIndex!=null&&row.dataset.memberIndex!=='')o.index=+row.dataset.memberIndex;o.ref=key.slice(4);}
     sent[key]=true;
     members.push(o);
   });
   var plans=[],hl=document.getElementById('healthPlanRec');
   // A field with no box on the form (Subsidy, today) keeps the value on the record.
-  var hv={};_HEALTH_MAP.forEach(function(x){var e=document.getElementById('f_'+x[1]);if(e)hv[x[0]]=String(e.value||'').trim();});
+  var hv={};_HEALTH_MAP.forEach(function(x){var e=document.getElementById('f_'+x[1]);if(e)hv[x[0]]=String(e.value||'').trim();
+    else if(!editingId&&_pdfCarry&&_pdfCarry['f_'+x[1]]!=null)hv[x[0]]=String(_pdfCarry['f_'+x[1]]).trim();});
   if(Object.keys(hv).some(function(k){return hv[k];})){
     var removed=hl&&hl.dataset.removed==='1';
     var hp=_planPayload(removed?null:rec.health,'Health',hv,'Health plan',errs);
-    hp.covers=_coversPayload(removed||!hl?_defaultCovers():_coversOf(hl),sent);
+    // Exactly what the Covers line shows, also for a replacement plan.
+    hp.covers=_coversPayload(_coversOf(hl),sent);
     plans.push(hp);
   }
   document.querySelectorAll('#ancilContainer .ancil-row-wrap').forEach(function(wrap){
@@ -1981,8 +2089,9 @@ function parsePlanSummary(text){
   var rules=[
     [/out[\s-]*of[\s-]*pocket|\bmoop\b|\boop\b|max(imum)? out/i,'comoop',amt],
     [/deductible/i,'deductible',amt],
-    [/premium.*(after|net)|(after|net).*premium|your (monthly )?premium|you pay/i,'premium',amt],
+    [/premium.*(after|net)|(after|net).*premium|you pay/i,'premium',amt],
     [/total premium|full premium|premium before|full price|gross premium/i,'totalPremium',amt],
+    // Before "your premium": "Your premium tax credit" is the subsidy.
     [/tax credit|subsidy|\baptc\b|savings/i,'subsidy',amt],
     [/premium/i,'premium',amt],
     [/carrier|issuer|insurance company|insurer/i,'planCarrier',txt],
@@ -2010,6 +2119,10 @@ function importPlanSummary(){
   var ta=document.getElementById('planPasteInput');
   var got=parsePlanSummary(ta?ta.value:'');
   var names=[];
+  // A renewal (another plan or effective date) that doesn't mention the subsidy leaves the old one in place.
+  var sub=document.getElementById('f_subsidy'),pn=document.getElementById('f_planName'),ef=document.getElementById('f_healthEffective');
+  var renewal=(got.planName&&pn&&pn.value&&_rlo(got.planName)!==_rlo(pn.value))||(got.healthEffective&&ef&&ef.value&&got.healthEffective!==ef.value);
+  var oldSubsidy=renewal&&got.subsidy===undefined&&sub&&String(sub.value||'').trim()?sub.value:'';
   Object.keys(got).forEach(function(f){
     var el=document.getElementById('f_'+f);if(!el)return;
     if(el.tagName==='SELECT')_setSelectValue(el,got[f]);else el.value=got[f];
@@ -2018,7 +2131,8 @@ function importPlanSummary(){
   closePlanPasteModal();
   if(!names.length){toast('Nothing in that text was recognised. Fill in the plan by hand.','info',6000);return;}
   markFormDirty();try{calcTotalMonthly();}catch(e){}
-  toast('Filled in '+names.join(', ')+'. Check them before saving.','success',6000);
+  toast('Filled in '+names.join(', ')+'. Check them before saving.'+
+    (oldSubsidy?'\n\nThe subsidy ('+oldSubsidy+') is still the previous plan\'s: the pasted text did not include one. Check it.':''),oldSubsidy?'error':'success',oldSubsidy?15000:6000);
 }
 
 // ── Household (Phase 3, slice 3) ─────────────────────────────────────────────
@@ -2035,9 +2149,25 @@ function _newOpId(){
   return h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20);
 }
 var _moveFrom=null;   // {client_id, member_id, expected_version, name, household} while that new form is open
+function _identityOf(d){return {first_name:String(d.f_firstName||'').trim(),last_name:String(d.f_lastName||'').trim(),dob:String(d.f_dob||'').trim()};}
+function _rowIdentity(row){
+  var v=function(f){var e=row.querySelector('[data-field="'+f+'"]');return e?String(e.value||'').trim():'';};
+  return {first_name:v('firstName'),last_name:v('lastName'),dob:v('dob')||row.dataset.dobText||''};
+}
+// A different person in this row's place: the old member leaves the household (kept in its history) and a
+// new, empty row takes the spot, so nothing of the old person (SSN, plans, history) carries over.
+function replaceMemberRow(row){
+  showConfirm('Replace this household member with a different person? The current person is removed from the household (their history is kept), and an empty row is added for the new person.',function(){
+    var fresh=addMemberRow();
+    if(fresh&&row.parentNode)row.parentNode.insertBefore(fresh,row);
+    row.remove();
+    markFormDirty();updateMemberCount();
+  },{title:'Replace member',okText:'Replace',danger:false});
+}
 function _memberMenuHtml(){
   return '<span class="row-menu"><button type="button" class="icon-btn" data-row-menu title="More" aria-label="More">&#8943;</button>'+
     '<span class="row-menu-pop" hidden><button type="button" data-member-move>Move to own application</button>'+
+    '<button type="button" data-member-replace>Replace member</button>'+
     '<button type="button" data-member-remove>Remove</button></span></span>';
 }
 function _openMemberMenu(btn){
@@ -2113,6 +2243,7 @@ document.addEventListener('click',function(e){
   var b=t.closest('[data-row-menu]');if(b){e.preventDefault();_openMemberMenu(b);return;}
   var row=t.closest('.member-row-data');if(!row)return;
   if(t.closest('[data-member-move]')){e.preventDefault();t.closest('.row-menu-pop').hidden=true;moveMemberToOwn(row);return;}
+  if(t.closest('[data-member-replace]')){e.preventDefault();t.closest('.row-menu-pop').hidden=true;replaceMemberRow(row);return;}
   if(t.closest('[data-member-remove]')){e.preventDefault();t.closest('.row-menu-pop').hidden=true;confirmRemoveRow(t,'Remove this household member?',updateMemberCount);}
 });
 // The household's own history (who moved out, and where to) and where this client came from.
@@ -2236,17 +2367,20 @@ function addContactLog(form){
   var body={kind:el('kind').value,direction:el('direction').value||null,contacted_at:el('contacted_at').value,note:el('note').value.trim()};
   if(!body.note){toast('Say what it was about first.','info');el('note').focus();return;}
   form.dataset.busy='1';
+  // Locked while saving: the section is redrawn when it's done, and anything typed meanwhile would be lost.
+  var lock=function(on){Array.prototype.forEach.call(form.querySelectorAll('input,select,textarea,button'),function(x){x.disabled=on;});};
+  lock(true);
   fetch(API_BASE+'/health-clients/'+encodeURIComponent(id)+'/contacts',{method:'POST',headers:apiHeaders(),body:JSON.stringify(body)})
     .then(function(r){return r.json().catch(function(){return {};}).then(function(b){if(!r.ok)throw new Error(b.error||('HTTP '+r.status));return b;});})
     .then(function(b){
-      delete form.dataset.busy;
+      delete form.dataset.busy;lock(false);
       if(!stillOnRef(ref)||_recordViewRow!==row)return;
       row.contacts.unshift({contact_id:b.contact_id,kind:body.kind,direction:body.direction,contacted_at:body.contacted_at,note:body.note,created_by:currentUserEmail()});
       row.contacts.sort(function(a,c){return String(c.contacted_at).slice(0,10)<String(a.contacted_at).slice(0,10)?-1:String(c.contacted_at).slice(0,10)>String(a.contacted_at).slice(0,10)?1:(c.contact_id||0)-(a.contact_id||0);});
       _clRefresh();
       toast('Added to the contact log.','success',2000);
     })
-    .catch(function(err){delete form.dataset.busy;toast('Not added: '+((err&&err.message)||'try again'),'error');});
+    .catch(function(err){delete form.dataset.busy;lock(false);toast('Not added: '+((err&&err.message)||'try again'),'error');});
 }
 function removeContactLog(contactId){
   if(editingId==null||!_recordViewRow)return;
@@ -2465,7 +2599,7 @@ function buildPrintHtml(row){
   inc.push(_prRow('Total income',c.f_totalIncome));
   p2.push(_prSection('Income',_prTable(inc)));
   var docs=(c.doctors||[]).map(function(d){return [d.name,d.specialty].map(_rvText).filter(Boolean).join(' · ');}).filter(Boolean);
-  var meds=(c.meds||[]).map(function(m){return [m.name,m.mg,m.frequency].map(_rvText).filter(Boolean).join(' · ');}).filter(Boolean);
+  var meds=(c.meds||[]).map(function(m){return [m.name,m.mg,m.frequency].map(_rvText).filter(Boolean).join(' · ')+(m.check?' (check: '+_rvText(m.check)+')':'');}).filter(Boolean);
   p2.push(_prSection('Doctors',docs.length?'<ul>'+docs.map(function(x){return '<li>'+escHtml(x)+'</li>';}).join('')+'</ul>':'<p>None.</p>'));
   p2.push(_prSection('Medications',meds.length?'<ul>'+meds.map(function(x){return '<li>'+escHtml(x)+'</li>';}).join('')+'</ul>':'<p>None.</p>'));
   var notes=clientNotesText(c);
@@ -2726,7 +2860,7 @@ function renderRecordView(row){
   out.push(_rvSection('income','Income',_rvGrid(inc)));
 
   var docs=(c.doctors||[]).map(function(d){return [d.name,d.specialty,d.phone,d.address].map(_rvText).filter(Boolean).join(' · ');}).filter(Boolean);
-  var meds=(c.meds||[]).map(function(m){return [m.name,m.mg||m.dose,m.freq||m.frequency].map(_rvText).filter(Boolean).join(' · ');}).filter(Boolean);
+  var meds=(c.meds||[]).map(function(m){return [m.name,m.mg||m.dose,m.freq||m.frequency].map(_rvText).filter(Boolean).join(' · ')+(m.check?' (check: '+_rvText(m.check)+')':'');}).filter(Boolean);
   out.push(_rvSection('doctors','Doctors & medications',
     '<h4 class="rv-sub-title">Doctors</h4>'+(docs.length?'<ul class="rv-list">'+docs.map(function(x){return '<li><span class="rv-val" data-copy="'+escHtml(x)+'">'+escHtml(x)+'</span></li>';}).join('')+'</ul>':'<p class="rv-none">None.</p>')+
     '<h4 class="rv-sub-title">Medications</h4>'+(meds.length?'<ul class="rv-list">'+meds.map(function(x){return '<li><span class="rv-val" data-copy="'+escHtml(x)+'">'+escHtml(x)+'</span></li>';}).join('')+'</ul>':'<p class="rv-none">None.</p>')));
@@ -2886,6 +3020,7 @@ function renderClientAudit(clientName,rows){
 }
 function saveClient(onSuccess,allowDuplicate){
   var data=getFormData();
+  if(!editingId&&_pdfCarry)Object.keys(_pdfCarry).forEach(function(k){if(data[k]==null||String(data[k]).trim()==='')data[k]=_pdfCarry[k];});
   // The read view is not a form: there is nothing on it to save.
   var rvEl=document.getElementById('viewRecord');
   if(rvEl&&rvEl.style.display!=='none'){toast('Click "Edit application" to make changes.','info');return;}
@@ -2915,6 +3050,7 @@ function saveClient(onSuccess,allowDuplicate){
   saveClientAPI(data,savedId,allowDuplicate).then(function(res){
     _saveInFlight=false;
     _lockFormWhileLoading(false);
+    _applicantConfirmed=null;
     if(isNew)_createOpId=null;
     if(res&&res.repeated)toast('This client had already been saved (the first answer was lost on the way back). Check it, and make any later changes again.','info',15000);
     var still=stillOnRef(savedRef);
@@ -2973,10 +3109,36 @@ function saveClient(onSuccess,allowDuplicate){
          extraText:'Open existing record',extraClass:'btn-blue',onExtra:function(){editClient(dupId);}});
       return;
     }
+    if(e&&e.status===409&&e.clientIdentity&&stillOnRef(savedRef)){
+      // The applicant's first name or birthday changed: the SSN, bank and card on file would stay with them.
+      var said=_identityOf(data);
+      showConfirm(e.message+'\n\nIf it is the same person (a corrected name or birthday), save. If it is a different person, cancel '+
+        'and add them as a new client: they must not keep this person\'s SSN, bank or card details.',
+        function(){_applicantConfirmed=said;saveClient(onSuccess,allowDuplicate);},
+        {title:'Same person?',danger:false,okText:'Yes, same person'});
+      return;
+    }
+    if(e&&e.status===409&&e.memberIdentity&&stillOnRef(savedRef)){
+      // A household member with an SSN on file now has another first name or birthday.
+      var asks=e.memberIdentity;
+      showConfirm(e.message+'\n\nIf it is the same person (a corrected name or birthday), save. If it is a different person, cancel, '+
+        'then use Replace member (\u22ef menu on that row): the new person starts with no SSN, plans or history of the old one.',
+        function(){
+          var rows=_memberRows(),missed=0;
+          asks.forEach(function(a){
+            var row=rows.filter(function(r){return String(r.dataset.memberId)===String(a.member_id);})[0]||
+              (Number.isInteger(a.index)&&rows[a.index]&&!rows[a.index].dataset.memberId?rows[a.index]:null);
+            if(row)row.dataset.idConfirmed=JSON.stringify(_rowIdentity(row));else missed++;
+          });
+          if(missed){toast('Not saved: reload the client and try again.','error',15000);return;}
+          saveClient(onSuccess,allowDuplicate);
+        },{title:'Same person?',danger:false,okText:'Yes, same person'});
+      return;
+    }
     if(e&&e.status===409&&e.identityMismatch&&moving&&_moveFrom===moving&&stillOnRef(savedRef)){
       // The SSN moves with the person: a form retyped as someone else needs a yes first.
       showConfirm(e.message+'\n\nIf it is the same person (a corrected name or birthday), save. If not, cancel and start a separate new client instead.',
-        function(){moving.identity_confirmed=true;saveClient(onSuccess,allowDuplicate);},
+        function(){moving.identity_confirmed=_identityOf(data);saveClient(onSuccess,allowDuplicate);},
         {title:'Same person?',danger:false,okText:'Yes, same person'});
       return;
     }
@@ -3077,14 +3239,21 @@ function deleteClient(){
   },{title:'Delete Client',okText:'Delete'});
 }
 
-function fmtMoney(el){
-  var v=el.value.replace(/[^0-9.]/g,'');
-  el.value=v;
+// One leading minus (an income loss) and one decimal point; anything else is typed out.
+function _moneyChars(t){
+  var neg=/^\s*-/.test(t),v=String(t||'').replace(/[^0-9.]/g,''),i=v.indexOf('.');
+  if(i!==-1)v=v.slice(0,i+1)+v.slice(i+1).replace(/\./g,'');
+  return (neg?'-':'')+v;
 }
+function fmtMoney(el){var t=String(el.value||''),neg=/^\s*-/.test(t);el.value=(neg?'-':'')+t.replace(/[^0-9.]/g,'');}
 function fmtMoneyBlur(el){
-  var v=parseFloat(el.value.replace(/[^0-9.]/g,''));
-  if(!isNaN(v))el.value='$'+v.toFixed(2);
-  else el.value='';
+  var t=String(el.value||'').trim();
+  if(!t){el.value='';return;}
+  // "1.2.3" is not an amount: left as typed and marked, so it is noticed rather than saved as $1.20.
+  if((t.replace(/[^.]/g,'')).length>1){el.classList.add('needs-check');el.title='Not a valid amount';return;}
+  el.classList.remove('needs-check');el.removeAttribute('title');
+  var v=parseFloat(_moneyChars(t));
+  el.value=isNaN(v)?'':(v<0?'-$':'$')+Math.abs(v).toFixed(2);
 }
 // Phone extension: collapsed on load, the toggle shows any stored value. Its own column rather than
 // packed into the phone string, so formatPhone, tel: links and search keep working.
@@ -3119,7 +3288,7 @@ function syncExtVisibility(){
     extLabel(w);
   });
 }
-function formatPhone(el){var v=el.value.replace(/\D/g,'');if(v.length>=10)el.value='('+v.substr(0,3)+') '+v.substr(3,3)+'-'+v.substr(6,4);}
+function formatPhone(el){var v=_phoneDigits(el.value);if(v.length===10)el.value='('+v.substr(0,3)+') '+v.substr(3,3)+'-'+v.substr(6,4);}
 function formatDate(el){var v=el.value.replace(/\D/g,'');if(v.length>4)v=v.substr(0,2)+'/'+v.substr(2,2)+'/'+v.substr(4,4);else if(v.length>2)v=v.substr(0,2)+'/'+v.substr(2);el.value=v;}
 function formatSSN(el){var v=el.value.replace(/\D/g,'').substr(0,9);if(v.length>5)el.value=v.substr(0,3)+'-'+v.substr(3,2)+'-'+v.substr(5,4);else if(v.length>3)el.value=v.substr(0,3)+'-'+v.substr(3);else el.value=v;}
 function formatMedicare(el){var v=el.value.toUpperCase().replace(/[^A-Z0-9]/g,'').substr(0,11);if(v.length>7)el.value=v.substr(0,4)+'-'+v.substr(4,3)+'-'+v.substr(7,4);else if(v.length>4)el.value=v.substr(0,4)+'-'+v.substr(4);else el.value=v;}
@@ -3163,8 +3332,21 @@ function copyText(txt,btn){
   navigator.clipboard.writeText(txt);
   if(btn){var orig=btn.innerHTML;btn.classList.add('copied');btn.innerHTML=SVG_CHECK;setTimeout(function(){btn.classList.remove('copied');btn.innerHTML=orig;},1200);}
 }
-function toggleMedicare(){document.getElementById('medicareFields').style.display=document.getElementById('f_hasMedicare').checked?'block':'none';}
-function toggleMedicaid(){document.getElementById('medicaidFields').style.display=document.getElementById('f_hasMedicaid').checked?'block':'none';}
+// A number on file counts as having the program, so unticking with a number still there would tick itself
+// again after saving. Unticking asks whether to remove the number too.
+function _toggleProgram(box,fields,numId,label){
+  var cb=document.getElementById(box),num=document.getElementById(numId);
+  var show=function(){document.getElementById(fields).style.display=cb.checked?'block':'none';};
+  if(!cb.checked&&num&&String(num.value||'').trim()){
+    showConfirm('Remove the '+label+' number too? While it is on file, the client counts as having '+label+'.',function(){
+      num.value='';markFormDirty();show();
+    },{title:'No '+label+'?',okText:'Remove the number',danger:false,onCancel:function(){cb.checked=true;show();}});
+    return;
+  }
+  show();
+}
+function toggleMedicare(){_toggleProgram('f_hasMedicare','medicareFields','f_medicareNum','Medicare');}
+function toggleMedicaid(){_toggleProgram('f_hasMedicaid','medicaidFields','f_medicaid','Medicaid');}
 function toggleMailingAddress(){
   var cb=document.getElementById('f_diffMailing');
   var sec=document.getElementById('mailingAddressSection');
@@ -3187,12 +3369,14 @@ function updateMailingTitle(){
 }
 function calcTotalIncome(){
   var t=0;
-  ['f_primaryIncome','f_spouseIncome'].forEach(function(id){var el=document.getElementById(id);if(el)t+=parseFloat((el.value||'').replace(/[^0-9.]/g,''))||0;});
-  document.querySelectorAll('#otherIncomeContainer .oi-amt').forEach(function(el){t+=parseFloat((el.value||'').replace(/[^0-9.]/g,''))||0;});
-  var out=document.getElementById('f_totalIncome');if(out)out.value=t>0?'$'+t.toLocaleString():'';
+  var any=false,add=function(el){if(!el||!String(el.value||'').trim())return;any=true;t+=parseFloat(_moneyChars(el.value))||0;};
+  ['f_primaryIncome','f_spouseIncome'].forEach(function(id){add(document.getElementById(id));});
+  document.querySelectorAll('#otherIncomeContainer .oi-amt').forEach(add);
+  // A loss counts against the total; nothing typed leaves it blank.
+  var out=document.getElementById('f_totalIncome');if(out)out.value=any?(t<0?'-$':'$')+Math.abs(t).toLocaleString():'';
 }
 var OTHER_INCOME_MAX=3;
-function addOtherIncomeRow(data){
+function addOtherIncomeRow(data,fromLoad){
   var c=document.getElementById('otherIncomeContainer');if(!c)return;
   var rows=c.querySelectorAll('.oi-row');
   if(rows.length>=OTHER_INCOME_MAX){toast('Maximum '+OTHER_INCOME_MAX+' other income sources','info');return;}
@@ -3205,7 +3389,8 @@ function addOtherIncomeRow(data){
     '<button type="button" class="icon-btn" onclick="removeOtherIncomeRow(this)" title="Remove"><svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>';
   c.appendChild(row);
   updateOtherIncomeAddBtn();
-  calcTotalIncome();
+  // Opening a client shows the total as saved (an imported household total can differ from the parts).
+  if(!fromLoad)calcTotalIncome();
 }
 function removeOtherIncomeRow(btn){
   var row=btn.closest('.oi-row');if(row)row.remove();
@@ -3312,27 +3497,49 @@ function _stripListMarker(s){
 }
 // Split a line holding more than one medication: "Metformin 500mg, Lisinopril 10mg" is two, but
 // "Metformin 500mg, twice daily" is one. Split only when every later part carries its own dose.
+// A number as written on a label: 500, 0.5, .5, 1,000 (the comma is part of the number, not a list).
+var _MED_NUM='(?:\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?|\\d+(?:\\.\\d+)?|\\.\\d+)';
+var _MED_UNIT='(?:mg|mcg|g|units?|iu|ml|%)';
+// A strength: a number (or combination such as 20/10) with its unit, optionally per amount ("50 mg/5 mL").
+var _MED_STRENGTH=new RegExp('(^|[^\\w.])('+_MED_NUM+'(?:\\s*/\\s*'+_MED_NUM+')*)\\s*('+_MED_UNIT+')(?:\\s*/\\s*('+_MED_NUM+')?\\s*(ml|l|tab|tablet|dose|actuation))?(?![\\w])','i');
+function _medNum(n){return String(n).replace(/\s+/g,'').replace(/(^|\/)\./g,'$10.');}
 function _splitMedLine(line){
-  var parts=String(line||'').split(/\s*[;,]\s*/).filter(function(p){return p.trim();});
+  // Split on ";" or on a comma that isn't inside a number (1,000).
+  var parts=String(line||'').split(/\s*;\s*|,(?!\d{3}(?!\d))\s*/).filter(function(p){return p.trim();});
   if(parts.length<2)return [String(line||'')];
-  var DOSE=/\d+(?:\.\d+)?\s*(mg|mcg|g|units?|iu|ml)\b/i;
-  return parts.slice(1).every(function(p){return DOSE.test(p);}) ? parts : [String(line||'')];
+  return parts.slice(1).every(function(p){return _MED_STRENGTH.test(p);}) ? parts : [String(line||'')];
 }
+// Reads "name strength directions". The line is kept as typed (original) and anything uncertain is flagged
+// (check) for the agent; a unit is never invented, except the long-standing "Metformin 30" = 30 mg, flagged.
 function parseMedLine(line){
-  var s=_stripListMarker(String(line||'').replace(/[–—]/g,'-').replace(/\s+/g,' ').trim());
+  var raw=String(line||'').trim();
+  var s=_stripListMarker(raw.replace(/[–—]/g,'-').replace(/\s+/g,' ').trim());
   if(!s)return null;
-  // A number WITH a unit is the dose wherever it sits, so a name like "5-HTP" can't swallow it. Only
-  // when no unit appears anywhere fall back to a bare number ("Metformin 30 twice").
-  var doseMatch=s.match(/\b(\d+(?:\.\d+)?)\s*(mg|mcg|g|units?|iu|ml)\b/i)
-              || s.match(/\b(\d+(?:\.\d+)?)\s*(mg|mcg|g|units?|iu|ml)?\b/i);
-  if(!doseMatch)return{name:s.replace(/^-+|-+$/g,'').trim(),mg:'',frequency:''};
-  var unit=(doseMatch[2]||'mg').toLowerCase();
-  var mg=doseMatch[1]+unit;
-  var before=s.slice(0,doseMatch.index).trim().replace(/[-,]+$/,'').trim();
-  var after=s.slice(doseMatch.index+doseMatch[0].length).trim().replace(/^[-,]+/,'').trim();
-  // If no name found before the number (line starts with number), skip — likely not a med
-  if(!before)return{name:s,mg:'',frequency:''};
-  return{name:before,mg:mg,frequency:after};
+  var out=function(name,mg,freq,check){var o={name:name,mg:mg,frequency:freq};if(check){o.original=raw;o.check=check;}return o;};
+  var m=s.match(_MED_STRENGTH);
+  if(m){
+    var at=m.index+m[1].length;
+    var mg=_medNum(m[2])+m[3].toLowerCase()+(m[5]?'/'+(m[4]?_medNum(m[4]):'')+m[5].toLowerCase():'');
+    var head=s.slice(0,at),after=s.slice(m.index+m[0].length).trim().replace(/^[-,]+/,'').trim();
+    // "0.5-1 mg" / "1 to 2 mg": a range, kept whole and flagged, never read as the top number alone.
+    var rg=head.match(new RegExp('('+_MED_NUM+')\\s*(?:-|to)\\s*$','i'));
+    if(rg){head=head.slice(0,rg.index);mg=_medNum(rg[1])+'-'+mg;}
+    var before=head.trim().replace(/[-,]+$/,'').trim();
+    if(!before)return out(s,'','','No medication name before the strength');
+    if(rg)return out(before,mg,after,'A dose range: check which strength');
+    // A loose fraction or decimal left before the strength ("1/2", "0.5") means the line was not read cleanly.
+    if(/(^|\s)(\d*\.\d+|\d\/\d)$/.test(before))return out(before,mg,after,'Check the strength (another number is in the name)');
+    return out(before,mg,after,'');
+  }
+  // No unit anywhere. A count of tablets, puffs etc. is a direction, not a strength.
+  var bare=s.match(new RegExp('(^|[^\\w.])('+_MED_NUM+')(?![\\w.,/])\\s*(\\S+)?'));
+  if(!bare)return out(s.replace(/^-+|-+$/g,'').trim(),'','','');
+  var at2=bare.index+bare[1].length,name=s.slice(0,at2).trim().replace(/[-,]+$/,'').trim();
+  if(!name)return out(s,'','','No medication name');
+  if(/\/$|(^|\s)(\d*\.\d+|\d\/\d)$/.test(name))return out(s,'','','Check the strength (a fraction or range with no unit)');
+  var form=/^(tabs?|tablets?|caps?|capsules?|pills?|puffs?|drops?|sprays?|patch(es)?|inhalations?|times?|x)\b/i.test(bare[3]||'');
+  if(form)return out(name,'',s.slice(at2).trim(),'No strength given');
+  return out(name,_medNum(bare[2])+'mg',s.slice(at2+bare[2].length).trim(),'Strength had no unit: mg assumed');
 }
 function importPastedMeds(){
   var txt=document.getElementById('medsPasteInput').value||'';
@@ -3353,7 +3560,8 @@ function importPastedMeds(){
   });
   closeMedsPasteModal();
   if(added)markFormDirty();
-  toast('Imported '+added+' medication'+(added===1?'':'s'),'success');
+  var toCheck=document.querySelectorAll('#medsContainer .needs-check').length;
+  toast('Imported '+added+' medication'+(added===1?'':'s')+(toCheck?'. '+toCheck+' marked in orange need checking (hover to see why).':''),toCheck?'info':'success',toCheck?10000:4000);
 }
 function openDocsPasteModal(){var m=document.getElementById('docsPasteModal');if(m){document.getElementById('docsPasteInput').value='';m.style.display='flex';setTimeout(function(){document.getElementById('docsPasteInput').focus();},50);}}
 function closeDocsPasteModal(){var m=document.getElementById('docsPasteModal');if(m)m.style.display='none';}
@@ -3414,13 +3622,15 @@ function updateOtherIncomeAddBtn(){
 }
 function calcTotalMonthly(){
   var pEl=document.getElementById('f_premium');
+  var any=!!(pEl&&String(pEl.value||'').trim());
   var h=pEl?parseFloat((pEl.value||'').replace(/[^0-9.]/g,''))||0:0;
-  var a=0;document.querySelectorAll('.ancil-row-data').forEach(function(row){var p=row.querySelector('[data-field="premium"]');a+=parseFloat((p&&p.value||'').replace(/[^0-9.]/g,''))||0;});
-  _showTotalMonthly(h+a);
+  var a=0;document.querySelectorAll('.ancil-row-data').forEach(function(row){var p=row.querySelector('[data-field="premium"]');if(p&&String(p.value||'').trim())any=true;a+=parseFloat((p&&p.value||'').replace(/[^0-9.]/g,''))||0;});
+  _showTotalMonthly(h+a,any);
 }
-function _showTotalMonthly(totalMonthly){
+// A typed $0 premium is a real $0.00 total, not a blank one.
+function _showTotalMonthly(totalMonthly,anyTyped){
   var disp=document.getElementById('totalMonthlyDisplay');if(disp)disp.textContent='$'+totalMonthly.toFixed(2);
-  var hid=document.getElementById('f_totalMonthly');if(hid)hid.value=totalMonthly>0?'$'+totalMonthly.toFixed(2):'';
+  var hid=document.getElementById('f_totalMonthly');if(hid)hid.value=(totalMonthly>0||anyTyped)?'$'+totalMonthly.toFixed(2):'';
 }
 function checkWaiveDental(){/* no-op — waive dental is now inline in the Dental ancillary row */}
 /* Credit card formatting: Amex (starts with 3) → 4-6-5; everything else → 4-4-4-4 */
@@ -3428,10 +3638,14 @@ function formatCardNumber(el){
   var v=(el.value||'').replace(/\D/g,'');
   var isAmex=v.charAt(0)==='3';
   if(isAmex){v=v.slice(0,15);var m=v.match(/^(\d{0,4})(\d{0,6})(\d{0,5})$/);el.value=m?[m[1],m[2],m[3]].filter(Boolean).join(' '):v;}
-  else{v=v.slice(0,16);var m2=v.match(/^(\d{0,4})(\d{0,4})(\d{0,4})(\d{0,4})$/);el.value=m2?[m2[1],m2[2],m2[3],m2[4]].filter(Boolean).join(' '):v;}
+  // Up to 19 digits, as the server accepts (some cards are longer than 16).
+  else{v=v.slice(0,19);el.value=(v.match(/\d{1,4}/g)||[]).join(' ');}
 }
 function formatCardExp(el){
-  var v=(el.value||'').replace(/\D/g,'').slice(0,4);
+  // MM/YY; a four-digit year (12/2030) becomes 12/30, never 12/20.
+  var v=(el.value||'').replace(/\D/g,'').slice(0,6);
+  if(v.length===6)v=v.slice(0,2)+v.slice(4);
+  else if(v.length===5)return;   // still typing a four-digit year
   if(v.length>=3)v=v.slice(0,2)+'/'+v.slice(2);
   el.value=v;
 }
@@ -3625,7 +3839,7 @@ function referrerBlur(){
   updateReferrerFieldState(el,!!canonical||_referrerPicked);
 }
 /* Count how many times each referrer appears — used by the top-referrers report card */
-function updateMemberCount(){document.getElementById('memberCount').textContent=document.querySelectorAll('.member-row-data').length+1;}
+function updateMemberCount(){var c=document.getElementById('memberCount');if(c)c.textContent=document.querySelectorAll('.member-row-data').length+1;try{_refreshCoversLabels();}catch(e){}}
 function populateCountySel(sel,counties,savedVal){
   sel.innerHTML='';
   if(!counties||!counties.length){var o=document.createElement('option');o.value='';o.textContent='';sel.appendChild(o);if(savedVal)_setSelectValue(sel,savedVal);return;}
@@ -3697,8 +3911,8 @@ function fetchCountiesForPlaces(places,prefix,saved,forRef,zip){
     var zf=document.getElementById('f_'+prefix+'Zip');
     var cur=zf&&_zip5(zf.value);
     if(zip&&cur&&cur!==zip)return;
-    if(counties.length)populateCountySel(sel,counties,saved);
-    else sel.innerHTML='<option value=""></option>';
+    // Nothing found (lookup down): the saved county stays selected, never blanked.
+    populateCountySel(sel,counties,saved||sel.value);
   });
 }
 
@@ -3723,6 +3937,7 @@ function addMemberRow(data){
   document.getElementById('membersContainer').appendChild(div);
   updateMemberCount();
   _refreshCoversLabels();
+  return div;
 }
 function mk(lbl,field,data){return '<div class="field"><label>'+lbl+'</label><input data-field="'+field+'" value="'+escHtml(data&&data[field]||'')+'"></div>';}
 function mkS(lbl,field,data){return '<div class="field"><label>'+lbl+'</label><input data-field="'+field+'" value="'+escHtml(data&&data[field]||'')+'" maxlength="1"></div>';}
@@ -3759,7 +3974,9 @@ function addMedRow(data){
   var div=document.createElement('div');div.className='med-row-data';
   div.style.cssText='display:grid;grid-template-columns:2fr 80px 1fr auto 30px;gap:6px;align-items:end;margin-bottom:6px;position:relative;';
   div.innerHTML='<div class="field autocomplete-wrap"><label>Medication Name</label><input data-field="name" placeholder="Start typing..." value="'+escHtml(data&&data.name||'')+'" oninput="medAC(this)" onblur="medBlur(this)" autocomplete="off"><div class="autocomplete-list"></div></div>'+
-    '<div class="field"><label>Mg</label><input data-field="mg" value="'+escHtml(data&&data.mg||'')+'"></div>'+
+    '<div class="field"><label>Strength / Dose</label><input data-field="mg" value="'+escHtml(data&&data.mg||'')+'"'+(data&&data.check?' class="needs-check" title="'+escHtml('Check: '+data.check+(data.original?' (typed: '+data.original+')':''))+'"':'')+'></div>'+
+    // Kept with the medication through every save: what was pasted, and what needs checking.
+    '<input type="hidden" data-field="original" value="'+escHtml(data&&data.original||'')+'"><input type="hidden" data-field="check" value="'+escHtml(data&&data.check||'')+'">'+
     '<div class="field"><label>Frequency</label><input data-field="frequency" value="'+escHtml(data&&data.frequency||'')+'"></div>'+
     '<button type="button" class="icon-btn" onclick="saveMedFromRow(this)" title="Save this medication to your library"><svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg></button>'+
     '<button type="button" class="icon-btn" onclick="confirmRemoveRow(this,\'Remove this medication?\')" title="Remove"><svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>';
@@ -3838,7 +4055,7 @@ function addAncilRow(data){
   }
   document.getElementById('ancilContainer').appendChild(wrap);
   // A plan added while records are on covers the whole household until the agent says otherwise.
-  if(_formRecords){wrap.dataset.covers=JSON.stringify(_defaultCovers());_renderPlanLine(wrap);}
+  if(_formRecords){wrap.dataset.covers=JSON.stringify(_defaultCovers(wrap));_renderPlanLine(wrap);}
   calcTotalMonthly();
   if(byUser)markFormDirty();
 }
@@ -3852,10 +4069,10 @@ function updateBulkBtn(){var n=document.querySelectorAll('.row-cb:checked').leng
 function bulkDelete(){
   var ids=Array.from(document.querySelectorAll('.row-cb:checked')).map(function(cb){return cb.dataset.id;});
   if(!ids.length)return;
+  // Names and versions as they were when Delete was clicked: a list refresh while the dialog is open must
+  // not hand over a newer version, or a record someone just changed would be deleted anyway.
+  var names={},versions={};ids.forEach(function(id){var c=clients.find(function(x){return String(x._id)===String(id);});names[id]=_auditName(c);versions[id]=c&&c.f_rowVersion;});
   showConfirm('Delete '+ids.length+' client'+(ids.length===1?'':'s')+'? This cannot be undone.',function(){
-    // Names are resolved now, while the records are still in the list; each is logged only once its
-    // delete has actually succeeded.
-    var names={},versions={};ids.forEach(function(id){var c=clients.find(function(x){return String(x._id)===String(id);});names[id]=_auditName(c);versions[id]=c&&c.f_rowVersion;});
     Promise.allSettled(ids.map(function(id){return deleteClientAPI(id,versions[id]);})).then(function(results){
       var done=0,failed=0;
       results.forEach(function(r,i){
@@ -3979,7 +4196,7 @@ function runReportSpec(spec,today){
     if(f.policyStatus==='None'){if(plans.length)return;}
     else if(planFilter){matching=plans.filter(function(p){return _planMatches(p,f);});if(!matching.length)return;}
     else if(f.scope==='history')matching=plans;
-    rows.push({client:c,matching:matching,milestones:_milestones(c,today)});
+    rows.push({client:c,matching:matching,byPlan:!!planFilter,milestones:_milestones(c,today)});
   });
   var cols=f.columns&&f.columns.length?f.columns.slice():REPORT_DEFAULT_COLUMNS.slice();
   if((f.template==='turn26'||f.template==='turn65')&&cols.indexOf('milestones')<0)cols.push('milestones');
@@ -3992,13 +4209,15 @@ function _planText(p){
   return bits+(when?' ('+when+')':'');
 }
 function reportCell(key,r){
-  var c=r.client,h=_currentHealth(c);
+  // Filtered by plan: the plan columns describe the plan that matched (a dental plan's carrier and premium),
+  // not the health plan beside it.
+  var c=r.client,h=r.byPlan&&r.matching&&r.matching.length?r.matching[0]:_currentHealth(c);
   switch(key){
     case 'name':return ((c.f_firstName||'')+' '+(c.f_lastName||'')).trim();
     case 'dob':return c.f_dob?_rvDate(_isoDay(c.f_dob)||c.f_dob):'';
     case 'phone':return c.f_phone||'';
     case 'email':return c.f_email||'';
-    case 'planType':return h?(h.coverage_type||''):'';
+    case 'planType':return h?(h.coverage_type||(r.byPlan&&h.line!=='Health'?h.line:'')||''):'';
     case 'planName':return h?(h.plan_name||''):'';
     case 'carrier':return h?(h.carrier||''):'';
     case 'ancillary':return reportPlans(c).filter(function(p){return !p.removed_at&&p.line!=='Health';}).map(function(p){return p.line+(p.carrier?': '+p.carrier:'');}).join('; ');
@@ -4469,14 +4688,15 @@ function _fullAppData(row,m,data){
   data.f_hasMedicare=!!String(data.f_medicareNum||'').trim();
   data.f_hasMedicaid=!!String(data.f_medicaid||'').trim();
   if(data.f_waiveDental===undefined)data.f_waiveDental=false;
-  // The form has no carrier box: take it from the start of the plan name when it names a carrier on file.
-  if(!String(data.f_planCarrier||'').trim()&&data.f_planName){
-    var pn=_carrierKey(data.f_planName),best='';
-    (m._pdf?carriers:(_importCarrierSnap||carriers)||[]).forEach(function(c){var k=_carrierKey(c&&c.name);if(k&&(pn===k||pn.indexOf(k+' ')===0)&&k.length>_carrierKey(best).length)best=c.name;});
-    if(best)data.f_planCarrier=best;
-  }
+  // The form has no carrier box: the PDF button takes it from the start of the plan name. The import leaves
+  // it to the server, so a retried file always sends the same rows (same batch id).
+  if(m._pdf&&!String(data.f_planCarrier||'').trim()&&data.f_planName){var best=_carrierFromPlanName(data.f_planName);if(best)data.f_planCarrier=best;}
   return data;
 }
+var _PREVIEW_MASK=(function(){
+  var last4=function(v){var d=v.replace(/\D/g,'');return '••••'+(d.length>4?d.slice(-4):'');};
+  return {f_ssn:last4,f_routing:last4,f_account:last4,f_cardNumber:last4,f_cardExp:function(){return '••/••';},f_cvv:function(){return '•••';},f_mothersMaiden:function(){return '•••••';}};
+})();
 function renderImportPreview(){
   var host=document.getElementById('importPreview');if(!host)return;
   host.innerHTML='';
@@ -4497,7 +4717,10 @@ function renderImportPreview(){
     var data=_importRowToData(row),tr=document.createElement('tr');
     keys.forEach(function(k){
       var td=document.createElement('td');
-      td.textContent=data[k]===undefined?'':String(data[k]);
+      var v=data[k]===undefined?'':String(data[k]);
+      // Only the last four of an SSN, bank or card number on screen; the mother's maiden name not at all.
+      if(_PREVIEW_MASK[k]&&v.trim())v=_PREVIEW_MASK[k](v);
+      td.textContent=v;
       tr.appendChild(td);
     });
     tb.appendChild(tr);
@@ -4552,12 +4775,9 @@ function downloadImportTemplate(){
   var wb=X.utils.book_new();X.utils.book_append_sheet(wb,ws,'Clients');
   X.writeFile(wb,'health-crm-import-template.xlsx');
 }
-// The carrier list as it was when the file was loaded: the import guesses carriers from it, and a retry must
-// send exactly the same rows to be recognised.
-var _importCarrierSnap=null;
 function handleCSV(event){
   var file=event.target.files[0];if(!file)return;
-  _importCarrierSnap=JSON.parse(JSON.stringify(carriers||[]));
+  if(_importRun&&_importRun.busy){try{event.target.value='';}catch(e){}toast('An import is still running. Wait for it to finish before choosing another file.','error',10000);return;}
   // Cleared so choosing the same file again, once fixed, still triggers a read.
   try{event.target.value='';}catch(e){}
   var probBox=document.getElementById('csvFileProblems');
@@ -4566,7 +4786,7 @@ function handleCSV(event){
   var reader=new FileReader();
   reader.onload=function(e){
     var parsed=excel?parseWorkbook(new Uint8Array(e.target.result)):parseCSV(e.target.result);
-    _importFailedRows=[];_importFailedMapping=null;
+    _importFailedRows=[];_importFailedMapping=null;_importRun=null;
     var st=document.getElementById('importStatus');
     if(st){st.innerHTML='';st.textContent='';}
     if(parsed.problems.length){
@@ -4593,6 +4813,9 @@ var IMPORT_BATCH_SIZE=500;      // the server's documented per-batch limit
 var _importFailedRows=[];       // rows from batches that rolled back, so they can be retried
 var _importFailedMapping=null;  // the mapping those rows were confirmed under
 var _importFailedAllowDup=false; // whether they were confirmed with "Import anyway"
+// One import run: its rows, mapping, duplicate choice and failed rows stay together, so a later file can
+// never lend its mapping to this run's retry. Busy from the whole-file check to the last batch.
+var _importRun=null;
 // One batch is one server-side transaction through the bulk endpoint, so it lands whole or not at all
 // instead of throttled rows being silently skipped.
 // The batch's fingerprint is the SHA-256 of exactly what is sent. The server keeps it with the batch,
@@ -4646,7 +4869,9 @@ function importClients(){
   var st=document.getElementById('importStatus');
   var say=function(text){if(st){st.style.color='#b00';st.textContent=text;}toast(text,'error',15000);};
   // Capture the rows and the mapping now, so editing the mapping mid-import can't change what's sent.
-  var rows=csvData.slice(), mapping=m, headers=(csvHeaders||[]).slice();
+  var rows=csvData.slice(), mapping=m, headers=(csvHeaders||[]).slice(), file=csvData;
+  // Another file chosen while this one is checked or asked about: this one is never sent.
+  var same=function(){if(csvData===file)return true;toast('A different file was chosen. Import that one with Import Clients.','info',10000);return false;};
   rows.forEach(function(r,i){if(r._line===undefined)Object.defineProperty(r,'_line',{value:i+2});});
   var byCol={},twice=[];
   fields.forEach(function(f){var c=mapping[f.key];if(!c)return;(byCol[c]=byCol[c]||[]).push(f.label);});
@@ -4681,6 +4906,7 @@ function importClients(){
   }
   if(st){st.style.color='';st.textContent='Checking for patients already in the CRM\u2026';}
   _fetchImportRoster().then(function(existing){
+    if(csvData!==file)return;
     if(st)st.textContent='';
     var known={},seen={},isNew=[],inCrm=[],repeated=[];
     existing.forEach(function(c){var k=_patientKey(c.f_firstName,c.f_lastName,c.f_dob);if(k)known[k]=true;});
@@ -4707,12 +4933,12 @@ function importClients(){
     if(mapping._app)lines.push('',_fullAppSummary(isNew,mapping));
     lines.push('','Importing does not overwrite existing patients \u2014 it adds new ones.');
     var dupes=inCrm.length+repeated.length;
-    showConfirm(lines.join('\n'),function(){if(isNew.length)_doImportClients(isNew,mapping);},{
+    showConfirm(lines.join('\n'),function(){if(same()&&isNew.length)_doImportClients(isNew,mapping);},{
       title:'Confirm import',danger:false,
       okText:isNew.length?('Import '+isNew.length):'Import nothing',
       extraText:dupes?('Import all '+rows.length+' anyway'):'',
       extraClass:'btn-red',
-      onExtra:function(){_doImportClients(rows,mapping,true);}
+      onExtra:function(){if(same())_doImportClients(rows,mapping,true);}
     });
   },function(e){
     say('Nothing was imported: could not check for patients already in the CRM ('+((e&&e.message)||'network error')+'). Try again.');
@@ -4729,10 +4955,14 @@ var _APP_PDF_FIX={
 function _appPdfRow(f){
   var g=function(k){var v=f[k];if(v==null||v===false)return '';v=String(v);if(v==='/Off'||v==='Off')return '';return v.replace(/\s+/g,' ').trim();};
   var fix=function(kind,v){return v?(_APP_PDF_FIX[kind][v.toLowerCase()]||v):v;};
-  var day=function(v){
+  // A two-digit year: a birth date is never in the future; any other date (effective, pay, Medicare) is the
+  // one nearest today, so 01/01/27 is 2027, not 1927.
+  var day=function(v,born){
     var m=String(v||'').match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{2}|\d{4})$/);if(!m)return v;
     var mo=+m[1],d=+m[2],y=+m[3];
-    if(y<100)y+=y<=new Date().getFullYear()%100?2000:1900;
+    if(y<100){var now=new Date().getFullYear(),c=now-now%100;
+      if(born){y+=c;if(Date.UTC(y,mo-1,d)>Date.now())y-=100;}
+      else{y+=c;if(y-now>50)y-=100;else if(now-y>50)y+=100;}}
     var dt=new Date(Date.UTC(y,mo-1,d));
     if(dt.getUTCFullYear()!==y||dt.getUTCMonth()!==mo-1||dt.getUTCDate()!==d)return v;
     return y+'-'+('0'+mo).slice(-2)+'-'+('0'+d).slice(-2);
@@ -4741,7 +4971,7 @@ function _appPdfRow(f){
   var middle=function(i){return g(i===5?'Middle':'Middle'+i);};
   var married=function(i){return g(i===1?'Marital':'Marital'+i);};
   var employer=function(nf,pf){return [g(nf),g(pf)].filter(Boolean).join(' · Ph: ');};
-  var r={'First Name':g('First NameRow1'),'Middle Initial':middle(1),'Last Name':g('Last NameRow1'),'Date of Birth':day(g('Date Of BirthRow1')),
+  var r={'First Name':g('First NameRow1'),'Middle Initial':middle(1),'Last Name':g('Last NameRow1'),'Date of Birth':day(g('Date Of BirthRow1'),true),
     'Gender':fix('gender',g('Dropdown20')),'SSN':g('SSNRow1'),'Married':married(1),'Tobacco':g('Tobbaco1'),'Height':g('HeightRow1'),
     'Weight':g('WeightRow1'),'Insured':fix('insured',g('Insured1')),
     'Phone':g('Phone1'),'Alt Phone':g('Phone2'),'Email':g('EMail'),'Email 2':g('EMail2'),'Address':g('Address'),'City':g('City'),
@@ -4772,7 +5002,7 @@ function _appPdfRow(f){
   for(var i=2;i<=8;i++){
     var p='Person '+i+' ';
     r[p+'First Name']=g('First NameRow'+i);r[p+'Middle Initial']=middle(i);r[p+'Last Name']=g('Last NameRow'+i);
-    r[p+'Gender']=fix('gender',g('Dropdown'+(19+i)));r[p+'Date of Birth']=day(g('Date Of BirthRow'+i));r[p+'SSN']=g('SSNRow'+i);
+    r[p+'Gender']=fix('gender',g('Dropdown'+(19+i)));r[p+'Date of Birth']=day(g('Date Of BirthRow'+i),true);r[p+'SSN']=g('SSNRow'+i);
     r[p+'Married']=married(i);r[p+'Tobacco']=g('Tobbaco'+i);r[p+'Height']=g('HeightRow'+i);r[p+'Weight']=g('WeightRow'+i);
     r[p+'Insured']=fix('insured',g('Insured'+i));
   }
@@ -4844,25 +5074,48 @@ function newClientFromPdf(event){
   };
   reader.readAsArrayBuffer(file);
 }
+// Values read from the PDF that have no box on the form (subsidy, application date, ...): kept and sent with
+// the first save, and listed for the agent to check.
+var _pdfCarry=null;
+var _PDF_CARRY_LABELS={f_subsidy:'Subsidy',f_date:'Application date',f_submittedBy:'Submitted by',f_totalFirstMonth:'Total first month',f_appFee:'App fee',f_waiveDental:'Waives dental'};
 function _fillNewClientFromRow(row,fileName){
   var data=_importRowToData(row,_appPdfMapping());
   startNewApp('health');
   setFormData(data);
   // The health plan starts with who the application marks Insured, like the import; other plans aren't on
   // the form. Shown on the form so the agent sees it and can change it.
-  _attachRecords({health:null,others:[],past:[],members:[]});
-  var keys=[];
-  _memberRows().forEach(function(r,i){
-    r.dataset.mkey='ref:new'+(++_memberRefSeq);
-    var m=(data.members||[])[i];
-    if(m&&String(m.insured||'').toLowerCase()==='yes')keys.push(r.dataset.mkey);
-  });
-  var hl=document.getElementById('healthPlanRec');
-  if(hl){hl.dataset.covers=JSON.stringify({applicant:!/^(no|chip|chips)$/i.test(String(data.f_insured||'').trim()),keys:keys});_renderPlanLine(hl);}
-  document.querySelectorAll('#ancilContainer .ancil-row-wrap').forEach(function(w){w.dataset.covers=JSON.stringify({applicant:false,keys:[]});_renderPlanLine(w);});
+  // Coverage is left to follow the Insured answers, so correcting one updates it.
+  _attachRecords({health:null,others:[],past:[],members:[],isNew:true});
+  _memberRows().forEach(function(r){r.dataset.mkey='ref:new'+(++_memberRefSeq);});
+  var hl=document.getElementById('healthPlanRec');if(hl)_renderPlanLine(hl);
+  document.querySelectorAll('#ancilContainer .ancil-row-wrap').forEach(function(w){_renderPlanLine(w);});
   markFormDirty();
+  _pdfCarry={};var kept=[];
+  Object.keys(_PDF_CARRY_LABELS).forEach(function(k){
+    var v=data[k];if(v==null||v===false||String(v).trim()===''||document.getElementById(k))return;
+    _pdfCarry[k]=v;kept.push(_PDF_CARRY_LABELS[k]+(v===true?'':': '+v));
+  });
+  // A date the form can't hold (not a real date) would be dropped silently by the date box.
+  var lostDates=[];
+  Object.keys(data).forEach(function(k){
+    var el=document.getElementById(k);
+    if(el&&el.type==='date'&&String(data[k]==null?'':data[k]).trim()&&!el.value)lostDates.push((el.closest('.field')&&el.closest('.field').querySelector('label')||{}).textContent||k);
+  });
+  // The same for household members and dental/vision/other plans, row by row.
+  [['members',_memberRows(),function(i){return 'household person '+(i+1);}],
+   ['ancilPlans',Array.prototype.slice.call(document.querySelectorAll('#ancilContainer .ancil-row-wrap')),function(i,p){return (p.type||'plan')+' '+(i+1);}]].forEach(function(g){
+    (data[g[0]]||[]).forEach(function(item,i){
+      var row=g[1][i];if(!row||!item)return;
+      Object.keys(item).forEach(function(k){
+        var el=row.querySelector('[data-field="'+k+'"]');
+        if(el&&el.type==='date'&&String(item[k]==null?'':item[k]).trim()&&!el.value)lostDates.push(g[2](i,item)+' '+(((el.closest('.field')||{}).querySelector?el.closest('.field').querySelector('label'):null)||{textContent:k}).textContent);
+      });
+    });
+  });
   try{logActivity('pdf_fill','new client form filled from an application PDF by '+currentUserEmail());}catch(e){}
-  toast('Filled from '+fileName+'. Check every section against the application, then Save. The PDF is not kept.','success',12000);
+  toast('Filled from '+fileName+'. Check every section against the application, then Save. The PDF is not kept.'+
+    (kept.length?'\n\nAlso saved from the PDF (no box on the form): '+kept.join('; ')+'.':'')+
+    (lostDates.length?'\n\nNot a valid date in the PDF, left blank: '+lostDates.join(', ')+'. Type it in.':''),lostDates.length?'error':'success',lostDates.length?20000:15000);
 }
 // ── Import on/off ───────────────────────────────────────────────────────────────────────────────────
 // After the one-time import an agent switches the import off, so an old or wrong file can't be loaded by
@@ -4906,23 +5159,30 @@ function toggleImportSwitch(){
   else go();
 }
 // What a full-application import will add, in counts.
+// The longest carrier on file that the plan name starts with (same rule as the server's import).
+function _carrierFromPlanName(planName){
+  var pn=_carrierKey(planName),best='';
+  (carriers||[]).forEach(function(c){var k=_carrierKey(c&&c.name);if(k&&(pn===k||pn.indexOf(k+' ')===0)&&k.length>_carrierKey(best).length)best=c.name;});
+  return best;
+}
 function _fullAppSummary(rows,mapping){
   var c={people:0,plans:0,bank:0,card:0,doctors:0,meds:0,carrier:0,covered:0};
   rows.forEach(function(r){
     var d=_importRowToData(r,mapping);
     c.people+=(d.members||[]).length;c.plans+=(d.ancilPlans||[]).length;c.doctors+=(d.doctors||[]).length;c.meds+=(d.meds||[]).length;
-    if(d.f_routing||d.f_account)c.bank++;if(d.f_cardNumber)c.card++;if(d.f_planCarrier)c.carrier++;
+    if(d.f_routing||d.f_account)c.bank++;if(d.f_cardNumber)c.card++;if(d.f_planCarrier||(d.f_planName&&_carrierFromPlanName(d.f_planName)))c.carrier++;
     c.covered+=(d.members||[]).filter(function(p){return String(p.insured||'').toLowerCase()==='yes';}).length;
   });
   return 'Full application: '+c.people+' other household member'+(c.people===1?'':'s')+' ('+c.covered+' marked Insured, so on the health plan), '+
     c.plans+' dental/vision/other plan'+(c.plans===1?'':'s')+', '+c.bank+' bank account'+(c.bank===1?'':'s')+', '+c.card+' card'+(c.card===1?'':'s')+
-    ', '+c.doctors+' doctor'+(c.doctors===1?'':'s')+', '+c.meds+' medication'+(c.meds===1?'':'s')+'. Carrier found from the plan name for '+c.carrier+' of '+rows.length+'.';
+    ', '+c.doctors+' doctor'+(c.doctors===1?'':'s')+', '+c.meds+' medication'+(c.meds===1?'':'s')+'. Carrier known or found from the plan name for '+c.carrier+' of '+rows.length+'.';
 }
-function retryFailedImportRows(){
-  if(!_importFailedRows.length)return;
-  var rows=_importFailedRows.slice(),mapping=_importFailedMapping;
-  _importFailedRows=[];
-  _doImportClients(rows,mapping,_importFailedAllowDup);   // as confirmed, not whatever is on screen now
+function retryFailedImportRows(run){
+  run=run||_importRun;
+  if(!run||run.busy||!run.failed.length)return;
+  if(run!==_importRun)return;   // a newer file was chosen since: its retry, not this one
+  // Exactly the rows, mapping and duplicate choice that were confirmed, not whatever is on screen now.
+  _doImportClients(run.failed.slice(),run.mapping,run.allowDup);
 }
 // Whether this server checks a file without writing (an older one refuses the empty check, writing nothing).
 
@@ -4945,21 +5205,24 @@ function _checkWholeImport(batches,mapping,allowDuplicates){
 function _doImportClients(rows,mapping,allowDuplicates){
   var el=document.getElementById('importStatus');
   var total=rows.length;
-  _importFailedRows=[];_importFailedMapping=mapping;_importFailedAllowDup=!!allowDuplicates;
+  if(_importRun&&_importRun.busy){toast('An import is still running.','error');return;}
+  var run=_importRun={mapping:mapping,allowDup:!!allowDuplicates,failed:[],busy:true};
+  _importFailedRows=run.failed;_importFailedMapping=mapping;_importFailedAllowDup=run.allowDup;
   var batches=[];
   for(var i=0;i<total;i+=IMPORT_BATCH_SIZE)batches.push({start:i,rows:rows.slice(i,i+IMPORT_BATCH_SIZE)});
-  var stop=function(text){if(el){el.innerHTML='';el.style.color='#b00';el.textContent=text;}toast('Nothing was imported.','error',15000);};
+  var stop=function(text){run.busy=false;if(el){el.innerHTML='';el.style.color='#b00';el.textContent=text;}toast('Nothing was imported.','error',15000);};
   if(el){el.style.color='';el.textContent='Checking all '+total+' rows before importing\u2026';}
   // No whole-file check, no import: a failed check is never read as "this server can't check".
   _checkWholeImport(batches,mapping,allowDuplicates).then(function(problems){
-    if(!problems.length)return _writeImport(batches,mapping,allowDuplicates,total);
+    if(!problems.length)return _writeImport(batches,mapping,allowDuplicates,total,run);
     stop('Nothing was imported. Fix these in the file and choose it again:\n'+problems.slice(0,30).join('\n')+
       (problems.length>30?'\n\u2026 and '+(problems.length-30)+' more':''));
   }).catch(function(e){
     stop('Nothing was imported: the file could not be checked ('+((e&&e.message)||'network error')+'). Try again.');
   });
 }
-function _writeImport(batches,mapping,allowDuplicates,total){
+function _writeImport(batches,mapping,allowDuplicates,total,run){
+  run=run||{mapping:mapping,allowDup:!!allowDuplicates,failed:[],busy:true};
   var el=document.getElementById('importStatus');
   var imported=0,failures=[],earlier=0,lost=0,goneSince=0;
   // Sequential, not Promise.all: batches share one connection pool, and a failure part-way
@@ -4983,10 +5246,13 @@ function _writeImport(batches,mapping,allowDuplicates,total){
         // No answer: the batch may have gone in. Sending it again is safe (the server knows its id).
         if(_lostAnswer(e)){lost+=b.rows.length;msg='We could not confirm these went in (no answer came back). Retrying is safe: rows that already went in are recognized and not added twice.';}
         failures.push({lines:b.rows.map(function(r,k){return _rowLine(r)||(b.start+k+2);}),error:msg});
-        _importFailedRows=_importFailedRows.concat(b.rows);
+        Array.prototype.push.apply(run.failed,b.rows);
       });
     });
   },Promise.resolve()).then(function(){
+    run.busy=false;
+    // Signed out meanwhile: nothing is shown or kept for the next person.
+    if(_importRun!==run)return;
     // Logged AFTER the run, with the count that actually committed. Logging the attempted total up
     // front recorded "N records imported" even when every batch rolled back and nothing landed.
     // Batches the server already had (an earlier attempt that did go in) count as done, not new.
@@ -4998,13 +5264,13 @@ function _writeImport(batches,mapping,allowDuplicates,total){
       if(failures.length){
         var ranges=failures.map(function(f){return _lineList(f.lines);}).join('; ');
         el.style.color='#b00';
-        el.textContent='Imported '+fresh+' of '+total+'.'+earlierNote+(lost===_importFailedRows.length?' Not confirmed: ':' NOT imported: ')+ranges+' \u2014 '+failures[0].error;
+        el.textContent='Imported '+fresh+' of '+total+'.'+earlierNote+(lost===run.failed.length?' Not confirmed: ':' NOT imported: ')+ranges+' \u2014 '+failures[0].error;
         var btn=document.createElement('button');
         btn.className='btn btn-blue';btn.style.marginLeft='8px';
-        btn.textContent='Retry '+_importFailedRows.length+' row'+(_importFailedRows.length===1?'':'s');
-        btn.onclick=retryFailedImportRows;
+        btn.textContent='Retry '+run.failed.length+' row'+(run.failed.length===1?'':'s');
+        btn.onclick=function(){retryFailedImportRows(run);};
         el.appendChild(btn);
-        toast(_importFailedRows.length+' row'+(_importFailedRows.length===1?'':'s')+(lost===_importFailedRows.length?' not confirmed. Retrying is safe.':' did not import.'),'error');
+        toast(run.failed.length+' row'+(run.failed.length===1?'':'s')+(lost===run.failed.length?' not confirmed. Retrying is safe.':' did not import.'),'error');
       }else{
         el.style.color='#28a745';
         el.textContent='Imported '+fresh+' client'+(fresh===1?'':'s')+'.'+earlierNote;
@@ -5506,7 +5772,7 @@ function runAdvSearch(){
   var effStart=document.getElementById('as_effStart').value;
   var effEnd=document.getElementById('as_effEnd').value;
   var premMin=parseFloat(document.getElementById('as_premMin').value)||0;
-  var premMax=parseFloat(document.getElementById('as_premMax').value)||Infinity;
+  var pmx=parseFloat(document.getElementById('as_premMax').value),premMax=isNaN(pmx)?Infinity:pmx;
   var state=(document.getElementById('as_state').value||'').toUpperCase().trim();
   var zip=(document.getElementById('as_zip').value||'').trim();
   var city=(document.getElementById('as_city').value||'').toLowerCase().trim();
@@ -5567,6 +5833,7 @@ function runAdvSearch(){
   });
 
   _advSearchResults=results;
+  _advSearchedWith=_advCriteria();
   var tbody=document.getElementById('advSearchBody');tbody.innerHTML='';
   document.getElementById('advSearchResults').style.display=results.length>0?'block':'none';
   document.getElementById('advSearchEmpty').style.display=results.length===0?'block':'none';
@@ -5813,6 +6080,14 @@ function deleteClientDoc(clientId,encodedName){
 
 // ===================== ADVANCED SEARCH (canonical - with create date) =====================
 var _advSearchResults=[];
+// The search boxes as they were when Search ran: Export uses only those, never boxes edited since.
+var _advSearchedWith=null;
+function _advCriteria(){
+  var v=document.getElementById('view-advsearch')||document;
+  return JSON.stringify([].slice.call(v.querySelectorAll('input[id^="as_"],select[id^="as_"]')).map(function(el){
+    return el.id+'='+(el.type==='checkbox'?el.checked:el.value);
+  }));
+}
 function populateAdvSearchCarriers(){
   var sel=document.getElementById('as_carrier');if(!sel)return;
   sel.innerHTML='<option value="">All</option>';
@@ -5863,8 +6138,8 @@ var REPORT_FIELDS=[
   ['premium','Premium',true],['subsidy','Subsidy',false],['totalMonthly','Total Monthly',false],['healthEffective','Health Effective',false],
   ['medicare','Medicare',false],['medicaid','Medicaid',false],
   ['agent','Agent',true],['leadSource','Lead Source',false],['leadDate','Lead Date',false],['renewed','Renewed',false],
-  ['bankName','Bank Name',false],['accountType','Account Type',false],['routing','Routing',false],['account','Account Number',false],['accountName','Name on Account',false],
-  ['cardType','Card Type',false],['cardNumber','Card Number',false],['cardExp','Card Exp',false],
+  ['bankName','Bank Name',false],['accountType','Account Type',false],['accountName','Name on Account',false],
+  ['cardType','Card Type',false],
   ['primaryEmployer','Primary Employer',false],['primaryIncome','Primary Income',false],['spouseEmployer','Spouse Employer',false],['spouseIncome','Spouse Income',false],
   ['otherIncome1','Other Income 1',false],['otherIncomeAmt1','Other Income Amt 1',false],['otherIncome2','Other Income 2',false],['otherIncomeAmt2','Other Income Amt 2',false],
   ['totalIncome','Total Income',false],['notes','Notes',false]
@@ -5910,6 +6185,12 @@ document.addEventListener('change',function(e){if(e.target&&e.target.id&&e.targe
 function exportAdvSearchExcel(){
   // §164.528: a bulk export of client records is a disclosure and must leave an audit record.
   if(!_advSearchResults.length)return;
+  if(_advSearchedWith!==_advCriteria()){toast('The search boxes changed since the last search. Click Search, check the list, then export.','error',12000);return;}
+  // Searched again (same boxes), so the file reflects edits and deletes made since the search ran.
+  var before=_advSearchResults.map(function(c){return c._id;}).join(',');
+  try{runAdvSearch();}catch(e){}
+  if(!_advSearchResults.length){toast('No clients match the search any more.','info');return;}
+  if(_advSearchResults.map(function(c){return c._id;}).join(',')!==before){toast('The list changed since the search (someone added, edited or deleted a client). Check it, then export again.','info',12000);return;}
   var chosen=REPORT_FIELDS.filter(function(f){var el=document.getElementById('rpt_'+f[0]);return el?el.checked:f[2];});
   if(!chosen.length){toast('Select at least one column in "Columns to Include"','error');return;}
   var rows=[chosen.map(function(f){return f[1];})];
@@ -5959,6 +6240,12 @@ function _saveTaskNow(t){
       t._unsaved=false;
       return res;
     });
+}
+// A delete waits for the task's own saves: a new task's id only exists once its create returns, and a delete
+// sent before that would do nothing while the create still lands (the task comes back on the next load).
+function _deleteTask(t){
+  var go=function(){return deleteTaskAPI(t.dbId,t.rowVersion||t.version);};
+  return (t._saveQ||Promise.resolve()).then(go,go);
 }
 function deleteTaskAPI(dbId,rowVersion){
   if(!dbId)return Promise.resolve();
@@ -6014,6 +6301,8 @@ function migrateLegacyTodos(){
     if(results.every(Boolean)){
       try{localStorage.removeItem('crm_todos');}catch(e){}
     } else {
+      // Keep only the ones that failed: the rest are on the server, and retrying them would add copies.
+      try{localStorage.setItem('crm_todos',JSON.stringify(legacy.filter(function(t,i){return !results[i];})));}catch(e){}
       toast('Some tasks could not be moved to the server and are still only on this device. They will retry at next sign-in.','error',15000);
     }
   });
@@ -6050,12 +6339,14 @@ function toggleTodo(id){
     if(e&&e.status===409){
       // The other agent changed this task first; show theirs rather than overwrite it.
       toast('That task was changed by someone else just now. The list has been reloaded — check it and tick again if needed.','error',12000);
-      try{loadTasksAPI();}catch(_){}
+      try{loadTasksAPI().then(function(){_rerenderClientTodos(t);});}catch(_){}
       return;
     }
     // Put the tick back. A checkbox that stays ticked after a failed save is a lie the agent
     // acts on — the task reappears as outstanding at the next load with no explanation.
     if(t.done===mine)t.done=before;renderTodos();
+    // The client's own task list shows the tick too.
+    _rerenderClientTodos(t);
     if(_taskGone(e))return;
     toast('Could not update that task: '+((e&&e.message)||e),'error',10000);
   });
@@ -6065,9 +6356,10 @@ function deleteTodo(id){
   if(!t)return;
   showConfirm('Delete this task?',function(){
     // Remove locally only once the server has accepted it, or the task returns at the next load.
-    deleteTaskAPI(t.dbId,t.rowVersion||t.version).then(function(){
+    _deleteTask(t).then(function(){
       _todos=_todos.filter(function(x){return x!==t;});
       renderTodos();
+      _rerenderClientTodos(t);
     }).catch(function(e){
       if(e&&e.status===409){toast('That task was changed by someone else just now, so it was not deleted. The list has been reloaded.','error',12000);try{loadTasksAPI();}catch(_){}return;}
       toast('Could not delete that task: '+((e&&e.message)||e)+' — it is still there.','error',10000);
@@ -6081,10 +6373,11 @@ function clearCompletedTodos(){
   if(!doneTasks.length){toast('No completed tasks to clear.','info');return;}
   showConfirm('Remove '+doneTasks.length+' completed task'+(doneTasks.length!==1?'s':'')+'?',function(){
     Promise.all(doneTasks.map(function(t){
-      return deleteTaskAPI(t.dbId,t.rowVersion||t.version).then(function(){return t;}).catch(function(){return null;});
+      return _deleteTask(t).then(function(){return t;}).catch(function(){return null;});
     })).then(function(results){
       var removed=results.filter(Boolean);
       _todos=_todos.filter(function(x){return removed.indexOf(x)<0;});
+      removed.forEach(_rerenderClientTodos);
       renderTodos();
       var failed=results.length-removed.length;
       if(failed)toast(failed+' task'+(failed===1?'':'s')+' could not be removed and are still here.','error',10000);
@@ -6182,6 +6475,11 @@ function assignTodo(id,who){
 }
 
 // Show client tasks on client form (called after setFormData)
+// Redrawn only when that client's task list is the one on screen.
+function _rerenderClientTodos(t){
+  if(!t||t.clientId==null||t.clientId===''||!document.getElementById('clientTodoSection')||String(editingId)!==String(t.clientId))return;
+  try{renderClientTodos(String(t.clientId));}catch(e){}
+}
 function renderClientTodos(clientId){
   var existing=document.getElementById('clientTodoSection');
   if(existing)existing.remove();

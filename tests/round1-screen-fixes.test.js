@@ -63,7 +63,8 @@ test('edits made while a save is in flight stay on screen and unsaved', async ()
   assert.strictEqual(w.eval('_formDirty'), true, 'the later edit was marked saved');
   assert.deepStrictEqual(calls.views, [], 'left the form with an unsaved edit');
   assert.strictEqual(String(w.eval('editingId')), '9', 'the new client has no id, so the next save would create a copy');
-  assert.match(calls.toasts.join(' '), /Save again/);
+  // New clients are saved as records: the later edit is made again after reopening, not by a second Save.
+  assert.match(calls.toasts.join(' '), /Save again|make that change again/);
 });
 
 test('a save with no edits in flight still finishes and leaves the form', async () => {

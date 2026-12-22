@@ -72,14 +72,34 @@ def fix(kind, v):
     return FIX[kind].get(v.lower(), v) if v else v
 
 
-def day(v):
-    """MM/DD/YYYY (or M/D/YY) as YYYY-MM-DD; anything else left as typed, for the import to flag."""
+TWO_DIGIT_YEARS = [0]
+
+
+def day(v, born=False):
+    """MM/DD/YYYY (or M/D/YY) as YYYY-MM-DD; anything else left as typed, for the import to flag.
+    A two-digit year: a birth date is never in the future; any other date is the one nearest today
+    (01/01/27 is 2027, not 1927)."""
     m = re.fullmatch(r'(\d{1,2})[/-](\d{1,2})[/-](\d{2}|\d{4})', v or '')
     if not m:
         return v
     mo, d, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
     if y < 100:
-        y += 2000 if y <= datetime.date.today().year % 100 else 1900
+        TWO_DIGIT_YEARS[0] += 1
+        now = datetime.date.today().year
+        c = now - now % 100
+        if born:
+            y += c
+            try:
+                if datetime.date(y, mo, d) > datetime.date.today():
+                    y -= 100
+            except ValueError:
+                pass
+        else:
+            y += c
+            if y - now > 50:
+                y -= 100
+            elif now - y > 50:
+                y += 100
     try:
         return datetime.date(y, mo, d).isoformat()
     except ValueError:
@@ -96,7 +116,7 @@ def row_for(f, name):
     middle = lambda i: g('Middle' if i == 5 else f'Middle{i}')
     married = lambda i: g('Marital' if i == 1 else f'Marital{i}')
     r.update({'First Name': g('First NameRow1'), 'Middle Initial': middle(1), 'Last Name': g('Last NameRow1'),
-              'Date of Birth': day(g('Date Of BirthRow1')), 'Gender': fix('Gender', g('Dropdown20')), 'SSN': g('SSNRow1'),
+              'Date of Birth': day(g('Date Of BirthRow1'), True), 'Gender': fix('Gender', g('Dropdown20')), 'SSN': g('SSNRow1'),
               'Married': married(1), 'Tobacco': g('Tobbaco1'), 'Height': g('HeightRow1'), 'Weight': g('WeightRow1'),
               'Insured': fix('Insured', g('Insured1'))})
     r.update({'Phone': g('Phone1'), 'Alt Phone': g('Phone2'), 'Email': g('EMail'), 'Email 2': g('EMail2'),
@@ -132,7 +152,7 @@ def row_for(f, name):
     for i in range(2, MAX_PEOPLE + 1):
         p = f'Person {i} '
         r.update({p + 'First Name': g(f'First NameRow{i}'), p + 'Middle Initial': middle(i), p + 'Last Name': g(f'Last NameRow{i}'),
-                  p + 'Gender': fix('Gender', g(f'Dropdown{19 + i}')), p + 'Date of Birth': day(g(f'Date Of BirthRow{i}')),
+                  p + 'Gender': fix('Gender', g(f'Dropdown{19 + i}')), p + 'Date of Birth': day(g(f'Date Of BirthRow{i}'), True),
                   p + 'SSN': g(f'SSNRow{i}'), p + 'Married': married(i), p + 'Tobacco': g(f'Tobbaco{i}'),
                   p + 'Height': g(f'HeightRow{i}'), p + 'Weight': g(f'WeightRow{i}'), p + 'Insured': fix('Insured', g(f'Insured{i}'))})
     for i in range(1, MAX_DOCTORS + 1):
@@ -173,16 +193,21 @@ def main(folder, out):
         c.font = Font(bold=True)
     ws.freeze_panes = 'B2'
     done, failed, no_form, people, unread = 0, 0, 0, 0, {}
-    for name in files:
+    # File names are often client names, so the screen shows only their position (alphabetical order);
+    # the names go to a problems file next to the spreadsheet, which stays on this computer.
+    problems = []
+    for pos, name in enumerate(files, 1):
         try:
             f = fields_of(os.path.join(folder, name))
         except Exception:
             failed += 1
-            print(f'  could not open: {name}')
+            print(f'  could not open: PDF #{pos}')
+            problems.append(f'#{pos} could not open: {name}')
             continue
         if not f:
             no_form += 1
-            print(f'  no fillable fields (a scan or a flattened copy?): {name}')
+            print(f'  no fillable fields (a scan or a flattened copy?): PDF #{pos}')
+            problems.append(f'#{pos} no fillable fields: {name}')
             continue
         r = row_for(Spy(f), name)
         ws.append([r.get(c, '') for c in cols])
@@ -201,7 +226,14 @@ def main(folder, out):
     print(f'PDFs found: {len(files)}; read: {done}; could not open: {failed}; not fillable: {no_form}; people: {people}')
     if unread:
         print('Form fields that had values but are not imported (names only): ' + ', '.join(f'{k} ({n})' for k, n in sorted(unread.items())))
+    if TWO_DIGIT_YEARS[0]:
+        print(f'Dates with a two-digit year (century chosen; spot-check them): {TWO_DIGIT_YEARS[0]}')
     print('Never read into the spreadsheet: the card security code (CVV).')
+    if problems:
+        pf = os.path.splitext(out)[0] + '-problems.txt'
+        with open(pf, 'w') as fh:
+            fh.write('\n'.join(problems) + '\n')
+        print(f'Which PDFs those are (names, kept on this computer): {pf}')
     print(f'Saved: {out}')
 
 

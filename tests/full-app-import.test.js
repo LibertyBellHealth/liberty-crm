@@ -26,7 +26,8 @@ test('a full-application row becomes the whole client', () => {
   const d = w._importRowToData(row, m);
   assert.strictEqual(d.f_dob, '1980-03-04');
   assert.strictEqual(d.f_type, 'HMO');
-  assert.strictEqual(d.f_planCarrier, 'Zz Blue Cross', 'the longest carrier that starts the plan name');
+  assert.ok(!d.f_planCarrier, 'the import leaves the carrier to the server (stable batch id)');
+  assert.strictEqual(w._carrierFromPlanName('Zz Blue Cross Silver'), 'Zz Blue Cross', 'the longest carrier that starts the plan name');
   assert.strictEqual(d.f_waiveDental, true);
   assert.strictEqual(d.f_sameAddress, false);
   assert.strictEqual(d.f_addressPurpose, 'Billing');

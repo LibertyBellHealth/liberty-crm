@@ -60,7 +60,7 @@ test('each household row has one "⋯" menu: Move to own application and Remove'
   setup(w, V2);
   await open(w);
   const r = rows(w)[1];
-  assert.strictEqual(r.querySelectorAll('button').length, 3, 'the menu button and its two items, nothing else');
+  assert.strictEqual(r.querySelectorAll('button').length, 4, 'the menu button and its three items (Move, Replace, Remove), nothing else');
   const pop = menu(w, r);
   assert.strictEqual(pop.hidden, false);
   const mv = pop.querySelector('[data-member-move]');
@@ -239,7 +239,8 @@ test('a moved person retyped as someone else needs "Yes, same person" before sav
   assert.strictEqual(sent[0].from_member.identity_confirmed, undefined);
   confirmOk(w); await tick(); await tick(); await tick();
   assert.strictEqual(sent.length, 2);
-  assert.strictEqual(sent[1].from_member.identity_confirmed, true);
+  // The yes names the exact values it was given for (Round J #4).
+  assert.strictEqual(sent[1].from_member.identity_confirmed.first_name, 'Zzkiddo');
   assert.ok(calls.toasts.some((t) => /now has their own application/.test(t)), calls.toasts.join(' | '));
   assert.ok(calls.toasts.some((t) => /Note: the last name was Zztest in the household/.test(t)), 'a new last name is pointed out (Round G, M10)');
 });

@@ -40,16 +40,18 @@ test('removing an Other Income row counts as an edit', () => {
   assert.strictEqual(w.eval('_formDirty'), true);
 });
 
-test('the import guesses carriers from the list as it was when the file was loaded', () => {
+test('import rows never depend on the carrier list, so a retried file keeps its batch id (Round I)', () => {
   const w = app();
   const m = w._fullAppMapping(['Application file', 'First Name', 'Plan Name']);
   Object.assign(m, { f_firstName: 'First Name', f_planName: 'Plan Name' });
   const row = { 'Application file': 'a.pdf', 'First Name': 'Zzann', 'Plan Name': 'Zzcarrier Gold' };
-  w.eval("_importCarrierSnap=[{name:'Zzcarrier'}];carriers=[];");
-  assert.strictEqual(w._importRowToData(row, m).f_planCarrier, 'Zzcarrier', 'a carrier list changed since loading must not change the rows');
-  assert.match(w.handleCSV.toString(), /_importCarrierSnap=JSON\.parse/);
-  // The PDF button reads one application now: the live list.
-  assert.strictEqual(w._importRowToData(row, w._appPdfMapping()).f_planCarrier, undefined);
+  w.eval('carriers=[];');
+  const a = JSON.stringify(w.clientToDbRow(w._importRowToData(row, m)));
+  w.eval("carriers=[{name:'Zzcarrier'}];");
+  const b = JSON.stringify(w.clientToDbRow(w._importRowToData(row, m)));
+  assert.strictEqual(a, b, 'the carrier list changed the rows, so a retry would get a new batch id');
+  // The PDF button fills one form now: it uses the live list.
+  assert.strictEqual(w._importRowToData(row, w._appPdfMapping()).f_planCarrier, 'Zzcarrier');
 });
 
 test('a PDF read that finishes after the agent left the page fills nothing', async () => {

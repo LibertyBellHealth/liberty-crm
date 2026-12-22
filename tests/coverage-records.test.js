@@ -134,7 +134,7 @@ test('Remove plan on the health plan moves it to Past plans; Undo puts it back',
   assert.deepStrictEqual(calls.posts[0].plans.map((p) => p.plan_id), [2, 3], 'no health plan sent');
 });
 
-test('a new plan for a new household member: no IDs, and it covers the whole household', async () => {
+test('a new plan for a new household member: no IDs; a new plan covers nobody until picked (Round J)', async () => {
   const w = loadApp();
   const calls = setup(w, V2);
   await open(w);
@@ -148,7 +148,7 @@ test('a new plan for a new household member: no IDs, and it covers the whole hou
   const life = b.plans[3];
   assert.strictEqual(life.plan_id, undefined);
   assert.strictEqual(life.line, 'Life');
-  assert.deepStrictEqual(life.covers, { applicant: true, member_ids: [31, 32], member_refs: [nm.ref] });
+  assert.deepStrictEqual(life.covers, { applicant: false, member_ids: [], member_refs: [] });
 });
 
 test('Covers can be changed; a person removed from the household drops off every plan', async () => {
@@ -184,7 +184,7 @@ test('a changed household SSN is sent; after a records save, a second save waits
   assert.strictEqual(calls.posts.length, 2);
 });
 
-test('a client not yet switched sends positions, and new plans cover people by position', async () => {
+test('a client not yet switched sends positions; a new plan covers nobody until picked', async () => {
   const w = loadApp();
   const legacy = clone(V2);
   legacy.records_v2 = false;
@@ -198,7 +198,7 @@ test('a client not yet switched sends positions, and new plans cover people by p
   const b = calls.posts[0];
   assert.deepStrictEqual(b.members.map((m) => [m.index, m.ref]), [[0, 'idx0'], [1, 'idx1']]);
   assert.deepStrictEqual(b.plans.map((p) => p.index), [0, 1, 2, undefined]);
-  assert.deepStrictEqual(b.plans[3].covers, { applicant: true, member_ids: [], member_refs: ['idx0', 'idx1'] });
+  assert.deepStrictEqual(b.plans[3].covers, { applicant: false, member_ids: [], member_refs: [] });
 });
 
 test('plans kept as records but unreadable: saving is turned off', async () => {

@@ -73,6 +73,7 @@ test('a dose with a unit wins over a number in the name', () => {
 test('a bare number is still read as the dose when no unit appears at all', () => {
   const w = loadApp();
   // Deliberate, and asked for: "Metformin 30 twice" means 30mg twice.
+  // Still read as 30 mg, but flagged for the agent and the line kept as typed (Round J #7).
   assert.ok(jsonEqual(w.parseMedLine('Metformin 30 twice'),
-    { name: 'Metformin', mg: '30mg', frequency: 'twice' }));
+    { name: 'Metformin', mg: '30mg', frequency: 'twice', original: 'Metformin 30 twice', check: 'Strength had no unit: mg assumed' }));
 });
