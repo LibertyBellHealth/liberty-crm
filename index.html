@@ -161,7 +161,7 @@
       <div class="topbar"><h2>Dashboard</h2></div>
       <div class="dash-wrap">
         <div id="dashCards" class="dash-cards"></div>
-        <div id="dashList" class="dash-list"></div>
+        <div id="dashList" class="dash-list"><p class="dash-hint">Loading clients… The first load of the day can take up to a minute.</p></div>
       </div>
     </div>
     <div id="viewClients" class="view-panel" style="display:none;">
@@ -390,7 +390,7 @@
           <!-- 3. DEMOGRAPHICS & HOUSEHOLD -->
           <div class="form-section">
             <div class="form-section-title">Household Members</div>
-            <div class="fg member-row-compact" style="grid-template-columns:1fr 0.25fr 1fr 0.7fr 0.5fr 0.5fr 0.5fr 0.4fr 0.4fr 0.85fr 0.4fr 1fr 0.5fr 30px;gap:5px;margin-bottom:8px;align-items:end;">
+            <div class="fg member-row-compact" style="gap:5px;margin-bottom:8px;align-items:end;">
               <div class="field"><label>First Name</label><input id="f_firstName"></div>
               <div class="field"><label>MI</label><input id="f_mi" maxlength="1"></div>
               <div class="field"><label>Last Name</label><input id="f_lastName"></div>
@@ -411,7 +411,7 @@
             <div id="membersContainer" style="margin-top:6px;"></div>
             <div style="display:flex;align-items:center;gap:12px;margin-top:6px;">
               <button class="btn add-row-btn" onclick="addMemberRow()">+ Add Household Member</button>
-              <span style="font-size:11px;color:var(--text-muted);">Total: <strong id="memberCount" style="color:var(--text);">0</strong></span>
+              <span style="font-size:11px;color:var(--text-muted);">Total: <strong id="memberCount" style="color:var(--text);">1</strong></span>
             </div>
           </div>
 

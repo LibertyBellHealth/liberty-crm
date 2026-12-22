@@ -62,6 +62,7 @@
 
 /* Compact one-line household member row — override the roomy .field defaults
    so 14 columns fit in the form width. */
+.fg.member-row-compact,.member-row-compact{grid-template-columns:minmax(80px,1fr) 32px minmax(80px,1fr) 78px 58px 50px 58px 54px 50px 126px 40px 126px 62px 30px;}
 .member-row-compact .field label{font-size:11px;}
 .member-row-compact .field input,.member-row-compact .field select{padding:7px 7px;font-size:13px;min-width:0;line-height:1.3;}
 .member-row-compact .field{min-width:0;}
@@ -285,6 +286,20 @@ body{font-family:Arial,sans-serif;font-size:14px;background:#f4f6f9;color:#222;}
    grid-template-columns, and an inline style beats a plain stylesheet rule. Restructuring all
    nineteen would be a far larger and riskier change than overriding them here. */
 
+/* Below this the 14 boxes of a household row can't show their values on one line: two lines of seven. */
+@media (max-width: 1280px){
+  .member-row-compact{grid-template-columns:repeat(7,minmax(0,1fr)) !important;}
+}
+
+/* The client list keeps room for a whole birthday and phone number, and scrolls sideways if it must. */
+@media (min-width: 721px){
+  .client-list{overflow-x:auto;}
+  #clientTable{min-width:calc(950px + 95px * var(--extra-cols,1));}
+  #clientTable th:not(:first-child),#clientTable td:not(:first-child){padding-left:8px;padding-right:8px;}
+  #clientTable td:first-child{text-overflow:clip;}
+  #clientTable thead th.resizable{padding-right:18px;}
+}
+
 /* Tablet / small laptop — the widest form grids become unusable well before the shell does. */
 @media (max-width: 1024px){
   .fg{grid-template-columns:1fr 1fr !important;}
@@ -402,6 +417,7 @@ body{font-family:Arial,sans-serif;font-size:14px;background:#f4f6f9;color:#222;}
 .covers-pop[hidden]{display:none;}
 .covers-pop label{display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;white-space:nowrap;}
 .plan-note{color:var(--text-muted);}
+.covers-warn span{color:#8a5a00;margin-right:8px;}
 .plan-remove{color:#b42318;}
 .form-past{margin-top:10px;}
 

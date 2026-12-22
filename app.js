@@ -656,6 +656,13 @@ function dbRowToClient(row){
 // Loads can overlap (a save, a revalidate, a sign-in); only the newest one's answer is used. Sign-out also
 // drops one still in flight.
 var _clientsLoadSeq=0;
+var _clientsLoadFailed=false;
+// Until the first list arrives, the pages say so rather than showing nothing or zeros. '' once it has.
+function _clientsNotReady(){
+  if(_lastClientsFetch||clients.length)return '';
+  return _clientsLoadFailed?'The client list could not be loaded. Reload the page to try again.'
+    :'Loading clients… The first load of the day can take up to a minute.';
+}
 function loadClients(){
   var seq=++_clientsLoadSeq,gen=_sessionGen;
   var current=function(){return seq===_clientsLoadSeq&&gen===_sessionGen;};
@@ -668,7 +675,7 @@ function loadClients(){
     _setDashSupported(!data.length||Object.prototype.hasOwnProperty.call(data[0],'household'));
     // Seed the filtered-results cache so sort/pagination work before any filter is applied
     _clientFilteredCache=clients.slice();
-    _lastClientsFetch=Date.now();
+    _lastClientsFetch=Date.now();_clientsLoadFailed=false;
     // If any filter is currently active, re-run it against the new data so state is preserved
     var anyFilter=false;
     ['searchInput','searchSSN4','filterAgent','filterPlan','filterSpecial','filterRenewed','filterLeadSource','filterStatus'].forEach(function(id){
@@ -682,6 +689,8 @@ function loadClients(){
     // Surface a failed reload. The roster already in memory is left alone: stale but labelled beats
     // blank.
     console.error('Load error:',e);
+    _clientsLoadFailed=true;_dashRefresh();
+    var cv=document.getElementById('viewClients');if(cv&&cv.style.display!=='none'&&_clientsNotReady())renderClientTable(clients);
     toast('Could not refresh the client list ('+(e&&e.message||'network error')+'). What you see may be out of date.','error',10000);
   });
 }
@@ -806,6 +815,7 @@ function _doShowView(v){
   if(v==='form_edit'||v==='new')setTimeout(wireCopyableFields,50);
   if(v==='todo')renderTodos();
   if(v==='dashboard')renderDashboard();
+  if(v==='clients'&&_clientsNotReady())renderClientTable(clients);
   if(v==='reports'){renderReportCards();loadSavedReports();}
   if(v==='advSearch'){var nr=document.getElementById('navReports');if(nr)nr.classList.add('active');}
   if(v==='settings'||v==='import'){try{_renderImportSwitch();_readImportSwitch();}catch(e){}}
@@ -1093,7 +1103,7 @@ function fmtToday(){var d=new Date();return d.getFullYear()+'-'+String(d.getMont
 
 // ── Client-table sort / pagination / resize state (mirrors Home Care CRM pattern) ──
 var _clientSort={key:'name',dir:'asc'};
-var _clientColDefaults={name:14,dob:8,phone:11,email:16,planType:9,planName:12,premium:8,agent:10,renewed:7,homeCare:8};
+var _clientColDefaults={name:12,dob:7.9,phone:14.8,email:8.9,planType:11,planName:9.5,premium:7.4,agent:9,renewed:9.5,homeCare:8};
 var _clientColumnWidths=null;
 var _clientPage=1;
 var _clientPageSize=25;
@@ -1323,6 +1333,7 @@ function renderClientTable(data){
   applyClientColWidths();
   var extra=clientExtraCols();
   var headRow=document.querySelector('#clientTable thead tr');
+  var tbl=document.getElementById('clientTable');if(tbl)tbl.style.setProperty('--extra-cols',extra.length);
   if(headRow){
     headRow.querySelectorAll('th.extra-col').forEach(function(th){th.remove();});
     extra.forEach(function(x){var th=document.createElement('th');th.className='extra-col';th.textContent=x.label;headRow.appendChild(th);});
@@ -1358,7 +1369,12 @@ function renderClientTable(data){
     }
   }
 
-  if(!totalMatched){document.getElementById('emptyState').style.display='block';return;}
+  if(!totalMatched){
+    var es=document.getElementById('emptyState'),nr=_clientsNotReady(),ps=es.querySelectorAll('p');
+    if(ps[0])ps[0].textContent=nr||'No clients found';
+    if(ps[1])ps[1].style.display=nr?'none':'';
+    es.style.display='block';return;
+  }
   document.getElementById('emptyState').style.display='none';
   visible.forEach(function(c){
     var tr=document.createElement('tr');
@@ -1505,7 +1521,7 @@ function clearForm(){
   var mf=document.getElementById('medicareFields');if(mf)mf.style.display='none';
   var mcd=document.getElementById('medicaidFields');if(mcd)mcd.style.display='none';
   var wd=document.getElementById('waiveDentalField');if(wd)wd.style.display='none';
-  var mc=document.getElementById('memberCount');if(mc)mc.textContent='0';
+  var mc=document.getElementById('memberCount');if(mc)mc.textContent='1';
   var td=document.getElementById('totalMonthlyDisplay');if(td)td.textContent='$0.00';
   var ts=document.getElementById('f_totalMonthlyShow');if(ts)ts.value='';
   var rc=document.getElementById('f_resCounty');if(rc)rc.innerHTML='<option value=""></option>';
@@ -1860,12 +1876,48 @@ function _planLineHost(el){
 function _renderPlanLine(el){
   if(!el||!_formRecords)return;
   var host=_planLineHost(el),isHealth=el.id==='healthPlanRec',p=el._plan||null;
-  var html='<span class="plan-covers"><button type="button" class="link-btn" data-covers-toggle>'+escHtml(_coversLabel(_coversOf(el)))+'</button><span class="covers-pop" hidden></span></span>';
+  var html='<span class="plan-covers"><button type="button" class="link-btn" data-covers-toggle>'+escHtml(_coversLabel(_coversOf(el)))+'</button><span class="covers-pop" hidden></span></span>'+(isHealth?'<span class="covers-warn" data-covers-warn></span>':'');
   if(isHealth&&p&&el.dataset.removed!=='1')html+='<button type="button" class="link-btn plan-remove" data-plan-remove>Remove plan</button>';
   if(isHealth&&el.dataset.removed==='1')html+='<span class="plan-note">This plan moves to Past plans when you save.</span><button type="button" class="link-btn" data-plan-undo>Undo</button>';
   var typed=p&&p.unreadable_values&&typeof p.unreadable_values==='object'?Object.keys(p.unreadable_values):[];
   if(typed.length&&el.dataset.removed!=='1')html+='<span class="plan-note">Kept as typed: '+escHtml(typed.map(function(k){return k.replace(/_/g,' ')+' "'+p.unreadable_values[k]+'"';}).join('; '))+'</span>';
   host.innerHTML=html;
+  if(isHealth)_showCoversGap();
+}
+// Where the health plan's saved or picked coverage and the Insured answers disagree. A blank answer is no disagreement.
+function _coversGap(){
+  var el=document.getElementById('healthPlanRec'),gap={add:[],off:[]};
+  if(!_formRecords||!el||!el.dataset.covers||el.dataset.removed==='1')return gap;
+  var cv=_coversOf(el),fn=document.getElementById('f_firstName'),ins=document.getElementById('f_insured');
+  var look=function(key,name,on,answer){
+    var a=String(answer||'').trim().toLowerCase();
+    if(a==='yes'&&!on)gap.add.push({key:key,name:name});
+    if(/^(no|chips?)$/.test(a)&&on)gap.off.push({key:key,name:name});
+  };
+  look('applicant',(fn&&fn.value.trim())||'Applicant',cv.applicant,ins&&ins.value);
+  _memberRows().forEach(function(r){
+    var f=r.querySelector('[data-field="insured"]');
+    if(r.dataset.mkey)look(r.dataset.mkey,_rowFirst(r),cv.keys.indexOf(r.dataset.mkey)!==-1,f&&f.value);
+  });
+  return gap;
+}
+function _showCoversGap(){
+  var w=document.querySelector('#healthPlanRec [data-covers-warn]');if(!w)return;
+  var g=_coversGap(),names=function(l){return escHtml(l.map(function(x){return x.name;}).join(', '));};
+  w.innerHTML=(g.add.length?'<span>Marked Insured but not on this plan: '+names(g.add)+'. <button type="button" class="link-btn" data-covers-fix="add">Add to plan</button></span>':'')+
+    (g.off.length?'<span>On this plan but not marked Insured: '+names(g.off)+'. <button type="button" class="link-btn" data-covers-fix="off">Take off plan</button></span>':'');
+}
+function _fixCoversGap(which){
+  var el=document.getElementById('healthPlanRec'),g=_coversGap()[which]||[];
+  if(!g.length)return;
+  var cv=_coversOf(el);
+  g.forEach(function(x){
+    if(x.key==='applicant')cv.applicant=which==='add';
+    else if(which==='add')cv.keys.push(x.key);
+    else cv.keys=cv.keys.filter(function(k){return k!==x.key;});
+  });
+  el.dataset.covers=JSON.stringify(cv);
+  markFormDirty();_refreshCoversLabels();
 }
 // The "Covers:" lines follow Insured answers and names as they are typed.
 document.addEventListener('change',function(e){
@@ -1877,6 +1929,7 @@ function _refreshCoversLabels(){
   if(!_formRecords)return;
   var els=[document.getElementById('healthPlanRec')].concat(Array.prototype.slice.call(document.querySelectorAll('#ancilContainer .ancil-row-wrap')));
   els.forEach(function(el){var b=el&&el.querySelector('[data-covers-toggle]');if(b)b.textContent=_coversLabel(_coversOf(el));});
+  _showCoversGap();
 }
 function _attachRecords(rec){
   _formRecords=rec;
@@ -1949,6 +2002,7 @@ document.addEventListener('click',function(e){
   var t=e.target;if(!t||!t.closest)return;
   if(!t.closest('.plan-covers'))document.querySelectorAll('.covers-pop').forEach(function(p){p.hidden=true;});
   var b=t.closest('[data-covers-toggle]');if(b){e.preventDefault();_openCovers(b);return;}
+  var fx=t.closest('[data-covers-fix]');if(fx){e.preventDefault();_fixCoversGap(fx.getAttribute('data-covers-fix'));return;}
   if(t.closest('[data-plan-remove]')){e.preventDefault();removeHealthPlan();return;}
   if(t.closest('[data-plan-undo]')){e.preventDefault();undoRemoveHealthPlan();}
 });
@@ -1961,6 +2015,7 @@ document.addEventListener('change',function(e){
   });
   el.dataset.covers=JSON.stringify(cv);
   var btn=el.querySelector('[data-covers-toggle]');if(btn)btn.textContent=_coversLabel(cv);
+  _showCoversGap();
   markFormDirty();
 });
 document.addEventListener('input',function(e){
@@ -2486,6 +2541,8 @@ function _setDashSupported(on){
 }
 function renderDashboard(){
   var host=document.getElementById('dashCards');if(!host)return;
+  var wait=_clientsNotReady();
+  if(wait){host.innerHTML='';var wl=document.getElementById('dashList');if(wl)wl.innerHTML='<p class="dash-hint">'+escHtml(wait)+'</p>';return;}
   var groups=dashboardGroups();
   host.innerHTML=groups.map(function(g){
     return '<button type="button" class="dash-card dash-'+g.tone+(g.key===_dashOpen?' open':'')+(g.items.length?'':' zero')+'" data-dash="'+g.key+'">'+
@@ -3753,6 +3810,8 @@ function _copySensitive(inp,btn){
 function wireCopyableFields(){
   document.querySelectorAll('#viewForm input:not([type="checkbox"]):not([type="date"]):not([type="hidden"]):not([data-copyable])').forEach(function(inp){
     if(!inp.id)return;
+    // These boxes are only a few letters wide: the copy button would cover the value.
+    if(/^f_(mi|age|height|weight)$/.test(inp.id))return;
     // Skip inputs that already sit inside a reveal-wrap (they have their own copy button)
     if(inp.parentNode&&inp.parentNode.classList&&inp.parentNode.classList.contains('reveal-wrap'))return;
     inp.setAttribute('data-copyable','1');
@@ -3944,7 +4003,7 @@ function fetchCountiesForPlaces(places,prefix,saved,forRef,zip){
 function addMemberRow(data){
   var uid='m'+Date.now()+Math.floor(Math.random()*1000);
   var div=document.createElement('div');div.className='member-row-data member-row-compact';
-  div.style.cssText='display:grid;grid-template-columns:1fr 0.25fr 1fr 0.7fr 0.5fr 0.5fr 0.5fr 0.4fr 0.4fr 0.85fr 0.4fr 1fr 0.5fr 30px;gap:5px;align-items:end;margin-bottom:6px;';
+  div.style.cssText='display:grid;gap:5px;align-items:end;margin-bottom:6px;';
   div.innerHTML=
     mk('First Name','firstName',data)+mkS('MI','mi',data)+mk('Last Name','lastName',data)+
     mkSel('Relation','relation',['','Spouse','Child','Mother','Father','Other'],data)+
