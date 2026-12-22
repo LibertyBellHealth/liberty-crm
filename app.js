@@ -170,7 +170,10 @@ function resetSessionTimer(){
 // crm_todos is a temporary exception: until migrateLegacyTodos hands it to the server it is the only
 // copy of the agent's tasks. The migration deletes it once the server accepts every row.
 var _KEEP_ON_SIGNOUT = /(_col_widths|_page_size|_collapsed)$|^crm_display_name$|^crm_report_columns$|^crm_todos$|^lch_client_cols$|^lch_task_who$/;
+// Bumped on sign-out: an export or file open still in flight when it happens is dropped.
+var _sessionGen=0;
 function clearCRMStorage() {
+  _sessionGen++;
   try {
     Object.keys(localStorage)
       .filter(function(k){
@@ -335,7 +338,8 @@ function _postAuditRecord(body,stopped){
 }
 // Exports and prints: the file or print dialog only after the audit row is written.
 function _logThen(type,text,go){
-  return _postAuditRecord({event_type:type,client_name:'',action:text},'Nothing was exported.').then(function(ok){if(ok)go();});
+  var gen=_sessionGen;
+  return _postAuditRecord({event_type:type,client_name:'',action:text},'Nothing was exported.').then(function(ok){if(ok&&gen===_sessionGen)go();});
 }
 // clientId is what the row is FOUND by; the name is kept as what the record was called at the time.
 // Two patients can share a name, and a rename used to orphan a patient's whole history.
@@ -5453,11 +5457,14 @@ function uploadClientDoc(clientId){
 function openClientDoc(clientId,name){
   // Opened now, while the click still counts, so a pop-up blocker allows it; pointed at the file once
   // the server has logged the open.
-  var w=window.open('about:blank','_blank');
+  var w=window.open('about:blank','_blank'),gen=_sessionGen;
   if(w)try{w.opener=null;}catch(e){}
   return fetch(API_BASE+'/documents/open',{method:'POST',headers:apiHeaders(),body:JSON.stringify({clientType:'health',clientId:clientId,name:name})})
     .then(function(r){return r.json().catch(function(){return {};}).then(function(b){if(!r.ok||!/^https:\/\//i.test(b.url||''))throw new Error(b.error||('HTTP '+r.status));return b.url;});})
-    .then(function(url){if(w)w.location.href=url;else toast('Allow pop-ups for this site to open files.','info');})
+    .then(function(url){
+      if(gen!==_sessionGen){if(w)try{w.close();}catch(e){}return;}   // signed out meanwhile
+      if(w)w.location.href=url;else toast('Allow pop-ups for this site to open files.','info');
+    })
     .catch(function(err){if(w)try{w.close();}catch(e){}toast('Could not open the file: '+((err&&err.message)||'try again'),'error');});
 }
 function deleteClientDoc(clientId,encodedName){
