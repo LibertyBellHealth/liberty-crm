@@ -705,9 +705,25 @@ function _sensitiveProblem(field,v){
 var _SENSITIVE_FORM=[['f_ssn','ssn','SSN'],['f_cardNumber','card_number','Card number'],['f_cardExp','card_exp','Card expiration'],
   ['f_routing','routing','Routing number'],['f_account','account_num','Account number']];
 // The problems on a form before saving, as text, or ''.
+function _moneyProblem(v,noNeg){
+  var t=String(v==null?'':v).trim();
+  if(!t)return '';
+  if(t.replace(/[^.]/g,'').length>1)return 'is not a valid amount';
+  if(noNeg&&/^-|^\$?\s*-|-\$/.test(t)&&parseFloat(t.replace(/[^0-9.]/g,''))>0)return 'can\'t be negative';
+  return '';
+}
 function _formNumberProblems(data){
   var out=[];
   _SENSITIVE_FORM.forEach(function(f){var p=_sensitiveProblem(f[1],data[f[0]]);if(p)out.push(f[2]+' '+p);});
+  [['f_premium','Premium',1],['f_totalPremium','Total Premium',1],['f_subsidy','Subsidy',1]].forEach(function(f){
+    var p=_moneyProblem(data[f[0]],f[2]);if(p)out.push(f[1]+' '+p);
+  });
+  document.querySelectorAll('.ancil-row-data [data-field="premium"]').forEach(function(el,i){
+    var p=_moneyProblem(el.value,1);if(p)out.push('Other plan '+(i+1)+' premium '+p);
+  });
+  document.querySelectorAll('input.needs-check[oninput*="fmtMoney"]').forEach(function(el){
+    if(String(el.value||'').replace(/[^.]/g,'').length>1)out.push('an amount ('+el.value+') is not valid');
+  });
   ((data._records&&data._records.members)||[]).forEach(function(m,i){
     var p=_sensitiveProblem('ssn',m&&m.ssn);if(p)out.push('Household member '+(i+1)+(m.first_name?' ('+m.first_name+')':'')+' SSN '+p);
   });
@@ -731,12 +747,16 @@ function _apiOk(r){
     if(body&&body.conflicts&&typeof body.conflicts==='object')err.conflicts=body.conflicts;
     if(body&&body.identity_mismatch)err.identityMismatch=true;
     if(body&&Array.isArray(body.member_identity))err.memberIdentity=body.member_identity;
+    if(body&&body.client_identity)err.clientIdentity=true;
     throw err;
   });
 }
+// The exact name and birthday the operator said are still the same applicant (server asks on a change).
+var _applicantConfirmed=null;
 function saveClientAPI(data,id,allowDuplicate){
   var body=clientToDbRow(data);
   if(id)body.id=id;
+  if(id&&_applicantConfirmed)body.identity_confirmed=_applicantConfirmed;
   if(allowDuplicate)body.allow_duplicate=true;
   // Every update carries the version it was edited from; the server refuses one without it.
   if(id&&_rowVersion)body.expected_version=_rowVersion;
@@ -896,7 +916,7 @@ function parseDiscoveryText(text){
     // Primary-only single-value fields
     if(section==='primary'){
       if(label==='lead source'){setPrimary('leadSource',val);continue;}
-      if(label==='phone number'||label==='phone'){setPrimary('phone',formatPhoneStr(val));continue;}
+      if(label==='phone number'||label==='phone'){var px=_splitPhoneExt(val);setPrimary('phone',formatPhoneStr(px?px[1]:val));if(px)setPrimary('phoneExt',px[2]);continue;}
       if(label==='inquiry date'||label==='lead date'){setPrimary('leadDate',parseDateStr(val));continue;}
       if(label==='time'){notesExtras.push('Inquiry time: '+val);continue;}
       if(label==='name'){
@@ -909,7 +929,7 @@ function parseDiscoveryText(text){
       if(label==='state'){setPrimary('resSt',val.toUpperCase().slice(0,2));continue;}
       if(label==='zip'){setPrimary('resZip',val.replace(/\D/g,'').slice(0,5));continue;}
       if(label==='county'){setPrimary('resCounty',val);continue;}
-      if(label==='household income'){setPrimary('primaryIncome',val.replace(/[^\d.]/g,''));continue;}
+      if(label==='household income'){setPrimary('primaryIncome',_moneyChars(val));continue;}
     }
 
     // A household member's name: "First [Middle] Last", same split as the primary.
@@ -996,7 +1016,14 @@ function _isoDate(s){
 }
 // A leading US country code (1) is dropped, not the last digit.
 function _phoneDigits(v){var d=String(v||'').replace(/\D/g,'');return d.length===11&&d.charAt(0)==='1'?d.slice(1):d;}
-function formatPhoneStr(s){var d=_phoneDigits(s).slice(0,10);if(d.length!==10)return s;return '('+d.slice(0,3)+') '+d.slice(3,6)+'-'+d.slice(6);}
+// An extension is kept apart, so "+1 313 555 0101 ext 22" doesn't become a wrong 10-digit number.
+function _splitPhoneExt(s){return String(s||'').match(/^(.*?)\s*(?:,|;)?\s*(?:ext\.?|extension|x)\s*(\d{1,6})\s*$/i);}
+function formatPhoneStr(s){
+  var m=_splitPhoneExt(s);
+  var main=m?m[1]:s,d=_phoneDigits(main);
+  if(d.length!==10)return s;
+  return '('+d.slice(0,3)+') '+d.slice(3,6)+'-'+d.slice(6)+(m?' ext '+m[2]:'');
+}
 
 function importDiscoveryPaste(){
   var text=document.getElementById('discoveryPasteInput').value||'';
@@ -1579,6 +1606,9 @@ function setFormData(data){
   if(data.ancilPlans&&data.ancilPlans.length)data.ancilPlans.forEach(function(a){addAncilRow(a);});
   var oiC=document.getElementById('otherIncomeContainer');
   if(oiC){oiC.innerHTML='';for(var i=1;i<=3;i++){var s=data['f_otherIncome'+i],a=data['f_otherIncomeAmt'+i];if(s||a)addOtherIncomeRow({source:s||'',amount:a||''},true);}updateOtherIncomeAddBtn();}
+  // Kept as saved when there is a total; worked out when there is none (an import with incomes but no total).
+  var ti=document.getElementById('f_totalIncome');
+  if(ti&&!String(ti.value||'').trim())calcTotalIncome();
   // A number on file ticks the box, so it can't sit hidden and be reported as "No".
   var mcChecked=data.f_hasMedicare===true||data.f_hasMedicare==='true'||data.f_hasMedicare==='1'||!!String(data.f_medicareNum||'').trim();
   var mcdChecked=data.f_hasMedicaid===true||data.f_hasMedicaid==='true'||data.f_hasMedicaid==='1'||!!String(data.f_medicaid||'').trim();
@@ -1641,6 +1671,7 @@ function setFormData(data){
 // Every way of opening a record comes through here (search bars, Recent, task links, Back/Forward),
 // so the unsaved-changes check lives here rather than at each caller.
 function editClient(id){
+  _applicantConfirmed=null;
   var fromId=editingId;
   guardUnsavedChanges(function(){openRecordView(id);},function(){
     // Back/Forward has already changed the URL; put it back without firing hashchange.
@@ -2058,8 +2089,9 @@ function parsePlanSummary(text){
   var rules=[
     [/out[\s-]*of[\s-]*pocket|\bmoop\b|\boop\b|max(imum)? out/i,'comoop',amt],
     [/deductible/i,'deductible',amt],
-    [/premium.*(after|net)|(after|net).*premium|your (monthly )?premium|you pay/i,'premium',amt],
+    [/premium.*(after|net)|(after|net).*premium|you pay/i,'premium',amt],
     [/total premium|full premium|premium before|full price|gross premium/i,'totalPremium',amt],
+    // Before "your premium": "Your premium tax credit" is the subsidy.
     [/tax credit|subsidy|\baptc\b|savings/i,'subsidy',amt],
     [/premium/i,'premium',amt],
     [/carrier|issuer|insurance company|insurer/i,'planCarrier',txt],
@@ -2567,7 +2599,7 @@ function buildPrintHtml(row){
   inc.push(_prRow('Total income',c.f_totalIncome));
   p2.push(_prSection('Income',_prTable(inc)));
   var docs=(c.doctors||[]).map(function(d){return [d.name,d.specialty].map(_rvText).filter(Boolean).join(' · ');}).filter(Boolean);
-  var meds=(c.meds||[]).map(function(m){return [m.name,m.mg,m.frequency].map(_rvText).filter(Boolean).join(' · ');}).filter(Boolean);
+  var meds=(c.meds||[]).map(function(m){return [m.name,m.mg,m.frequency].map(_rvText).filter(Boolean).join(' · ')+(m.check?' (check: '+_rvText(m.check)+')':'');}).filter(Boolean);
   p2.push(_prSection('Doctors',docs.length?'<ul>'+docs.map(function(x){return '<li>'+escHtml(x)+'</li>';}).join('')+'</ul>':'<p>None.</p>'));
   p2.push(_prSection('Medications',meds.length?'<ul>'+meds.map(function(x){return '<li>'+escHtml(x)+'</li>';}).join('')+'</ul>':'<p>None.</p>'));
   var notes=clientNotesText(c);
@@ -2828,7 +2860,7 @@ function renderRecordView(row){
   out.push(_rvSection('income','Income',_rvGrid(inc)));
 
   var docs=(c.doctors||[]).map(function(d){return [d.name,d.specialty,d.phone,d.address].map(_rvText).filter(Boolean).join(' · ');}).filter(Boolean);
-  var meds=(c.meds||[]).map(function(m){return [m.name,m.mg||m.dose,m.freq||m.frequency].map(_rvText).filter(Boolean).join(' · ');}).filter(Boolean);
+  var meds=(c.meds||[]).map(function(m){return [m.name,m.mg||m.dose,m.freq||m.frequency].map(_rvText).filter(Boolean).join(' · ')+(m.check?' (check: '+_rvText(m.check)+')':'');}).filter(Boolean);
   out.push(_rvSection('doctors','Doctors & medications',
     '<h4 class="rv-sub-title">Doctors</h4>'+(docs.length?'<ul class="rv-list">'+docs.map(function(x){return '<li><span class="rv-val" data-copy="'+escHtml(x)+'">'+escHtml(x)+'</span></li>';}).join('')+'</ul>':'<p class="rv-none">None.</p>')+
     '<h4 class="rv-sub-title">Medications</h4>'+(meds.length?'<ul class="rv-list">'+meds.map(function(x){return '<li><span class="rv-val" data-copy="'+escHtml(x)+'">'+escHtml(x)+'</span></li>';}).join('')+'</ul>':'<p class="rv-none">None.</p>')));
@@ -3018,6 +3050,7 @@ function saveClient(onSuccess,allowDuplicate){
   saveClientAPI(data,savedId,allowDuplicate).then(function(res){
     _saveInFlight=false;
     _lockFormWhileLoading(false);
+    _applicantConfirmed=null;
     if(isNew)_createOpId=null;
     if(res&&res.repeated)toast('This client had already been saved (the first answer was lost on the way back). Check it, and make any later changes again.','info',15000);
     var still=stillOnRef(savedRef);
@@ -3076,16 +3109,28 @@ function saveClient(onSuccess,allowDuplicate){
          extraText:'Open existing record',extraClass:'btn-blue',onExtra:function(){editClient(dupId);}});
       return;
     }
+    if(e&&e.status===409&&e.clientIdentity&&stillOnRef(savedRef)){
+      // The applicant's first name or birthday changed: the SSN, bank and card on file would stay with them.
+      var said=_identityOf(data);
+      showConfirm(e.message+'\n\nIf it is the same person (a corrected name or birthday), save. If it is a different person, cancel '+
+        'and add them as a new client: they must not keep this person\'s SSN, bank or card details.',
+        function(){_applicantConfirmed=said;saveClient(onSuccess,allowDuplicate);},
+        {title:'Same person?',danger:false,okText:'Yes, same person'});
+      return;
+    }
     if(e&&e.status===409&&e.memberIdentity&&stillOnRef(savedRef)){
       // A household member with an SSN on file now has another first name or birthday.
       var asks=e.memberIdentity;
       showConfirm(e.message+'\n\nIf it is the same person (a corrected name or birthday), save. If it is a different person, cancel, '+
         'then use Replace member (\u22ef menu on that row): the new person starts with no SSN, plans or history of the old one.',
         function(){
+          var rows=_memberRows(),missed=0;
           asks.forEach(function(a){
-            var row=_memberRows().filter(function(r){return String(r.dataset.memberId)===String(a.member_id);})[0];
-            if(row)row.dataset.idConfirmed=JSON.stringify(_rowIdentity(row));
+            var row=rows.filter(function(r){return String(r.dataset.memberId)===String(a.member_id);})[0]||
+              (Number.isInteger(a.index)&&rows[a.index]&&!rows[a.index].dataset.memberId?rows[a.index]:null);
+            if(row)row.dataset.idConfirmed=JSON.stringify(_rowIdentity(row));else missed++;
           });
+          if(missed){toast('Not saved: reload the client and try again.','error',15000);return;}
           saveClient(onSuccess,allowDuplicate);
         },{title:'Same person?',danger:false,okText:'Yes, same person'});
       return;
@@ -3200,7 +3245,7 @@ function _moneyChars(t){
   if(i!==-1)v=v.slice(0,i+1)+v.slice(i+1).replace(/\./g,'');
   return (neg?'-':'')+v;
 }
-function fmtMoney(el){el.value=_moneyChars(el.value);}
+function fmtMoney(el){var t=String(el.value||''),neg=/^\s*-/.test(t);el.value=(neg?'-':'')+t.replace(/[^0-9.]/g,'');}
 function fmtMoneyBlur(el){
   var t=String(el.value||'').trim();
   if(!t){el.value='';return;}
@@ -3475,9 +3520,15 @@ function parseMedLine(line){
   if(m){
     var at=m.index+m[1].length;
     var mg=_medNum(m[2])+m[3].toLowerCase()+(m[5]?'/'+(m[4]?_medNum(m[4]):'')+m[5].toLowerCase():'');
-    var before=s.slice(0,at).trim().replace(/[-,]+$/,'').trim();
-    var after=s.slice(m.index+m[0].length).trim().replace(/^[-,]+/,'').trim();
+    var head=s.slice(0,at),after=s.slice(m.index+m[0].length).trim().replace(/^[-,]+/,'').trim();
+    // "0.5-1 mg" / "1 to 2 mg": a range, kept whole and flagged, never read as the top number alone.
+    var rg=head.match(new RegExp('('+_MED_NUM+')\\s*(?:-|to)\\s*$','i'));
+    if(rg){head=head.slice(0,rg.index);mg=_medNum(rg[1])+'-'+mg;}
+    var before=head.trim().replace(/[-,]+$/,'').trim();
     if(!before)return out(s,'','','No medication name before the strength');
+    if(rg)return out(before,mg,after,'A dose range: check which strength');
+    // A loose fraction or decimal left before the strength ("1/2", "0.5") means the line was not read cleanly.
+    if(/(^|\s)(\d*\.\d+|\d\/\d)$/.test(before))return out(before,mg,after,'Check the strength (another number is in the name)');
     return out(before,mg,after,'');
   }
   // No unit anywhere. A count of tablets, puffs etc. is a direction, not a strength.
@@ -3485,6 +3536,7 @@ function parseMedLine(line){
   if(!bare)return out(s.replace(/^-+|-+$/g,'').trim(),'','','');
   var at2=bare.index+bare[1].length,name=s.slice(0,at2).trim().replace(/[-,]+$/,'').trim();
   if(!name)return out(s,'','','No medication name');
+  if(/\/$|(^|\s)(\d*\.\d+|\d\/\d)$/.test(name))return out(s,'','','Check the strength (a fraction or range with no unit)');
   var form=/^(tabs?|tablets?|caps?|capsules?|pills?|puffs?|drops?|sprays?|patch(es)?|inhalations?|times?|x)\b/i.test(bare[3]||'');
   if(form)return out(name,'',s.slice(at2).trim(),'No strength given');
   return out(name,_medNum(bare[2])+'mg',s.slice(at2+bare[2].length).trim(),'Strength had no unit: mg assumed');
@@ -4817,7 +4869,9 @@ function importClients(){
   var st=document.getElementById('importStatus');
   var say=function(text){if(st){st.style.color='#b00';st.textContent=text;}toast(text,'error',15000);};
   // Capture the rows and the mapping now, so editing the mapping mid-import can't change what's sent.
-  var rows=csvData.slice(), mapping=m, headers=(csvHeaders||[]).slice();
+  var rows=csvData.slice(), mapping=m, headers=(csvHeaders||[]).slice(), file=csvData;
+  // Another file chosen while this one is checked or asked about: this one is never sent.
+  var same=function(){if(csvData===file)return true;toast('A different file was chosen. Import that one with Import Clients.','info',10000);return false;};
   rows.forEach(function(r,i){if(r._line===undefined)Object.defineProperty(r,'_line',{value:i+2});});
   var byCol={},twice=[];
   fields.forEach(function(f){var c=mapping[f.key];if(!c)return;(byCol[c]=byCol[c]||[]).push(f.label);});
@@ -4852,6 +4906,7 @@ function importClients(){
   }
   if(st){st.style.color='';st.textContent='Checking for patients already in the CRM\u2026';}
   _fetchImportRoster().then(function(existing){
+    if(csvData!==file)return;
     if(st)st.textContent='';
     var known={},seen={},isNew=[],inCrm=[],repeated=[];
     existing.forEach(function(c){var k=_patientKey(c.f_firstName,c.f_lastName,c.f_dob);if(k)known[k]=true;});
@@ -4878,12 +4933,12 @@ function importClients(){
     if(mapping._app)lines.push('',_fullAppSummary(isNew,mapping));
     lines.push('','Importing does not overwrite existing patients \u2014 it adds new ones.');
     var dupes=inCrm.length+repeated.length;
-    showConfirm(lines.join('\n'),function(){if(isNew.length)_doImportClients(isNew,mapping);},{
+    showConfirm(lines.join('\n'),function(){if(same()&&isNew.length)_doImportClients(isNew,mapping);},{
       title:'Confirm import',danger:false,
       okText:isNew.length?('Import '+isNew.length):'Import nothing',
       extraText:dupes?('Import all '+rows.length+' anyway'):'',
       extraClass:'btn-red',
-      onExtra:function(){_doImportClients(rows,mapping,true);}
+      onExtra:function(){if(same())_doImportClients(rows,mapping,true);}
     });
   },function(e){
     say('Nothing was imported: could not check for patients already in the CRM ('+((e&&e.message)||'network error')+'). Try again.');
@@ -5717,7 +5772,7 @@ function runAdvSearch(){
   var effStart=document.getElementById('as_effStart').value;
   var effEnd=document.getElementById('as_effEnd').value;
   var premMin=parseFloat(document.getElementById('as_premMin').value)||0;
-  var premMax=parseFloat(document.getElementById('as_premMax').value)||Infinity;
+  var pmx=parseFloat(document.getElementById('as_premMax').value),premMax=isNaN(pmx)?Infinity:pmx;
   var state=(document.getElementById('as_state').value||'').toUpperCase().trim();
   var zip=(document.getElementById('as_zip').value||'').trim();
   var city=(document.getElementById('as_city').value||'').toLowerCase().trim();
@@ -5778,6 +5833,7 @@ function runAdvSearch(){
   });
 
   _advSearchResults=results;
+  _advSearchedWith=_advCriteria();
   var tbody=document.getElementById('advSearchBody');tbody.innerHTML='';
   document.getElementById('advSearchResults').style.display=results.length>0?'block':'none';
   document.getElementById('advSearchEmpty').style.display=results.length===0?'block':'none';
@@ -6024,6 +6080,14 @@ function deleteClientDoc(clientId,encodedName){
 
 // ===================== ADVANCED SEARCH (canonical - with create date) =====================
 var _advSearchResults=[];
+// The search boxes as they were when Search ran: Export uses only those, never boxes edited since.
+var _advSearchedWith=null;
+function _advCriteria(){
+  var v=document.getElementById('view-advsearch')||document;
+  return JSON.stringify([].slice.call(v.querySelectorAll('input[id^="as_"],select[id^="as_"]')).map(function(el){
+    return el.id+'='+(el.type==='checkbox'?el.checked:el.value);
+  }));
+}
 function populateAdvSearchCarriers(){
   var sel=document.getElementById('as_carrier');if(!sel)return;
   sel.innerHTML='<option value="">All</option>';
@@ -6121,9 +6185,12 @@ document.addEventListener('change',function(e){if(e.target&&e.target.id&&e.targe
 function exportAdvSearchExcel(){
   // §164.528: a bulk export of client records is a disclosure and must leave an audit record.
   if(!_advSearchResults.length)return;
-  // Searched again first, so the file reflects edits and deletes made since the search ran.
+  if(_advSearchedWith!==_advCriteria()){toast('The search boxes changed since the last search. Click Search, check the list, then export.','error',12000);return;}
+  // Searched again (same boxes), so the file reflects edits and deletes made since the search ran.
+  var before=_advSearchResults.map(function(c){return c._id;}).join(',');
   try{runAdvSearch();}catch(e){}
   if(!_advSearchResults.length){toast('No clients match the search any more.','info');return;}
+  if(_advSearchResults.map(function(c){return c._id;}).join(',')!==before){toast('The list changed since the search (someone added, edited or deleted a client). Check it, then export again.','info',12000);return;}
   var chosen=REPORT_FIELDS.filter(function(f){var el=document.getElementById('rpt_'+f[0]);return el?el.checked:f[2];});
   if(!chosen.length){toast('Select at least one column in "Columns to Include"','error');return;}
   var rows=[chosen.map(function(f){return f[1];})];
@@ -6292,6 +6359,7 @@ function deleteTodo(id){
     _deleteTask(t).then(function(){
       _todos=_todos.filter(function(x){return x!==t;});
       renderTodos();
+      _rerenderClientTodos(t);
     }).catch(function(e){
       if(e&&e.status===409){toast('That task was changed by someone else just now, so it was not deleted. The list has been reloaded.','error',12000);try{loadTasksAPI();}catch(_){}return;}
       toast('Could not delete that task: '+((e&&e.message)||e)+' — it is still there.','error',10000);
@@ -6309,6 +6377,7 @@ function clearCompletedTodos(){
     })).then(function(results){
       var removed=results.filter(Boolean);
       _todos=_todos.filter(function(x){return removed.indexOf(x)<0;});
+      removed.forEach(_rerenderClientTodos);
       renderTodos();
       var failed=results.length-removed.length;
       if(failed)toast(failed+' task'+(failed===1?'':'s')+' could not be removed and are still here.','error',10000);

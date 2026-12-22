@@ -184,3 +184,147 @@ test('#13 a PDF date that cannot fill a household or dental/vision date box is n
     'Person 2 First Name': 'Zzkid', 'Person 2 Date of Birth': '13/45/2015', 'Person 2 Insured': 'Yes' }, 'zz.pdf');
   assert.ok(calls.toasts.some((t) => /Not a valid date[\s\S]*household person 1/.test(t)), calls.toasts.join(' | '));
 });
+
+// ── ChatGPT re-review of Round J (2026-12-22) ─────────────────────────────────────────
+test('re-review: the applicant retyped as someone else asks "same person?"; the yes names the exact values', async () => {
+  const w = loadApp(); setup(w, V2); await open(w);
+  const posts = [];
+  stub(w, { fetch: (url, o) => {
+    if (o && o.method === 'POST') { posts.push(JSON.parse(o.body)); return posts.length === 1 ? resp(409, { client_identity: true, error: 'Not saved: the first name of Zzann Zztest changed. Is it still the same person?' }) : resp(200, { id: 7, row_version: '00000000000000BB' }); }
+    return resp(200, clone(V2));
+  } });
+  val(w, 'f_firstName', 'Zzbob');
+  await save(w);
+  assert.match(w.document.getElementById('confirmMessage').textContent, /same person/i);
+  assert.strictEqual(posts[0].identity_confirmed, undefined);
+  confirmOk(w); await tick(); await tick(); await tick();
+  assert.strictEqual(JSON.stringify(posts[1].identity_confirmed), JSON.stringify({ first_name: 'Zzbob', last_name: 'Zztest', dob: '' }));
+});
+
+test('re-review: a member ask for a household with no member ids yet is matched by position, never asked again and again', async () => {
+  const w = loadApp(); const calls = setup(w, V2); await open(w);
+  w._memberRows().forEach((r) => { delete r.dataset.memberId; });
+  const posts = []; const toasts = calls.toasts;
+  let answer = () => resp(409, { error: 'Not saved: same person?', member_identity: [{ member_id: 99, index: 0, was: 'Zzkid Zztest', changed: ['first name'] }] });
+  stub(w, { fetch: (url, o) => { if (o && o.method === 'POST') { posts.push(JSON.parse(o.body)); const a = answer; answer = () => resp(200, { id: 7, row_version: '00000000000000BB' }); return a(); } return resp(200, clone(V2)); } });
+  await save(w);
+  await tick(); await tick();
+  confirmOk(w); await tick(); await tick(); await tick();
+  assert.ok(posts[1] && posts[1].members[0].identity_confirmed, 'the confirmation was not attached to the row');
+  // A position that no longer exists: says so instead of asking forever.
+  const w2 = loadApp(); const c2 = setup(w2, V2); await open(w2);
+  const p2 = [];
+  stub(w2, { fetch: (url, o) => { if (o && o.method === 'POST') { p2.push(1); return resp(409, { error: 'x', member_identity: [{ member_id: 98, index: 9 }] }); } return resp(200, clone(V2)); } });
+  await save(w2); await tick(); await tick(); confirmOk(w2); await tick(); await tick();
+  assert.strictEqual(p2.length, 1, 'asked and sent again');
+  assert.ok(c2.toasts.some((t) => /reload the client/i.test(t)));
+});
+
+test('re-review: Export refuses when the search boxes changed since Search, and when the list changed', () => {
+  const w = loadApp(); resetStorage(w);
+  w.document.body.insertAdjacentHTML('beforeend', '<input id="as_firstName" value="Zzann">');
+  const toasts = [], files = [];
+  stub(w, { toast: (m) => toasts.push(String(m)), dlXLSX: (rows) => files.push(rows), _logThen: (a, b, fn) => fn(), runAdvSearch: () => {} });
+  w.eval('_advSearchResults=[{_id:1,f_firstName:"Zzann"}];_advSearchedWith=_advCriteria();');
+  w.document.getElementById('as_firstName').value = '';
+  w.exportAdvSearchExcel();
+  assert.strictEqual(files.length, 0, 'exported with boxes nobody searched');
+  assert.match(toasts.pop(), /changed since the last search/);
+  w.document.getElementById('as_firstName').value = 'Zzann';
+  stub(w, { runAdvSearch: () => { w.eval('_advSearchResults=[{_id:1},{_id:2}]'); } });
+  w.exportAdvSearchExcel();
+  assert.strictEqual(files.length, 0, 'exported a list nobody saw');
+  stub(w, { runAdvSearch: () => {} });
+  w.eval('_advSearchResults=[{_id:1,f_firstName:"Zzann"}];');
+  w.exportAdvSearchExcel();
+  assert.strictEqual(files.length, 1);
+  w.document.getElementById('as_firstName').remove();
+});
+
+test('re-review: a file chosen while the first is checked or asked about means the first is never imported', async () => {
+  const w = loadApp(); resetStorage(w);
+  w.document.body.insertAdjacentHTML('beforeend', '<span id="importStatus"></span>');
+  const imported = []; let rosterDone;
+  stub(w, { toast: () => {}, _importMappings: () => ({ f_firstName: 'A', f_lastName: 'B' }), _fullAppMapping: () => ({}),
+    _fetchImportRoster: () => new Promise((r) => { rosterDone = () => r([]); }), _doImportClients: (rows) => imported.push(rows.length) });
+  w.eval("csvHeaders=['A','B'];csvData=[{A:'Zzone',B:'Zzfile'}];");
+  w.importClients();
+  w.eval("csvData=[{A:'Zztwo',B:'Zzfile'}];");   // file B picked during the check
+  rosterDone(); await tick(); await tick();
+  assert.doesNotMatch(w.document.getElementById('confirmMessage') ? w.document.getElementById('confirmMessage').textContent : '', /Import 1 of 1/);
+  w.eval("csvData=[{A:'Zzone',B:'Zzfile'}];");
+  w.importClients(); rosterDone(); await tick(); await tick();
+  w.eval("csvData=[{A:'Zztwo',B:'Zzfile'}];");   // file B picked while the confirm is open
+  confirmOk(w);
+  assert.deepStrictEqual(imported, []);
+});
+
+test('re-review: pasted amounts and phones', () => {
+  const w = loadApp();
+  const got = w.parsePlanSummary('Your premium tax credit: $412.00');
+  assert.strictEqual(got.subsidy, '$412.00'); assert.strictEqual(got.premium, undefined);
+  assert.strictEqual(w.parseDiscoveryText('Name- Zzann Zztest\nHousehold Income- -5000').data.f_primaryIncome, '-5000');
+  const d = w.parseDiscoveryText('Name- Zzann Zztest\nPhone- +1 (313) 555-0101 ext 22').data;
+  assert.strictEqual(d.f_phone, '(313) 555-0101'); assert.strictEqual(d.f_phoneExt, '22');
+  assert.strictEqual(w.formatPhoneStr('313-555-0101 x7'), '(313) 555-0101 ext 7');
+});
+
+test('re-review: negative premiums and "1.2.3" are refused at save; typing keeps the extra dot so it is seen', () => {
+  const w = loadApp(); resetStorage(w); formDom(w);
+  assert.match(w._formNumberProblems({ f_premium: '-$5.00' }), /Premium can't be negative/);
+  assert.match(w._formNumberProblems({ f_subsidy: '1.2.3' }), /Subsidy is not a valid amount/);
+  assert.strictEqual(w._formNumberProblems({ f_premium: '$0.00', f_totalPremium: '$400.00' }), '');
+  const el = w.document.getElementById('f_premium'); el.value = '1.2.3'; w.fmtMoney(el);
+  assert.strictEqual(el.value, '1.2.3');
+});
+
+test('re-review: a $0 maximum premium finds only $0 premiums', () => {
+  const w = loadApp(); resetStorage(w);
+  w.document.querySelectorAll('[id^="as_"],#advSearchBody,#advSearchResults,#advSearchEmpty,#advSearchCount,#advSearchExportBtn').forEach((e) => e.remove());
+  const ids = [...new Set((w.runAdvSearch.toString().match(/'as_[A-Za-z]+'/g) || []).map((s) => s.slice(1, -1)))];
+  w.document.body.insertAdjacentHTML('beforeend', ids.map((id) => '<input id="' + id + '">').join('') +
+    '<table><tbody id="advSearchBody"></tbody></table><div id="advSearchResults"></div><div id="advSearchEmpty"></div><div id="advSearchCount"></div><button id="advSearchExportBtn"></button>');
+  w.eval("clients=[{_id:1,f_firstName:'Zzfree',f_premium:'$0.00'},{_id:2,f_firstName:'Zzpaid',f_premium:'$90.00'}];");
+  w.document.getElementById('as_premMax').value = '0';
+  w.runAdvSearch();
+  assert.deepStrictEqual(w.eval('_advSearchResults.map(function(c){return c._id;}).join()'), '1');
+});
+
+test('re-review: incomes with no saved total get a total on open; a saved total is kept', () => {
+  const w = loadApp(); resetStorage(w); shell(w);
+  stub(w, { restoreCounty: () => {}, wireCopyableFields: () => {} });
+  w.setFormData({ f_primaryIncome: '$30,000.00', f_spouseIncome: '$10,000.00', f_totalIncome: '' });
+  assert.strictEqual(w.document.getElementById('f_totalIncome').value, '$40,000');
+  w.setFormData({ f_primaryIncome: '$30,000.00', f_totalIncome: '$45,000' });
+  assert.strictEqual(w.document.getElementById('f_totalIncome').value, '$45,000');
+});
+
+test('re-review: a deleted task leaves the client\'s own task list too', async () => {
+  const w = loadApp(); resetStorage(w);
+  const redrawn = [];
+  stub(w, { deleteTaskAPI: () => Promise.resolve(), renderTodos: () => {}, _rerenderClientTodos: (t) => redrawn.push(t.id) });
+  w.eval("_todos=[{id:5,dbId:5,task:'Zz call',done:true,clientId:'7'}];");
+  w.deleteTodo(5); confirmOk(w); await tick(); await tick();
+  w.eval("_todos=[{id:6,dbId:6,task:'Zz call',done:true,clientId:'7'}];");
+  w.clearCompletedTodos(); confirmOk(w); await tick(); await tick();
+  assert.deepStrictEqual(redrawn, [5, 6]);
+});
+
+test('re-review: a dose range is kept whole and flagged; the flag shows on the overview and the printout', () => {
+  const w = loadApp(); resetStorage(w);
+  const m = w.parseMedLine('Metoprolol 0.5-1 mg twice');
+  assert.strictEqual(m.mg, '0.5-1mg'); assert.match(m.check, /range/);
+  assert.match(w.parseMedLine('Aspirin 1/2 81 mg').check || '', /Check the strength/);
+  assert.strictEqual(w.parseMedLine('Vitamin D3 5000 IU').check, undefined);
+  const row = { id: 7, first_name: 'Zzann', last_name: 'Zztest', medications_json: JSON.stringify([{ name: 'Zzmed', mg: '30mg', frequency: 'twice', check: 'Strength had no unit: mg assumed' }]), plans: [], members: [], past_plans: [] };
+  assert.match(w.buildPrintHtml(row), /check: Strength had no unit/);
+  if (!w.document.getElementById('viewRecord')) w.document.body.insertAdjacentHTML('beforeend', '<div id="viewRecord"></div>');
+  stub(w, { loadClientDocs: () => {}, loadClientAudit: () => {}, renderClientTodos: () => {} });
+  try { w.renderRecordView(row); } catch (e) { /* later page wiring needs the full page; the text is already in */ }
+  assert.match(w.document.getElementById('viewRecord').textContent, /check: Strength had no unit/);
+});
+
+test('re-review: Advanced Search no longer offers payment number boxes', () => {
+  const html = require('fs').readFileSync(require('path').join(__dirname, '..', 'index.html'), 'utf8');
+  for (const k of ['routing', 'account', 'cardNumber', 'cardExp']) assert.ok(!html.includes('id="rpt_' + k + '"'), k);
+});
