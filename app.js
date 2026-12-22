@@ -741,7 +741,9 @@ function showView(v){
   }
   _doShowView(v);
 }
+var _viewSeq=0;
 function _doShowView(v){
+  _viewSeq++;
   VIEWS.forEach(function(id){document.getElementById(id).style.display='none';});
   document.querySelectorAll('.nav-btn').forEach(function(b){b.classList.remove('active');});
   var map={dashboard:'viewDashboard',clients:'viewClients',new:'viewNew',form_edit:'viewForm',record:'viewRecord',import:'viewImport',reports:'viewReports',carriers:'viewCarriers',advSearch:'viewAdvSearch',todo:'viewTodo',settings:'viewSettings',recent:'viewRecent'};
@@ -1719,7 +1721,6 @@ var _ANCIL_MAP=[['carrier','carrier'],['plan_name','planName'],['premium','premi
   ['prev_carrier','prevCarrier'],['prev_member_num','prevMemberNum']];
 var _PLAN_KEEP=['carrier','plan_name','coverage_type','plan_type','metal_level','prev_carrier','prev_member_num',
   'deductible','moop','total_premium','subsidy','premium','pay_date','effective_date','plan_year','waive_dental'];
-function _isoDay(v){v=String(v==null?'':v);return /^\d{4}-\d{2}-\d{2}/.test(v)?v.slice(0,10):'';}
 // Same rule as the server: blank = null, a number = the amount, anything else = undefined (refused).
 function _moneyVal(v){
   if(v==null||String(v).trim()==='')return null;
@@ -3208,6 +3209,7 @@ function addOtherIncomeRow(data){
 }
 function removeOtherIncomeRow(btn){
   var row=btn.closest('.oi-row');if(row)row.remove();
+  markFormDirty();
   updateOtherIncomeAddBtn();
   calcTotalIncome();
 }
@@ -4470,7 +4472,7 @@ function _fullAppData(row,m,data){
   // The form has no carrier box: take it from the start of the plan name when it names a carrier on file.
   if(!String(data.f_planCarrier||'').trim()&&data.f_planName){
     var pn=_carrierKey(data.f_planName),best='';
-    (carriers||[]).forEach(function(c){var k=_carrierKey(c&&c.name);if(k&&(pn===k||pn.indexOf(k+' ')===0)&&k.length>_carrierKey(best).length)best=c.name;});
+    (m._pdf?carriers:(_importCarrierSnap||carriers)||[]).forEach(function(c){var k=_carrierKey(c&&c.name);if(k&&(pn===k||pn.indexOf(k+' ')===0)&&k.length>_carrierKey(best).length)best=c.name;});
     if(best)data.f_planCarrier=best;
   }
   return data;
@@ -4550,8 +4552,12 @@ function downloadImportTemplate(){
   var wb=X.utils.book_new();X.utils.book_append_sheet(wb,ws,'Clients');
   X.writeFile(wb,'health-crm-import-template.xlsx');
 }
+// The carrier list as it was when the file was loaded: the import guesses carriers from it, and a retry must
+// send exactly the same rows to be recognised.
+var _importCarrierSnap=null;
 function handleCSV(event){
   var file=event.target.files[0];if(!file)return;
+  _importCarrierSnap=JSON.parse(JSON.stringify(carriers||[]));
   // Cleared so choosing the same file again, once fixed, still triggers a read.
   try{event.target.value='';}catch(e){}
   var probBox=document.getElementById('csvFileProblems');
@@ -4776,7 +4782,7 @@ function _appPdfRow(f){
 }
 // Every import column, by its exact name (the PDF's row has no other kind).
 function _appPdfMapping(){
-  var m={_app:_FULL_APP_MARK};
+  var m={_app:_FULL_APP_MARK,_pdf:true};
   CRM_IMPORT_FIELDS.concat(CRM_FULL_APP_FIELDS).forEach(function(f){m[f.key]=f.label;});
   return m;
 }
@@ -4816,6 +4822,7 @@ function newClientFromPdf(event){
   try{if(input)input.value='';}catch(e){}
   if(!file)return;
   if(file.size>25*1024*1024){toast('That file is too large to be an application PDF.','error');return;}
+  var gen=_sessionGen,view=_viewSeq;
   var reader=new FileReader();
   reader.onerror=function(){toast('Could not read that file.','error');};
   reader.onload=function(e){
@@ -4827,6 +4834,9 @@ function newClientFromPdf(event){
         toast('No application answers could be read from that PDF. It may be a scan or a flattened copy: type this client in instead.','error',12000);
         return;
       }
+      if(gen!==_sessionGen)return;
+      // Moved to another screen (maybe another client's form) while it was read: fill nothing.
+      if(view!==_viewSeq){toast('Nothing was filled: you left the New Application page while the PDF was being read. Pick it again.','error',10000);return;}
       _fillNewClientFromRow(row,file.name);
     },function(err){
       toast('Could not read that PDF ('+((err&&err.message)||'unknown problem')+'). Type this client in instead.','error',12000);
@@ -5478,6 +5488,8 @@ function saveTodo(){
 }
 
 // ===================== ADVANCED SEARCH - add create date filter =====================
+// Stored dates come as 2026-01-15 or 01/15/2026; compared as dates. A client with no date is outside any range.
+function _inDateRange(v,from,to){var d=_isoDay(v);if(!d)return false;return !(from&&d<from)&&!(to&&d>to);}
 function runAdvSearch(){
   var fn=(document.getElementById('as_firstName').value||'').toLowerCase().trim();
   var ln=(document.getElementById('as_lastName').value||'').toLowerCase().trim();
@@ -5536,14 +5548,10 @@ function runAdvSearch(){
     if(medicaid==='yes'&&!hasMedicaid(c))return false;
     if(medicaid==='no'&&hasMedicaid(c))return false;
     if(premMin>0||premMax<Infinity){var prem=parseFloat((c.f_premium||'').replace(/[^0-9.]/g,''))||0;if(prem<premMin||prem>premMax)return false;}
-    if(dobStart&&c.f_dob&&c.f_dob<dobStart)return false;
-    if(dobEnd&&c.f_dob&&c.f_dob>dobEnd)return false;
-    if(effStart&&c.f_healthEffective&&c.f_healthEffective<effStart)return false;
-    if(effEnd&&c.f_healthEffective&&c.f_healthEffective>effEnd)return false;
-    if(leadStart&&c.f_leadDate&&c.f_leadDate<leadStart)return false;
-    if(leadEnd&&c.f_leadDate&&c.f_leadDate>leadEnd)return false;
-    if(createStart&&c.f_date&&c.f_date<createStart)return false;
-    if(createEnd&&c.f_date&&c.f_date>createEnd)return false;
+    if((dobStart||dobEnd)&&!_inDateRange(c.f_dob,dobStart,dobEnd))return false;
+    if((effStart||effEnd)&&!_inDateRange(c.f_healthEffective,effStart,effEnd))return false;
+    if((leadStart||leadEnd)&&!_inDateRange(c.f_leadDate,leadStart,leadEnd))return false;
+    if((createStart||createEnd)&&!_inDateRange(c.f_date,createStart,createEnd))return false;
     if(ageGroup){
       var age=calcClientAge(c);if(age===null)return false;
       if(ageGroup==='turning65'&&!turnsThisYear(c.f_dob,65))return false;
@@ -5724,6 +5732,7 @@ function uploadClientDoc(clientId){
       .then(function(r){
         if(r.ok)return r.json().catch(function(){return null;}).then(function(b){
           var u=b&&b.uploaded&&b.uploaded[0];
+          _carryClientVersion(clientId,b&&b.client_version);
           return {ok:true,name:file.name,existing:!!(u&&u.existing)};
         });
         return r.json().catch(function(){return null;}).then(function(b){
@@ -5773,6 +5782,16 @@ function openClientDoc(clientId,name){
     })
     .catch(function(err){if(w)try{w.close();}catch(e){}toast('Could not open the file: '+((err&&err.message)||'try again'),'error');});
 }
+// Attaching or removing the application PDF moves the client's version (the "has a PDF" flag). The server
+// says from what to what; a copy still at the old version moves with it, so the agent's own next save
+// isn't mistaken for someone else's edit. A copy at any other version is left to the usual check.
+function _carryClientVersion(clientId,cv){
+  if(!cv||!cv.from||!cv.to)return;
+  var same=function(a,b){return String(a||'').toUpperCase()===String(b||'').toUpperCase();};
+  if(_rowVersion&&same(_rowVersion,cv.from)&&stillOnRecord(clientId))_rowVersion=cv.to;
+  var c=clients.find(function(x){return String(x._id)===String(clientId);});
+  if(c&&same(c.f_rowVersion,cv.from))c.f_rowVersion=cv.to;
+}
 function deleteClientDoc(clientId,encodedName){
   showConfirm('Delete this document?',function(){
     // Send the name in the body, not the query string: filenames often embed a patient's name, and URLs
@@ -5780,9 +5799,10 @@ function deleteClientDoc(clientId,encodedName){
     fetch(API_BASE+'/documents?clientType=health&clientId='+clientId,
       {method:'DELETE',headers:apiHeaders(),body:JSON.stringify({name:decodeURIComponent(encodedName)})})
     .then(_apiOk)
+    .then(function(r){return r.json().catch(function(){return null;});})
     // Only refresh on success. Refreshing either way made a refused delete look like one that
     // worked and simply left the file in place.
-    .then(function(){loadClientDocs(clientId);})
+    .then(function(b){_carryClientVersion(clientId,b&&b.client_version);loadClientDocs(clientId);})
     .catch(function(e){toast('Delete failed: '+((e&&e.message)||e)+' — the document is still there.','error',10000);});
   },{title:'Delete Document',okText:'Delete'});
 }
