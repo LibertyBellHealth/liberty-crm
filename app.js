@@ -635,6 +635,7 @@ function dbRowToClient(row){
   // The client list's household summary (names, relation, birthday) and whether a bank account is on file.
   if(Array.isArray(row.household))c.household=row.household;
   if(row.has_bank!==undefined)c.f_hasBank=!!row.has_bank;
+  if(row.consent_count!==undefined)c.f_consentCount=Number(row.consent_count)||0;
   if(Array.isArray(row.plans))c.plans=row.plans;
   if(row.source_id)c.f_sourceId=row.source_id;
   // The "Application complete" tracker, where the server has it (Round E).
@@ -1841,7 +1842,8 @@ function _recordsFromRow(row){
   return {health:health,others:others,past:Array.isArray(row.past_plans)?row.past_plans:[],members:row.members,
     formMembers:row.members.map(function(m){return {firstName:m.first_name||'',mi:m.middle_initial||'',lastName:m.last_name||'',
       relation:m.relation||'',married:m.married||'',gender:m.gender||'',tobacco:m.tobacco||'',height:m.height||'',weight:m.weight||'',
-      dob:_isoDay(m.dob),ssn:m.ssn||'',insured:m.insured||''};}),
+      dob:_isoDay(m.dob),ssn:m.ssn||'',insured:m.insured||'',hasMedicare:!!m.has_medicare,medicareNum:m.medicare_num||'',
+      medicareA:_isoDay(m.medicare_a_eff),medicareB:_isoDay(m.medicare_b_eff)};}),
     formAncil:others.map(function(p){return {type:p.line||'Other',carrier:p.carrier||_typedVal(p,'carrier'),planName:p.plan_name||_typedVal(p,'plan_name'),
       premium:p.premium!=null?_moneyText(p.premium):_typedVal(p,'premium'),payDate:_isoDay(p.pay_date),effective:_isoDay(p.effective_date),
       waiveDental:!!p.waive_dental,prevCarrier:p.prev_carrier||'',prevMemberNum:p.prev_member_num||''};})};
@@ -1943,6 +1945,10 @@ function _attachRecords(rec){
     if(m.member_id){row.dataset.memberId=m.member_id;row.dataset.mkey='id:'+m.member_id;}
     else{var ix=m.index!=null?m.index:i;row.dataset.memberIndex=ix;row.dataset.mkey='ref:idx'+ix;}
     row.dataset.ssnLoaded=m.ssn||'';
+    if(m.medicare_unreadable){
+      row.dataset.medicareUnreadable='1';
+      var mn=row.querySelector('[data-field="medicareNum"]');if(mn)mn.placeholder='On file, could not be read';
+    }
     // A date box can't show a DOB kept as typed ("TBD"); Save sends it back unchanged while the box is blank.
     if(m.dob&&!_isoDay(m.dob)){row.dataset.dobText=m.dob;var d=row.querySelector('[data-field="dob"]');if(d)d.title='Kept as typed: '+m.dob;}
   });
@@ -2067,6 +2073,12 @@ function _collectRecords(){
     var o={first_name:m.firstName||'',middle_initial:m.mi||'',last_name:m.lastName||'',relation:m.relation||'',married:m.married||'',
       gender:m.gender||'',tobacco:m.tobacco||'',height:m.height||'',weight:m.weight||'',insured:m.insured||''};
     o.dob=m.dob||row.dataset.dobText||'';
+    var med=row.querySelector('[data-medicare-toggle]');
+    if(med){
+      o.has_medicare=med.checked;o.medicare_a_eff=m.medicareA||'';o.medicare_b_eff=m.medicareB||'';
+      // A number the server couldn't read shows blank: leaving it blank must not erase it.
+      if(m.medicareNum||row.dataset.medicareUnreadable!=='1'||!med.checked)o.medicare_num=m.medicareNum||'';
+    }
     // An SSN left as loaded is sent blank, which keeps the stored one (and isn't logged as an edit).
     var typed=String(m.ssn||'');
     o.ssn=typed.replace(/\D/g,'')===String(row.dataset.ssnLoaded||'').replace(/\D/g,'')?'':typed;
@@ -2256,7 +2268,8 @@ function moveMemberToOwn(row){
     if(!stillOnRef(ref))return;
     var g=function(f){var e=row.querySelector('[data-field="'+f+'"]');return e?e.value:'';};
     var person={firstName:g('firstName'),mi:g('mi'),lastName:g('lastName'),gender:g('gender'),tobacco:g('tobacco'),marital:g('married'),
-      height:g('height'),weight:g('weight'),dob:g('dob'),insured:g('insured')};
+      height:g('height'),weight:g('weight'),dob:g('dob'),insured:g('insured'),medicareNum:g('medicareNum'),medicareA:g('medicareA'),medicareB:g('medicareB')};
+    var medBox=row.querySelector('[data-medicare-toggle]'),hasMed=!!(medBox&&medBox.checked);
     var kept={};_MOVE_KEEP.forEach(function(f){var e=document.getElementById('f_'+f);kept[f]=e?e.value:'';});
     var diff=document.getElementById('f_diffMailing'),at=document.getElementById('f_addressType'),rb=document.getElementById('f_referredBy');
     var extra={diff:diff?diff.checked:false,at:at?at.value:'',rb:rb?rb.value:''};
@@ -2266,6 +2279,7 @@ function moveMemberToOwn(row){
     startNewApp('health');
     try{history.replaceState(null,'','#');}catch(e){}
     Object.keys(person).forEach(function(k){var e=document.getElementById('f_'+k);if(!e)return;if(e.tagName==='SELECT')_setSelectValue(e,person[k]);else e.value=person[k]||'';});
+    var mc=document.getElementById('f_hasMedicare');if(mc&&hasMed){mc.checked=true;toggleMedicare();}
     _MOVE_KEEP.forEach(function(f){
       var e=document.getElementById('f_'+f);if(!e||!kept[f])return;
       if(e.tagName==='SELECT'){
@@ -2476,6 +2490,86 @@ document.addEventListener('click',function(e){
   if(pc){e.preventDefault();recordPlanChange(pc.getAttribute('data-plan-change'),pc.getAttribute('data-plan-line'));}
 });
 
+// ── Consent (Round O): where each signed consent is kept. HealthSherpa holds the signed copy. ──────
+var CONSENT_KINDS={Marketplace:'Marketplace consent',Medicare:'Medicare Scope of Appointment'};
+var CONSENT_PLACES=['HealthSherpa','HealthSherpa Medicare','Client files','Other'];
+function _personName(m){return [m.first_name,m.last_name].map(_rvText).filter(Boolean).join(' ');}
+function _rvConsents(row){
+  if(row.consents_error)return '<p class="rv-none">'+escHtml(row.consents_error)+'</p>';
+  var today=_todayLocal(),self=_personName(row)||'Client';
+  var people=[['',self]].concat((row.members||[]).filter(function(m){return m.member_id;}).map(function(m){return [m.member_id,_personName(m)||'Household member'];}));
+  var opts=function(list){return list.map(function(x){return '<option value="'+escHtml(x[0])+'">'+escHtml(x[1])+'</option>';}).join('');};
+  return '<form class="cl-add" data-consent-add>'+
+      '<select name="member_id" aria-label="Who">'+opts(people)+'</select>'+
+      '<select name="kind" aria-label="Type">'+opts(Object.keys(CONSENT_KINDS).map(function(k){return [k,CONSENT_KINDS[k]];}))+'</select>'+
+      '<input type="date" name="consent_date" max="'+today+'" aria-label="Date signed" title="Date signed">'+
+      '<select name="stored_in" aria-label="Where it is kept">'+opts(CONSENT_PLACES.map(function(p){return [p,'Kept in: '+p];}))+'</select>'+
+      '<input name="note" maxlength="500" placeholder="Note (optional)" aria-label="Note">'+
+      '<button type="submit" class="btn btn-blue">Add</button></form>'+
+    '<ul class="rv-list cl-list">'+row.consents.map(function(x){
+      return '<li><b>'+escHtml(CONSENT_KINDS[x.kind]||x.kind)+'</b> · signed '+escHtml(_rvDate(x.consent_date))+' · '+escHtml(x.member_id?(_rvText(x.member_name)||'Household member'):self)+
+        ' · kept in '+escHtml(x.stored_in)+(x.note?'<div class="cl-note">'+escHtml(x.note)+'</div>':'')+
+        '<button type="button" class="link-btn cl-remove" data-consent-remove="'+escHtml(x.consent_id)+'">Remove</button></li>';
+    }).join('')+'</ul>'+(row.consents.length?'':'<p class="rv-none">No consent on file.</p>');
+}
+// After an add or remove: the section again, and the count the dashboard uses.
+function _consentsChanged(row,id,by){
+  var sec=document.getElementById('rv-consents');if(sec)sec.innerHTML=_rvConsents(row);
+  _consentCount(id,by);
+}
+function _consentCount(id,by){
+  (clients||[]).forEach(function(c){if(String(c._id)===String(id)&&c.f_consentCount!==undefined)c.f_consentCount=Math.max(0,c.f_consentCount+by);});
+}
+function _consentPost(id,path,body){
+  return fetch(API_BASE+'/health-clients/'+encodeURIComponent(id)+'/consents'+path,{method:'POST',headers:apiHeaders(),body:body?JSON.stringify(body):undefined})
+    .then(function(r){return r.json().catch(function(){return {};}).then(function(b){if(!r.ok)throw new Error(b.error||('HTTP '+r.status));return b;});});
+}
+function addConsent(form){
+  if(editingId==null||!_recordViewRow||form.dataset.busy)return;
+  var id=editingId,ref=recordRef(),row=_recordViewRow;
+  var v=function(n){return form.querySelector('[name="'+n+'"]').value.trim();};
+  var body={kind:v('kind'),consent_date:v('consent_date'),stored_in:v('stored_in'),note:v('note')||null,member_id:v('member_id')?+v('member_id'):null};
+  if(!body.consent_date){toast('Enter the date it was signed.','info');form.querySelector('[name="consent_date"]').focus();return;}
+  if(body.stored_in==='Other'&&!body.note){toast('Say where it is kept in the note.','info');form.querySelector('[name="note"]').focus();return;}
+  form.dataset.busy='1';
+  var lock=function(on){Array.prototype.forEach.call(form.querySelectorAll('input,select,button'),function(x){x.disabled=on;});};
+  lock(true);
+  _consentPost(id,'',body).then(function(b){
+    delete form.dataset.busy;lock(false);
+    var who=(row.members||[]).filter(function(m){return m.member_id===body.member_id;})[0];
+    row.consents.push(Object.assign({consent_id:b.consent_id,member_name:who?_personName(who):''},body));
+    row.consents.sort(function(a,c){return a.consent_date<c.consent_date?1:a.consent_date>c.consent_date?-1:c.consent_id-a.consent_id;});
+    // Saved even if another client was opened meanwhile: the dashboard count still changes, this page doesn't.
+    if(stillOnRef(ref)&&_recordViewRow===row){_consentsChanged(row,id,1);toast('Consent recorded.','success',2000);}
+    else _consentCount(id,1);
+  }).catch(function(err){delete form.dataset.busy;lock(false);toast('Not added: '+((err&&err.message)||'try again'),'error');});
+}
+function removeConsent(consentId){
+  if(editingId==null||!_recordViewRow)return;
+  var id=editingId,ref=recordRef(),row=_recordViewRow;
+  showConfirm('Remove this consent from the record? The signed copy is not touched, and the removal is kept in the history.',function(){
+    if(!stillOnRef(ref)||_recordViewRow!==row)return;
+    _consentPost(id,'/'+encodeURIComponent(consentId)+'/remove').then(function(){
+      row.consents=row.consents.filter(function(x){return String(x.consent_id)!==String(consentId);});
+      if(stillOnRef(ref)&&_recordViewRow===row)_consentsChanged(row,id,-1);else _consentCount(id,-1);
+    }).catch(function(err){toast('Not removed: '+((err&&err.message)||'try again'),'error');});
+  },{title:'Remove consent',okText:'Remove'});
+}
+document.addEventListener('submit',function(e){
+  var f=e.target&&e.target.closest&&e.target.closest('[data-consent-add]');
+  if(f){e.preventDefault();addConsent(f);}
+});
+// The usual place for each type, until another one is picked.
+document.addEventListener('change',function(e){
+  var t=e.target,f=t&&t.name==='kind'&&t.closest&&t.closest('[data-consent-add]');if(!f)return;
+  var place=f.querySelector('[name="stored_in"]');
+  if(/^HealthSherpa/.test(place.value))place.value=t.value==='Medicare'?'HealthSherpa Medicare':'HealthSherpa';
+});
+document.addEventListener('click',function(e){
+  var rm=e.target&&e.target.closest&&e.target.closest('[data-consent-remove]');
+  if(rm){e.preventDefault();removeConsent(rm.getAttribute('data-consent-remove'));}
+});
+
 // ── Dashboard (Phase 4, slice 1) ──────────────────────────────────────────────────────────────────
 // Every count is the length of the list it opens: both come from dashboardGroups, so they can't disagree.
 var _DASH_CLIENT_STATUSES=['Active','Pending'];
@@ -2525,6 +2619,9 @@ function dashboardGroups(today){
     {key:'needs',label:'Needs information',tone:'warn',items:needs},
     _appTrackSupported?{key:'appfinish',label:'Applications to finish',tone:'warn',items:current.filter(function(c){return c.f_appState==='needs_completion';}).map(function(c){
       return {clientId:c._id,name:_dashName(c),detail:c.f_appPdfAt?'PDF attached':'no PDF yet'};})}:null,
+    // Only where the server sends the count.
+    (clients||[]).some(function(c){return c.f_consentCount!==undefined;})?{key:'consent',label:'No consent on file',tone:'warn',items:current.filter(function(c){return c.f_consentCount===0;}).map(function(c){
+      return {clientId:c._id,name:_dashName(c),detail:'no Marketplace consent or Scope of Appointment recorded'};})}:null,
     {key:'renew',label:'Not renewed',tone:'info',items:current.filter(function(c){return c.f_renewed==='Not Renewed';}).map(function(c){
       return {clientId:c._id,name:_dashName(c),detail:[_rvText(c.f_planCarrier),_rvText(c.f_planName)].filter(Boolean).join(' · ')||'no health plan on file'};})},
     {key:'turn26',label:'Turning 26 in '+yr,tone:'info',items:milestone(26)},
@@ -2644,6 +2741,10 @@ function buildPrintHtml(row){
     _prRow('Total premium',_rvMoney(health.total_premium)),_prRow('Subsidy',_rvMoney(health.subsidy)),_prRow('Premium (client)',_rvMoney(health.premium))])));
   if(c.f_medicareNum||c.f_medicaid)p1.push(_prSection('Medicare / Medicaid',_prTable([_prRow('Medicare #',c.f_medicareNum),
     _prRow('Part A',_rvDate(c.f_medicareA)),_prRow('Part B',_rvDate(c.f_medicareB)),_prRow('Medicaid #',c.f_medicaid)])));
+  var onMedicare=(row.members||[]).filter(function(m){return m.has_medicare;});
+  if(onMedicare.length)p1.push(_prSection('Household Medicare','<table class="pr-list"><tr><th>Name</th><th>Medicare #</th><th>Part A</th><th>Part B</th></tr>'+onMedicare.map(function(m){
+    return '<tr>'+[_personName(m),m.medicare_num,_rvDate(m.medicare_a_eff),_rvDate(m.medicare_b_eff)].map(function(v){return '<td>'+escHtml(_rvText(v))+'</td>';}).join('')+'</tr>';
+  }).join('')+'</table>'));
   p1.push(_prSection('Other plans',others.length?'<table class="pr-list"><tr><th>Plan</th><th>Carrier</th><th>Name</th><th>Premium</th></tr>'+others.map(function(p){
     return '<tr><td>'+escHtml(_rvText(p.line))+'</td><td>'+escHtml(_rvText(p.carrier))+'</td><td>'+escHtml(_rvText(p.plan_name))+'</td><td>'+escHtml(_rvMoney(p.premium))+'</td></tr>';
   }).join('')+'</table>':'<p>None.</p>'));
@@ -2826,7 +2927,7 @@ function _rvSection(id,title,inner){
 function _rvGrid(fields){return '<div class="rv-grid">'+fields.join('')+'</div>';}
 
 var RV_SECTIONS=[['lead','Lead'],['coverage','Coverage'],['household','Household'],['contact','Address & contact'],
-  ['payment','Payment'],['dates','Agent & dates'],['income','Income'],['doctors','Doctors & medications'],['notes','Notes'],['tasks','Tasks'],['files','Documents']];
+  ['payment','Payment'],['dates','Agent & dates'],['income','Income'],['doctors','Doctors & medications'],['notes','Notes'],['consent','Consent'],['tasks','Tasks'],['files','Documents']];
 
 function _dentalWaivedOnly(c,plans){return !!c.f_waiveDental&&!plans.some(function(p){return p.line==='Dental';});}
 function renderRecordView(row){
@@ -2871,6 +2972,11 @@ function renderRecordView(row){
       _rvField('Medicare #',c.f_medicareNum),_rvField('Part A effective',_rvDate(c.f_medicareA)),_rvField('Part B effective',_rvDate(c.f_medicareB)),
       _rvField('Medicaid #',c.f_medicaid),_rvField('Medicaid effective',_rvDate(c.f_medicaidEff))]));
   }
+  (row.members||[]).filter(function(m){return m.has_medicare;}).forEach(function(m){
+    cov.push('<h4 class="rv-sub-title">Medicare: '+escHtml(_personName(m)||'household member')+'</h4>'+
+      (m.medicare_unreadable?'<div class="rv-warn">This Medicare number is on file but could not be read. It is still stored.</div>':'')+
+      _rvGrid([_rvField('Medicare #',m.medicare_num),_rvField('Part A effective',_rvDate(m.medicare_a_eff)),_rvField('Part B effective',_rvDate(m.medicare_b_eff))]));
+  });
   cov.push('<h4 class="rv-sub-title">Other plans</h4>');
   cov.push(others.length?others.map(function(p){return _rvPlan(p,false,po);}).join(''):'<p class="rv-none">None.</p>');
   // Waived on the application PDF, with no Dental line to show it on.
@@ -2943,6 +3049,7 @@ function renderRecordView(row){
   var notes=clientNotesText(c);
   out.push(_rvSection('notes','Notes',(notes.trim()?'<div class="rv-notes">'+escHtml(notes)+'</div>':'<p class="rv-none">No notes.</p>')+
     '<div id="rv-contact-log">'+_rvContactLog(row)+'</div>'));
+  if(Array.isArray(row.consents)||row.consents_error)out.push(_rvSection('consent','Consent','<div id="rv-consents">'+_rvConsents(row)+'</div>'));
   out.push(_rvSection('tasks','Tasks','<div id="rv-tasks-list"></div>'));
   out.push('<section class="rv-section" id="rv-files"><div class="form-section" id="clientDocsSection"></div><div class="form-section" id="clientAuditSection"></div></section>');
   out.push('</div>');
@@ -2957,7 +3064,8 @@ function renderRecordView(row){
 // One plan line. Health shows the full set; other lines show what the application asks for.
 // Each member's earlier values, newest first. The SSN itself is never kept, only that it changed.
 var _RV_MEMBER_LABELS={first_name:'First name',middle_initial:'MI',last_name:'Last name',relation:'Relation',dob:'DOB',dob_text:'DOB',gender:'Gender',
-  married:'Married',tobacco:'Tobacco',height:'Height',weight:'Weight',insured:'Insured'};
+  married:'Married',tobacco:'Tobacco',height:'Height',weight:'Weight',insured:'Insured',
+  has_medicare:'Medicare',medicare_a_eff:'Medicare Part A',medicare_b_eff:'Medicare Part B'};
 // removed: people who left the household (names, when, by whom, their past changes; never an SSN).
 function _rvMemberHistory(members,removed){
   var items=[];
@@ -2972,7 +3080,8 @@ function _rvMemberHistory(members,removed){
       var pv=h.previous||{},was=[];
       Object.keys(pv).forEach(function(k){
         if(k==='ssn_changed'){if(pv[k])was.push('SSN changed');return;}
-        var v=k==='dob'?_rvDate(String(pv[k]||'').slice(0,10)):_rvText(pv[k]);
+        if(k==='medicare_num_changed'){if(pv[k])was.push('Medicare number changed');return;}
+        var v=k==='dob'||k==='medicare_a_eff'||k==='medicare_b_eff'?_rvDate(String(pv[k]||'').slice(0,10)):_rvText(pv[k]);
         was.push((_RV_MEMBER_LABELS[k]||k.replace(/_/g,' '))+' was '+(v||'blank'));
       });
       items.push('<li><b>'+escHtml(_rvStamp(h.changed_at))+'</b>'+(h.changed_by?' · '+escHtml(h.changed_by):'')+' · '+escHtml(nm)+': '+escHtml(was.join('; ')||'saved')+'</li>');
@@ -4062,6 +4171,30 @@ function fetchCountiesForPlaces(places,prefix,saved,forRef,zip){
   });
 }
 
+// Medicare for a household member, on its own line under the row: a tick box, and the details once ticked.
+function _memberMedicareHtml(d){
+  d=d||{};
+  var on=!!(d.hasMedicare||d.medicareNum);
+  return '<div class="member-medicare"><label class="member-medicare-tick"><input type="checkbox" data-medicare-toggle'+(on?' checked':'')+'> Medicare</label>'+
+    '<div class="member-medicare-fields"'+(on?'':' hidden')+'>'+
+    '<div class="field"><label>Medicare #</label><input data-field="medicareNum" value="'+escHtml(d.medicareNum||'')+'" oninput="formatMedicare(this)" maxlength="13" placeholder="1EG4-TE5-MK72"></div>'+
+    '<div class="field"><label>Part A Effective</label><input type="date" data-field="medicareA" value="'+escHtml(d.medicareA||'')+'"></div>'+
+    '<div class="field"><label>Part B Effective</label><input type="date" data-field="medicareB" value="'+escHtml(d.medicareB||'')+'"></div></div></div>';
+}
+function _toggleMemberMedicare(cb){
+  var row=cb.closest('.member-row-data'),box=row.querySelector('.member-medicare-fields');
+  var ins=Array.prototype.slice.call(box.querySelectorAll('input'));
+  if(!cb.checked&&(ins.some(function(i){return i.value;})||row.dataset.medicareUnreadable==='1')){
+    showConfirm('Remove the Medicare details for '+_memberFullName(row)+' too?',function(){
+      ins.forEach(function(i){i.value='';});box.hidden=true;markFormDirty();
+    },{title:'No Medicare?',okText:'Remove the details',danger:false,onCancel:function(){cb.checked=true;}});
+    return;
+  }
+  box.hidden=!cb.checked;
+}
+document.addEventListener('change',function(e){
+  if(e.target&&e.target.hasAttribute&&e.target.hasAttribute('data-medicare-toggle'))_toggleMemberMedicare(e.target);
+});
 function addMemberRow(data){
   var uid='m'+Date.now()+Math.floor(Math.random()*1000);
   var div=document.createElement('div');div.className='member-row-data member-row-compact';
@@ -4078,7 +4211,7 @@ function addMemberRow(data){
     '<div class="field"><label>Age</label><input data-field="age" id="'+uid+'_age" readonly style="background:#f9f9f9;" value="'+escHtml(data&&(ageFromDob(data.dob)!==null?ageFromDob(data.dob):data.age)||'')+'"></div>'+
     '<div class="field"><label>SSN <button type="button" class="secret-show" data-show="'+uid+'_ssn">Show</button></label><input data-field="ssn" id="'+uid+'_ssn" type="password" placeholder="XXX-XX-XXXX" value="'+escHtml(data&&data.ssn||'')+'" oninput="formatSSN(this)" onfocus="focusReveal(this)" onblur="blurReveal(this)" maxlength="11"></div>'+
     mkSel('Insured','insured',['','Yes','No','CHIP'],data)+
-    _memberMenuHtml();
+    _memberMenuHtml()+_memberMedicareHtml(data);
   if(_formRecords)div.dataset.mkey='ref:new'+(++_memberRefSeq);
   document.getElementById('membersContainer').appendChild(div);
   updateMemberCount();
