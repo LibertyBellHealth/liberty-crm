@@ -547,3 +547,6 @@ body{font-family:Arial,sans-serif;font-size:14px;background:#f4f6f9;color:#222;}
 
 /* After sign-out, nothing of the last screen stays visible while the sign-out page loads. */
 body.signed-out .sidebar,body.signed-out .main,body.signed-out .modal-backdrop{visibility:hidden;}
+
+/* A value read from pasted text that the agent should check (Round J). */
+.needs-check{border-color:#d9822b !important;background:#fff7ec;}

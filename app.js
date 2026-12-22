@@ -907,9 +907,15 @@ function parseDiscoveryText(text){
     else if(normLabel==='weight')mapField='weight';
     if(!mapField)continue;
     // Normalize DOB to yyyy-mm-dd; normalize M/F to M or F
-    if(mapField==='dob')val=parseDateStr(val);
+    if(mapField==='dob')val=parseDateStr(val,true);
     if(mapField==='gender'){var g=val.toUpperCase().charAt(0);val=(g==='M'||g==='F')?g:'';if(!val)continue;}
-    if(mapField==='tobacco'){var t=val.toLowerCase();val=/^y|1|smok/.test(t)?'Yes':(/^n|0/.test(t)?'No':'');if(!val)continue;}
+    if(mapField==='tobacco'){
+      // Only a clear answer becomes Yes/No; anything else (quit, vaping, "non-smoker") stays blank and is kept
+      // word for word in the notes for the agent to check.
+      var tob=_tobaccoAnswer(val);
+      if(!tob){notesExtras.push('Tobacco, check'+(isPrimaryScope?'':' ('+section.replace(/(\d+)$/,' $1')+')')+': '+val);continue;}
+      val=tob;
+    }
 
     if(isPrimaryScope){setPrimary(mapField,val);}
     else if(section==='spouse'){setMember('spouse','Spouse',mapField,val);}
@@ -928,13 +934,25 @@ function parseDiscoveryText(text){
 
   return {data:data,members:memberList,meds:meds,doctors:doctors,notesExtras:notesExtras};
 }
-function parseDateStr(s){
+function _tobaccoAnswer(v){
+  var t=String(v||'').trim().toLowerCase().replace(/[.!]+$/,'');
+  if(/^(yes|y|smoker|current smoker|current tobacco user|tobacco user|smokes)$/.test(t))return 'Yes';
+  if(/^(no|n|never|never smoked|never used tobacco|none)$/.test(t))return 'No';
+  return '';
+}
+// born: a two-digit year is the latest one not in the future (a birthday is never ahead of today).
+function parseDateStr(s,born){
   // Accepts YYYY-MM-DD, MM/DD/YYYY, MM/DD/YY, M-D-YY, etc. Returns YYYY-MM-DD or original.
   if(!s)return s;var t=s.trim();
   var iso=t.match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})$/);
   if(iso)return iso[1]+'-'+String(iso[2]).padStart(2,'0')+'-'+String(iso[3]).padStart(2,'0');
   var us=t.match(/^(\d{1,2})[-\/](\d{1,2})[-\/](\d{2,4})$/);
-  if(us){var y=us[3];if(y.length===2)y=(parseInt(y)>30?'19':'20')+y;return y+'-'+String(us[1]).padStart(2,'0')+'-'+String(us[2]).padStart(2,'0');}
+  if(us){var y=us[3],mo=String(us[1]).padStart(2,'0'),dd=String(us[2]).padStart(2,'0');
+    if(y.length===2){
+      if(born){var now=new Date(),c=now.getFullYear()-now.getFullYear()%100,iso=(c+ +y)+'-'+mo+'-'+dd,today=now.toISOString().slice(0,10);y=String(iso>today?c-100+ +y:c+ +y);}
+      else y=(parseInt(y)>30?'19':'20')+y;
+    }
+    return y+'-'+mo+'-'+dd;}
   return t;
 }
 // Strict date reader for values that land in <input type="date">, which shows (and saves) '' for
@@ -952,7 +970,9 @@ function _isoDate(s){
   if(dt.getUTCFullYear()!==y||dt.getUTCMonth()!==mo-1||dt.getUTCDate()!==d)return null;
   return y+'-'+String(mo).padStart(2,'0')+'-'+String(d).padStart(2,'0');
 }
-function formatPhoneStr(s){var d=(s||'').replace(/\D/g,'').slice(0,10);if(d.length!==10)return s;return '('+d.slice(0,3)+') '+d.slice(3,6)+'-'+d.slice(6);}
+// A leading US country code (1) is dropped, not the last digit.
+function _phoneDigits(v){var d=String(v||'').replace(/\D/g,'');return d.length===11&&d.charAt(0)==='1'?d.slice(1):d;}
+function formatPhoneStr(s){var d=_phoneDigits(s).slice(0,10);if(d.length!==10)return s;return '('+d.slice(0,3)+') '+d.slice(3,6)+'-'+d.slice(6);}
 
 function importDiscoveryPaste(){
   var text=document.getElementById('discoveryPasteInput').value||'';
@@ -993,7 +1013,9 @@ function importDiscoveryPaste(){
     if(parsed.data.f_resZip){try{lookupZip(document.getElementById('f_resZip'),'res',forRef);}catch(e){}}
     markFormDirty();
     updateMemberCount();
-    toast('Imported '+parsed.members.length+' member'+(parsed.members.length===1?'':'s')+' + '+parsed.meds.length+' med'+(parsed.meds.length===1?'':'s')+' + '+parsed.doctors.length+' doctor'+(parsed.doctors.length===1?'':'s'),'success');
+    var chk=parsed.meds.filter(function(m){return m.check;}).length+parsed.notesExtras.filter(function(n){return /^Tobacco, check/.test(n);}).length;
+    toast('Imported '+parsed.members.length+' member'+(parsed.members.length===1?'':'s')+' + '+parsed.meds.length+' med'+(parsed.meds.length===1?'':'s')+' + '+parsed.doctors.length+' doctor'+(parsed.doctors.length===1?'':'s')+
+      (chk?'. '+chk+' answer'+(chk===1?'':'s')+' need checking: medications marked in orange, tobacco answers in the notes.':''),chk?'info':'success',chk?12000:4000);
   },80);
 }
 
@@ -1532,7 +1554,7 @@ function setFormData(data){
   document.getElementById('ancilContainer').innerHTML='';
   if(data.ancilPlans&&data.ancilPlans.length)data.ancilPlans.forEach(function(a){addAncilRow(a);});
   var oiC=document.getElementById('otherIncomeContainer');
-  if(oiC){oiC.innerHTML='';for(var i=1;i<=3;i++){var s=data['f_otherIncome'+i],a=data['f_otherIncomeAmt'+i];if(s||a)addOtherIncomeRow({source:s||'',amount:a||''});}updateOtherIncomeAddBtn();}
+  if(oiC){oiC.innerHTML='';for(var i=1;i<=3;i++){var s=data['f_otherIncome'+i],a=data['f_otherIncomeAmt'+i];if(s||a)addOtherIncomeRow({source:s||'',amount:a||''},true);}updateOtherIncomeAddBtn();}
   // A number on file ticks the box, so it can't sit hidden and be reported as "No".
   var mcChecked=data.f_hasMedicare===true||data.f_hasMedicare==='true'||data.f_hasMedicare==='1'||!!String(data.f_medicareNum||'').trim();
   var mcdChecked=data.f_hasMedicaid===true||data.f_hasMedicaid==='true'||data.f_hasMedicaid==='1'||!!String(data.f_medicaid||'').trim();
@@ -3145,14 +3167,21 @@ function deleteClient(){
   },{title:'Delete Client',okText:'Delete'});
 }
 
-function fmtMoney(el){
-  var v=el.value.replace(/[^0-9.]/g,'');
-  el.value=v;
+// One leading minus (an income loss) and one decimal point; anything else is typed out.
+function _moneyChars(t){
+  var neg=/^\s*-/.test(t),v=String(t||'').replace(/[^0-9.]/g,''),i=v.indexOf('.');
+  if(i!==-1)v=v.slice(0,i+1)+v.slice(i+1).replace(/\./g,'');
+  return (neg?'-':'')+v;
 }
+function fmtMoney(el){el.value=_moneyChars(el.value);}
 function fmtMoneyBlur(el){
-  var v=parseFloat(el.value.replace(/[^0-9.]/g,''));
-  if(!isNaN(v))el.value='$'+v.toFixed(2);
-  else el.value='';
+  var t=String(el.value||'').trim();
+  if(!t){el.value='';return;}
+  // "1.2.3" is not an amount: left as typed and marked, so it is noticed rather than saved as $1.20.
+  if((t.replace(/[^.]/g,'')).length>1){el.classList.add('needs-check');el.title='Not a valid amount';return;}
+  el.classList.remove('needs-check');el.removeAttribute('title');
+  var v=parseFloat(_moneyChars(t));
+  el.value=isNaN(v)?'':(v<0?'-$':'$')+Math.abs(v).toFixed(2);
 }
 // Phone extension: collapsed on load, the toggle shows any stored value. Its own column rather than
 // packed into the phone string, so formatPhone, tel: links and search keep working.
@@ -3187,7 +3216,7 @@ function syncExtVisibility(){
     extLabel(w);
   });
 }
-function formatPhone(el){var v=el.value.replace(/\D/g,'');if(v.length>=10)el.value='('+v.substr(0,3)+') '+v.substr(3,3)+'-'+v.substr(6,4);}
+function formatPhone(el){var v=_phoneDigits(el.value);if(v.length===10)el.value='('+v.substr(0,3)+') '+v.substr(3,3)+'-'+v.substr(6,4);}
 function formatDate(el){var v=el.value.replace(/\D/g,'');if(v.length>4)v=v.substr(0,2)+'/'+v.substr(2,2)+'/'+v.substr(4,4);else if(v.length>2)v=v.substr(0,2)+'/'+v.substr(2);el.value=v;}
 function formatSSN(el){var v=el.value.replace(/\D/g,'').substr(0,9);if(v.length>5)el.value=v.substr(0,3)+'-'+v.substr(3,2)+'-'+v.substr(5,4);else if(v.length>3)el.value=v.substr(0,3)+'-'+v.substr(3);else el.value=v;}
 function formatMedicare(el){var v=el.value.toUpperCase().replace(/[^A-Z0-9]/g,'').substr(0,11);if(v.length>7)el.value=v.substr(0,4)+'-'+v.substr(4,3)+'-'+v.substr(7,4);else if(v.length>4)el.value=v.substr(0,4)+'-'+v.substr(4);else el.value=v;}
@@ -3255,12 +3284,14 @@ function updateMailingTitle(){
 }
 function calcTotalIncome(){
   var t=0;
-  ['f_primaryIncome','f_spouseIncome'].forEach(function(id){var el=document.getElementById(id);if(el)t+=parseFloat((el.value||'').replace(/[^0-9.]/g,''))||0;});
-  document.querySelectorAll('#otherIncomeContainer .oi-amt').forEach(function(el){t+=parseFloat((el.value||'').replace(/[^0-9.]/g,''))||0;});
-  var out=document.getElementById('f_totalIncome');if(out)out.value=t>0?'$'+t.toLocaleString():'';
+  var any=false,add=function(el){if(!el||!String(el.value||'').trim())return;any=true;t+=parseFloat(_moneyChars(el.value))||0;};
+  ['f_primaryIncome','f_spouseIncome'].forEach(function(id){add(document.getElementById(id));});
+  document.querySelectorAll('#otherIncomeContainer .oi-amt').forEach(add);
+  // A loss counts against the total; nothing typed leaves it blank.
+  var out=document.getElementById('f_totalIncome');if(out)out.value=any?(t<0?'-$':'$')+Math.abs(t).toLocaleString():'';
 }
 var OTHER_INCOME_MAX=3;
-function addOtherIncomeRow(data){
+function addOtherIncomeRow(data,fromLoad){
   var c=document.getElementById('otherIncomeContainer');if(!c)return;
   var rows=c.querySelectorAll('.oi-row');
   if(rows.length>=OTHER_INCOME_MAX){toast('Maximum '+OTHER_INCOME_MAX+' other income sources','info');return;}
@@ -3273,7 +3304,8 @@ function addOtherIncomeRow(data){
     '<button type="button" class="icon-btn" onclick="removeOtherIncomeRow(this)" title="Remove"><svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>';
   c.appendChild(row);
   updateOtherIncomeAddBtn();
-  calcTotalIncome();
+  // Opening a client shows the total as saved (an imported household total can differ from the parts).
+  if(!fromLoad)calcTotalIncome();
 }
 function removeOtherIncomeRow(btn){
   var row=btn.closest('.oi-row');if(row)row.remove();
@@ -3380,27 +3412,42 @@ function _stripListMarker(s){
 }
 // Split a line holding more than one medication: "Metformin 500mg, Lisinopril 10mg" is two, but
 // "Metformin 500mg, twice daily" is one. Split only when every later part carries its own dose.
+// A number as written on a label: 500, 0.5, .5, 1,000 (the comma is part of the number, not a list).
+var _MED_NUM='(?:\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?|\\d+(?:\\.\\d+)?|\\.\\d+)';
+var _MED_UNIT='(?:mg|mcg|g|units?|iu|ml|%)';
+// A strength: a number (or combination such as 20/10) with its unit, optionally per amount ("50 mg/5 mL").
+var _MED_STRENGTH=new RegExp('(^|[^\\w.])('+_MED_NUM+'(?:\\s*/\\s*'+_MED_NUM+')*)\\s*('+_MED_UNIT+')(?:\\s*/\\s*('+_MED_NUM+')?\\s*(ml|l|tab|tablet|dose|actuation))?(?![\\w])','i');
+function _medNum(n){return String(n).replace(/\s+/g,'').replace(/(^|\/)\./g,'$10.');}
 function _splitMedLine(line){
-  var parts=String(line||'').split(/\s*[;,]\s*/).filter(function(p){return p.trim();});
+  // Split on ";" or on a comma that isn't inside a number (1,000).
+  var parts=String(line||'').split(/\s*;\s*|,(?!\d{3}(?!\d))\s*/).filter(function(p){return p.trim();});
   if(parts.length<2)return [String(line||'')];
-  var DOSE=/\d+(?:\.\d+)?\s*(mg|mcg|g|units?|iu|ml)\b/i;
-  return parts.slice(1).every(function(p){return DOSE.test(p);}) ? parts : [String(line||'')];
+  return parts.slice(1).every(function(p){return _MED_STRENGTH.test(p);}) ? parts : [String(line||'')];
 }
+// Reads "name strength directions". The line is kept as typed (original) and anything uncertain is flagged
+// (check) for the agent; a unit is never invented, except the long-standing "Metformin 30" = 30 mg, flagged.
 function parseMedLine(line){
-  var s=_stripListMarker(String(line||'').replace(/[–—]/g,'-').replace(/\s+/g,' ').trim());
+  var raw=String(line||'').trim();
+  var s=_stripListMarker(raw.replace(/[–—]/g,'-').replace(/\s+/g,' ').trim());
   if(!s)return null;
-  // A number WITH a unit is the dose wherever it sits, so a name like "5-HTP" can't swallow it. Only
-  // when no unit appears anywhere fall back to a bare number ("Metformin 30 twice").
-  var doseMatch=s.match(/\b(\d+(?:\.\d+)?)\s*(mg|mcg|g|units?|iu|ml)\b/i)
-              || s.match(/\b(\d+(?:\.\d+)?)\s*(mg|mcg|g|units?|iu|ml)?\b/i);
-  if(!doseMatch)return{name:s.replace(/^-+|-+$/g,'').trim(),mg:'',frequency:''};
-  var unit=(doseMatch[2]||'mg').toLowerCase();
-  var mg=doseMatch[1]+unit;
-  var before=s.slice(0,doseMatch.index).trim().replace(/[-,]+$/,'').trim();
-  var after=s.slice(doseMatch.index+doseMatch[0].length).trim().replace(/^[-,]+/,'').trim();
-  // If no name found before the number (line starts with number), skip — likely not a med
-  if(!before)return{name:s,mg:'',frequency:''};
-  return{name:before,mg:mg,frequency:after};
+  var out=function(name,mg,freq,check){var o={name:name,mg:mg,frequency:freq};if(check){o.original=raw;o.check=check;}return o;};
+  var m=s.match(_MED_STRENGTH);
+  if(m){
+    var at=m.index+m[1].length;
+    var mg=_medNum(m[2])+m[3].toLowerCase()+(m[5]?'/'+(m[4]?_medNum(m[4]):'')+m[5].toLowerCase():'');
+    var before=s.slice(0,at).trim().replace(/[-,]+$/,'').trim();
+    var after=s.slice(m.index+m[0].length).trim().replace(/^[-,]+/,'').trim();
+    if(!before)return out(s,'','','No medication name before the strength');
+    return out(before,mg,after,'');
+  }
+  // No unit anywhere. A count of tablets, puffs etc. is a direction, not a strength.
+  var bare=s.match(new RegExp('(^|[^\\w.])('+_MED_NUM+')(?![\\w.,/])\\s*(\\S+)?'));
+  if(!bare)return out(s.replace(/^-+|-+$/g,'').trim(),'','','');
+  var at2=bare.index+bare[1].length,name=s.slice(0,at2).trim().replace(/[-,]+$/,'').trim();
+  if(!name)return out(s,'','','No medication name');
+  var form=/^(tabs?|tablets?|caps?|capsules?|pills?|puffs?|drops?|sprays?|patch(es)?|inhalations?|times?|x)\b/i.test(bare[3]||'');
+  if(form)return out(name,'',s.slice(at2).trim(),'No strength given');
+  return out(name,_medNum(bare[2])+'mg',s.slice(at2+bare[2].length).trim(),'Strength had no unit: mg assumed');
 }
 function importPastedMeds(){
   var txt=document.getElementById('medsPasteInput').value||'';
@@ -3421,7 +3468,8 @@ function importPastedMeds(){
   });
   closeMedsPasteModal();
   if(added)markFormDirty();
-  toast('Imported '+added+' medication'+(added===1?'':'s'),'success');
+  var toCheck=document.querySelectorAll('#medsContainer .needs-check').length;
+  toast('Imported '+added+' medication'+(added===1?'':'s')+(toCheck?'. '+toCheck+' marked in orange need checking (hover to see why).':''),toCheck?'info':'success',toCheck?10000:4000);
 }
 function openDocsPasteModal(){var m=document.getElementById('docsPasteModal');if(m){document.getElementById('docsPasteInput').value='';m.style.display='flex';setTimeout(function(){document.getElementById('docsPasteInput').focus();},50);}}
 function closeDocsPasteModal(){var m=document.getElementById('docsPasteModal');if(m)m.style.display='none';}
@@ -3496,10 +3544,14 @@ function formatCardNumber(el){
   var v=(el.value||'').replace(/\D/g,'');
   var isAmex=v.charAt(0)==='3';
   if(isAmex){v=v.slice(0,15);var m=v.match(/^(\d{0,4})(\d{0,6})(\d{0,5})$/);el.value=m?[m[1],m[2],m[3]].filter(Boolean).join(' '):v;}
-  else{v=v.slice(0,16);var m2=v.match(/^(\d{0,4})(\d{0,4})(\d{0,4})(\d{0,4})$/);el.value=m2?[m2[1],m2[2],m2[3],m2[4]].filter(Boolean).join(' '):v;}
+  // Up to 19 digits, as the server accepts (some cards are longer than 16).
+  else{v=v.slice(0,19);el.value=(v.match(/\d{1,4}/g)||[]).join(' ');}
 }
 function formatCardExp(el){
-  var v=(el.value||'').replace(/\D/g,'').slice(0,4);
+  // MM/YY; a four-digit year (12/2030) becomes 12/30, never 12/20.
+  var v=(el.value||'').replace(/\D/g,'').slice(0,6);
+  if(v.length===6)v=v.slice(0,2)+v.slice(4);
+  else if(v.length===5)return;   // still typing a four-digit year
   if(v.length>=3)v=v.slice(0,2)+'/'+v.slice(2);
   el.value=v;
 }
@@ -3828,7 +3880,9 @@ function addMedRow(data){
   var div=document.createElement('div');div.className='med-row-data';
   div.style.cssText='display:grid;grid-template-columns:2fr 80px 1fr auto 30px;gap:6px;align-items:end;margin-bottom:6px;position:relative;';
   div.innerHTML='<div class="field autocomplete-wrap"><label>Medication Name</label><input data-field="name" placeholder="Start typing..." value="'+escHtml(data&&data.name||'')+'" oninput="medAC(this)" onblur="medBlur(this)" autocomplete="off"><div class="autocomplete-list"></div></div>'+
-    '<div class="field"><label>Mg</label><input data-field="mg" value="'+escHtml(data&&data.mg||'')+'"></div>'+
+    '<div class="field"><label>Strength / Dose</label><input data-field="mg" value="'+escHtml(data&&data.mg||'')+'"'+(data&&data.check?' class="needs-check" title="'+escHtml('Check: '+data.check+(data.original?' (typed: '+data.original+')':''))+'"':'')+'></div>'+
+    // Kept with the medication through every save: what was pasted, and what needs checking.
+    '<input type="hidden" data-field="original" value="'+escHtml(data&&data.original||'')+'"><input type="hidden" data-field="check" value="'+escHtml(data&&data.check||'')+'">'+
     '<div class="field"><label>Frequency</label><input data-field="frequency" value="'+escHtml(data&&data.frequency||'')+'"></div>'+
     '<button type="button" class="icon-btn" onclick="saveMedFromRow(this)" title="Save this medication to your library"><svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg></button>'+
     '<button type="button" class="icon-btn" onclick="confirmRemoveRow(this,\'Remove this medication?\')" title="Remove"><svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>';
@@ -4801,7 +4855,7 @@ function _appPdfRow(f){
     var m=String(v||'').match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{2}|\d{4})$/);if(!m)return v;
     var mo=+m[1],d=+m[2],y=+m[3];
     if(y<100){var now=new Date().getFullYear(),c=now-now%100;
-      if(born)y+=y<=now%100?c:c-100;
+      if(born){y+=c;if(Date.UTC(y,mo-1,d)>Date.now())y-=100;}
       else{y+=c;if(y-now>50)y-=100;else if(now-y>50)y+=100;}}
     var dt=new Date(Date.UTC(y,mo-1,d));
     if(dt.getUTCFullYear()!==y||dt.getUTCMonth()!==mo-1||dt.getUTCDate()!==d)return v;
@@ -4940,6 +4994,17 @@ function _fillNewClientFromRow(row,fileName){
   Object.keys(data).forEach(function(k){
     var el=document.getElementById(k);
     if(el&&el.type==='date'&&String(data[k]==null?'':data[k]).trim()&&!el.value)lostDates.push((el.closest('.field')&&el.closest('.field').querySelector('label')||{}).textContent||k);
+  });
+  // The same for household members and dental/vision/other plans, row by row.
+  [['members',_memberRows(),function(i){return 'household person '+(i+1);}],
+   ['ancilPlans',Array.prototype.slice.call(document.querySelectorAll('#ancilContainer .ancil-row-wrap')),function(i,p){return (p.type||'plan')+' '+(i+1);}]].forEach(function(g){
+    (data[g[0]]||[]).forEach(function(item,i){
+      var row=g[1][i];if(!row||!item)return;
+      Object.keys(item).forEach(function(k){
+        var el=row.querySelector('[data-field="'+k+'"]');
+        if(el&&el.type==='date'&&String(item[k]==null?'':item[k]).trim()&&!el.value)lostDates.push(g[2](i,item)+' '+(((el.closest('.field')||{}).querySelector?el.closest('.field').querySelector('label'):null)||{textContent:k}).textContent);
+      });
+    });
   });
   try{logActivity('pdf_fill','new client form filled from an application PDF by '+currentUserEmail());}catch(e){}
   toast('Filled from '+fileName+'. Check every section against the application, then Save. The PDF is not kept.'+

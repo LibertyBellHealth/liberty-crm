@@ -177,3 +177,10 @@ test('#5 the subsidy has a box: pasted, blank vs $0 kept apart, and a renewal wi
   await save(w);
   assert.strictEqual(String(healthPost(calls).subsidy), '0', 'a $0 subsidy was not saved as 0');
 });
+
+test('#13 a PDF date that cannot fill a household or dental/vision date box is named in the warning', () => {
+  const w = loadApp(); const calls = setup(w, V2);
+  w._fillNewClientFromRow({ 'Application file': 'zz.pdf', 'First Name': 'Zzann', 'Last Name': 'Zztest',
+    'Person 2 First Name': 'Zzkid', 'Person 2 Date of Birth': '13/45/2015', 'Person 2 Insured': 'Yes' }, 'zz.pdf');
+  assert.ok(calls.toasts.some((t) => /Not a valid date[\s\S]*household person 1/.test(t)), calls.toasts.join(' | '));
+});

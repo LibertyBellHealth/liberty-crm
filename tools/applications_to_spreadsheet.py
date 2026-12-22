@@ -88,7 +88,12 @@ def day(v, born=False):
         now = datetime.date.today().year
         c = now - now % 100
         if born:
-            y += c if y <= now % 100 else c - 100
+            y += c
+            try:
+                if datetime.date(y, mo, d) > datetime.date.today():
+                    y -= 100
+            except ValueError:
+                pass
         else:
             y += c
             if y - now > 50:
