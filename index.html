@@ -274,6 +274,9 @@
             <div style="font-size:11px;color:#888;">Just a name and a way to reach them, saved as Pending. Fill in the rest later.</div>
             <button class="btn" style="padding:8px 14px;font-size:12px;" onclick="openDiscoveryPasteModal()">Paste Discovery Notes (Health)</button>
             <div style="font-size:11px;color:#888;margin-bottom:8px;">Skip the form — paste your call notes and I'll fill it in.</div>
+            <button class="btn" style="padding:8px 14px;font-size:12px;" onclick="document.getElementById('appPdfInput').click()">New Client from Application PDF</button>
+            <input type="file" id="appPdfInput" accept="application/pdf,.pdf" style="display:none;" onchange="newClientFromPdf(event)">
+            <div style="font-size:11px;color:#888;margin-bottom:8px;">For an application found later: fills a new client from its fillable PDF for you to check and save. The PDF is not kept.</div>
             <div style="border-top:1px solid #eee;padding-top:14px;">
               <button class="btn" style="padding:16px 28px;font-size:15px;background:#e8f0f7;border-color:#1a3a5c;color:#1a3a5c;width:100%;" onclick="startNewApp('life')">&#128196; Life App</button>
             </div>
