@@ -52,7 +52,7 @@ function _renderReadOnlyBanner(){
   var b = document.createElement('div');
   b.id = 'readOnlyBanner';
   b.setAttribute('role', 'status');
-  b.style.cssText = 'position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffecb5;padding:8px 14px;font-size:13px;text-align:center;';
+  b.style.cssText = 'position:sticky;top:0;z-index:9999;background:#FFF4DB;color:#92400E;border-bottom:1px solid #F1D9A8;padding:8px 14px;font-size:13px;text-align:center;';
   b.textContent = 'Read-only: patient records are being moved. You can look things up, but changes can\'t be saved right now.';
   document.body.insertBefore(b, document.body.firstChild);
 }
@@ -254,8 +254,8 @@ function onSignedIn(account){
     var existing=document.getElementById('authDeniedNote');if(existing)existing.remove();
     var note=document.createElement('div');
     note.id='authDeniedNote';
-    note.style.cssText='max-width:420px;text-align:center;padding:16px 20px;background:rgba(160,32,32,0.15);border:1px solid rgba(160,32,32,0.4);border-radius:8px;color:#fff;font-size:13px;line-height:1.6;';
-    note.innerHTML='<div style="color:#ff8080;font-weight:700;font-size:14px;margin-bottom:6px;">Access denied</div>'+
+    note.style.cssText='max-width:420px;text-align:center;padding:16px 20px;background:#FEECEC;border:1px solid #E7B4B4;border-radius:8px;color:#222;font-size:13px;line-height:1.6;';
+    note.innerHTML='<div style="color:#B91C1C;font-weight:700;font-size:14px;margin-bottom:6px;">Access denied</div>'+
       'The account <strong>'+escHtml(email)+'</strong> is not authorized for this application. Signing you out…';
     scr.appendChild(note);
     try{toast('Access denied for '+email,'error');}catch(e){}
@@ -1105,7 +1105,7 @@ function fmtToday(){var d=new Date();return d.getFullYear()+'-'+String(d.getMont
 
 // ── Client-table sort / pagination / resize state (mirrors Home Care CRM pattern) ──
 var _clientSort={key:'name',dir:'asc'};
-var _clientColDefaults={name:12,dob:7.9,phone:14.8,email:8.9,planType:11,planName:9.5,premium:7.4,agent:9,renewed:9.5,homeCare:8};
+var _clientColDefaults={name:15,dob:9.3,phone:12.2,email:9,planType:9.8,planName:10.5,premium:7.6,agent:8.5,renewed:8.6,homeCare:8};
 var _clientColumnWidths=null;
 var _clientPage=1;
 var _clientPageSize=25;
@@ -1239,8 +1239,7 @@ function renderReminderBanner(){
     el.className='reminder-banner active';
     el.innerHTML='<span class="rb-label">Attention:</span> '+items.join(' ');
   } else {
-    el.className='reminder-banner calm';
-    el.innerHTML='<span class="rb-label">All caught up.</span> No renewals or age milestones need attention.';
+    el.innerHTML='';el.style.display='none';return;
   }
   el.style.display='';
 }
@@ -1380,11 +1379,7 @@ function renderClientTable(data){
   document.getElementById('emptyState').style.display='none';
   visible.forEach(function(c){
     var tr=document.createElement('tr');
-    var bc='badge-blue';
-    if(c.f_planType==='Medicare')bc='badge-green';
-    else if(c.f_planType==='Medicaid')bc='badge-orange';
-    else if(c.f_planType==='Short Term')bc='badge-red';
-    var badge=c.f_planType?'<span class="badge '+bc+'">'+escHtml(c.f_planType)+'</span>':'';
+    var badge=c.f_planType?'<span class="badge badge-blue">'+escHtml(c.f_planType)+'</span>':'';
     var phone=c.f_phone||'';var email=c.f_email||'';
     // Renewed status → dot + plain text (matches Home Care's status pattern)
     var renewedRaw=(c.f_renewed||'').trim();
@@ -1393,7 +1388,7 @@ function renderClientTable(data){
     tr.innerHTML='<td><input type="checkbox" class="row-cb" data-id="'+escHtml(c._id)+'" onchange="updateBulkBtn()"></td>'+
       '<td><span class="client-name-link link-plain" onclick="editClient(\''+escJsAttr(c._id)+'\')">'+escHtml(((c.f_firstName||'')+' '+(c.f_lastName||'')).trim())+'</span>'+
         (_memberNote(c,q)?'<div class="member-hit">'+escHtml(_memberNote(c,q))+'</div>':'')+'</td>'+
-      '<td>'+escHtml(c.f_dob)+'</td>'+
+      '<td>'+escHtml(_rvDate(c.f_dob))+'</td>'+
       '<td>'+escHtml(phone)+(phone?'<a href="tel:'+escHtml(phone)+'" class="icon-btn" title="Call">'+SVG_PHONE+'</a><button class="icon-btn" onclick="copyText(\''+escJsAttr(phone)+'\',this)" title="Copy">'+SVG_COPY+'</button>':'')+'</td>'+
       '<td>'+escHtml(email)+(email?'<a href="mailto:'+escHtml(email)+'" class="icon-btn" title="Email">'+SVG_MAIL+'</a><button class="icon-btn" onclick="copyText(\''+escJsAttr(email)+'\',this)" title="Copy">'+SVG_COPY+'</button>':'')+'</td>'+
       '<td>'+badge+'</td>'+
@@ -1401,7 +1396,7 @@ function renderClientTable(data){
       '<td>'+escHtml(moneyShow(c.f_premium))+'</td>'+
       '<td>'+escHtml(c.f_agent)+'</td>'+
       '<td>'+renewedCell+'</td>'+
-      extra.map(function(x){return '<td class="extra-col">'+escHtml(x.val(c))+'</td>';}).join('')+
+      extra.map(function(x){var v=escHtml(x.val(c));return '<td class="extra-col">'+(x.key==='status'?'<span class="pill pill-'+v.toLowerCase()+'">'+v+'</span>':v)+'</td>';}).join('')+
 '';
     tbody.appendChild(tr);
   });
@@ -1411,6 +1406,7 @@ function renderClientTable(data){
   if(sel){var savedPs=_clientPageSize===Infinity?'all':String(_clientPageSize);if(sel.value!==savedPs)sel.value=savedPs;}
 }
 function filterClients(){
+  _markMoreFilters();
   var q=document.getElementById('searchInput').value.toLowerCase();
   var ssn4=document.getElementById('searchSSN4').value;
   var agent=document.getElementById('filterAgent').value;
@@ -1451,9 +1447,22 @@ function filterClients(){
   _clientPage=1;
   renderClientTable(filtered);
 }
+// The less-used filters sit behind one button, which says how many of them are on.
+var _MORE_FILTERS=['searchSSN4','filterSpecial','filterRenewed','filterLeadSource'];
+function _markMoreFilters(){
+  var b=document.getElementById('moreFiltersBtn');if(!b)return;
+  var n=_MORE_FILTERS.filter(function(id){return (document.getElementById(id)||{}).value;}).length;
+  b.textContent='More filters'+(n?' ('+n+')':'');b.classList.toggle('on',n>0);
+}
+function toggleMoreFilters(){
+  var box=document.getElementById('moreFilters');if(!box)return;
+  box.hidden=!box.hidden;
+  document.getElementById('moreFiltersBtn').setAttribute('aria-expanded',String(!box.hidden));
+}
 function clearFilters(){
   document.getElementById('searchInput').value='';document.getElementById('searchSSN4').value='';
   ['filterAgent','filterPlan','filterSpecial','filterRenewed','filterLeadSource','filterStatus'].forEach(function(id){var el=document.getElementById(id);if(el)el.value='';});
+  _markMoreFilters();
   _clientFilteredCache=clients.slice();
   _clientPage=1;
   renderClientTable(_clientFilteredCache);
@@ -2637,19 +2646,29 @@ function _setDashSupported(on){
   var v=document.getElementById('viewDashboard');
   if(!on&&v&&v.style.display!=='none')showView('clients');
 }
+// The boxes in three groups; the order inside follows dashboardGroups.
+var _DASH_SECTIONS=[
+  {title:'Today',keys:['overdue','today','pending']},
+  {title:'Needs attention',keys:['needs','appfinish','consent']},
+  {title:'Renewals and birthdays',keys:['renew','turn26','turn65']}
+];
 function renderDashboard(){
   var host=document.getElementById('dashCards');if(!host)return;
   var wait=_clientsNotReady();
   if(wait){host.innerHTML='';var wl=document.getElementById('dashList');if(wl)wl.innerHTML='<p class="dash-hint">'+escHtml(wait)+'</p>';return;}
   var groups=dashboardGroups();
-  host.innerHTML=groups.map(function(g){
-    return '<button type="button" class="dash-card dash-'+g.tone+(g.key===_dashOpen?' open':'')+(g.items.length?'':' zero')+'" data-dash="'+g.key+'">'+
+  var box=function(g){
+    return '<button type="button" class="dash-card dash-'+g.tone+(g.key===_dashOpen?' open':'')+(g.items.length?'':' zero')+'" data-dash="'+g.key+'" aria-expanded="'+(g.key===_dashOpen)+'">'+
       '<span class="dash-num">'+g.items.length+'</span><span class="dash-label">'+escHtml(g.label)+'</span></button>';
+  };
+  host.innerHTML=_DASH_SECTIONS.map(function(s,i){
+    var html=groups.filter(function(g){return s.keys.indexOf(g.key)>=0;}).map(box).join('');
+    return '<section class="'+(i?'dash-panel':'dash-top')+'"><h3>'+s.title+'</h3><div class="'+(i?'dash-rows':'dash-cards')+'">'+html+'</div></section>';
   }).join('');
   var list=document.getElementById('dashList');if(!list)return;
   var g=groups.filter(function(x){return x.key===_dashOpen;})[0];
-  if(!g){list.innerHTML='<p class="dash-hint">Click a box to see who is in it. Counts include Active and Pending clients.</p>';return;}
-  list.innerHTML='<h3>'+escHtml(g.label)+' ('+g.items.length+')</h3>'+(g.items.length?'<ul class="dash-items">'+g.items.map(function(it){
+  if(!g){list.innerHTML='<p class="dash-hint">Select an item to see who is in it. Counts include Active and Pending clients.</p>';return;}
+  list.innerHTML='<h3>'+escHtml(g.label)+' <span class="dash-count">'+g.items.length+'</span></h3>'+(g.items.length?'<ul class="dash-items">'+g.items.map(function(it){
     var attr=it.clientId!=null?' data-client="'+escHtml(String(it.clientId))+'"':(it.taskId!=null?' data-task="1"':'');
     return '<li><a href="#"'+attr+'><b>'+escHtml(it.name)+'</b></a> <span>'+escHtml(it.detail)+'</span></li>';
   }).join('')+'</ul>':'<p class="dash-hint">Nothing here.</p>');
@@ -3214,8 +3233,8 @@ document.addEventListener('click',function(e){
 function loadClientAudit(clientName,forId){
   var sec=document.getElementById('clientAuditSection');
   if(!sec)return;
-  sec.innerHTML='<div class="form-section-title">&#128274; Access History</div>'+
-    '<p style="font-size:11px;color:#999;">Loading…</p>';
+  sec.innerHTML='<div class="form-section-title">Access history</div>'+
+    '<p style="font-size:12px;color:var(--text-muted);">Loading…</p>';
   fetch(API_BASE+'/audit/search',{
     method:'POST',headers:apiHeaders(),
     // Both keys: the id finds this patient's rows, the name still finds rows written before ids
@@ -3230,33 +3249,33 @@ function loadClientAudit(clientName,forId){
   .catch(function(e){
     if(forId!==undefined&&!stillOnRecord(forId))return;
     // Same rule as documents: a failed load must not read as "nothing ever happened".
-    sec.innerHTML='<div class="form-section-title">&#128274; Access History</div>'+
-      '<p style="font-size:12px;color:#b00;">Could not load the access history ('+
+    sec.innerHTML='<div class="form-section-title">Access history</div>'+
+      '<p style="font-size:12px;color:var(--error);">Could not load the access history ('+
       escHtml((e&&e.message)||'error')+'). '+
       '<a href="#" onclick="loadClientAudit('+escJsAttr(JSON.stringify(clientName))+','+escJsAttr(JSON.stringify(forId===undefined?null:forId))+');return false;">Retry</a></p>';
   });
 }
 function renderClientAudit(clientName,rows){
   var sec=document.getElementById('clientAuditSection');if(!sec)return;
-  var h='<div class="form-section-title">&#128274; Access History '+
-        '<span style="font-size:10px;font-weight:normal;color:#999;">(who opened, changed or exported this record)</span></div>';
+  var h='<div class="form-section-title">Access history '+
+        '<span style="font-size:10px;font-weight:normal;color:var(--text-muted);">(who opened, changed or exported this record)</span></div>';
   if(!rows.length){
-    h+='<p style="font-size:11px;color:#999;">No recorded activity for this client yet.</p>';
+    h+='<p style="font-size:12px;color:var(--text-muted);">No recorded activity for this client yet.</p>';
     sec.innerHTML=h; return;
   }
-  h+='<div style="max-height:260px;overflow:auto;border:1px solid #eee;border-radius:6px;">';
+  h+='<div style="max-height:260px;overflow:auto;border:1px solid var(--border-light);border-radius:6px;">';
   rows.forEach(function(r){
     var when=r.created_at?new Date(r.created_at).toLocaleString():'';
     var destructive=/DELETED/.test(r.action||'');
-    h+='<div style="display:flex;gap:10px;padding:6px 10px;border-bottom:1px solid #f5f5f5;font-size:12px;'+
-       (destructive?'background:#fff5f5;':'')+'">'+
-       '<span style="flex:1;'+(destructive?'color:#b00;font-weight:600;':'')+'">'+escHtml(r.action||'')+'</span>'+
-       '<span style="color:#666;white-space:nowrap;">'+escHtml(r.who||'')+'</span>'+
-       '<span style="color:#999;white-space:nowrap;">'+escHtml(when)+'</span>'+
+    h+='<div style="display:flex;gap:10px;padding:6px 10px;border-bottom:1px solid var(--border-light);font-size:12px;'+
+       (destructive?'background:var(--error-bg);':'')+'">'+
+       '<span style="flex:1;'+(destructive?'color:var(--error);font-weight:600;':'')+'">'+escHtml(r.action||'')+'</span>'+
+       '<span style="color:var(--text-muted);white-space:nowrap;">'+escHtml(r.who||'')+'</span>'+
+       '<span style="color:var(--text-muted);white-space:nowrap;">'+escHtml(when)+'</span>'+
        '</div>';
   });
   h+='</div>';
-  if(rows.length>=100)h+='<p style="font-size:10px;color:#999;margin-top:4px;">Showing the 100 most recent entries.</p>';
+  if(rows.length>=100)h+='<p style="font-size:12px;color:var(--text-muted);margin-top:4px;">Showing the 100 most recent entries.</p>';
   sec.innerHTML=h;
 }
 function saveClient(onSuccess,allowDuplicate){
@@ -3576,6 +3595,7 @@ function copyField(id,btn){
 var SVG_PHONE='<svg viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.3 1.8.6 2.6a2 2 0 0 1-.5 2.1L8 9.6a16 16 0 0 0 6 6l1.2-1.2a2 2 0 0 1 2.1-.5c.8.3 1.7.5 2.6.6a2 2 0 0 1 1.7 2z"/></svg>';
 var SVG_MAIL='<svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><polyline points="22 6 12 13 2 6"/></svg>';
 var SVG_COPY='<svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+var SVG_X='<svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
 var SVG_CHECK='<svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>';
 function copyText(txt,btn){
   navigator.clipboard.writeText(txt);
@@ -4208,7 +4228,7 @@ function addMemberRow(data){
     '<div class="field"><label>Height</label><input data-field="height" value="'+escHtml(data&&data.height||'')+'" placeholder="5\'10&quot;" oninput="fmtHeight(this)"></div>'+
     '<div class="field"><label>Weight</label><input data-field="weight" value="'+escHtml(data&&data.weight||'')+'" placeholder="lbs"></div>'+
     '<div class="field"><label>DOB</label><input type="date" data-field="dob" id="'+uid+'_dob" value="'+escHtml(data&&data.dob||'')+'" onchange="calcMemberAge(this,\''+uid+'_age\')"></div>'+
-    '<div class="field"><label>Age</label><input data-field="age" id="'+uid+'_age" readonly style="background:#f9f9f9;" value="'+escHtml(data&&(ageFromDob(data.dob)!==null?ageFromDob(data.dob):data.age)||'')+'"></div>'+
+    '<div class="field"><label>Age</label><input data-field="age" id="'+uid+'_age" readonly style="background:var(--surface-alt);" value="'+escHtml(data&&(ageFromDob(data.dob)!==null?ageFromDob(data.dob):data.age)||'')+'"></div>'+
     '<div class="field"><label>SSN <button type="button" class="secret-show" data-show="'+uid+'_ssn">Show</button></label><input data-field="ssn" id="'+uid+'_ssn" type="password" placeholder="XXX-XX-XXXX" value="'+escHtml(data&&data.ssn||'')+'" oninput="formatSSN(this)" onfocus="focusReveal(this)" onblur="blurReveal(this)" maxlength="11"></div>'+
     mkSel('Insured','insured',['','Yes','No','CHIP'],data)+
     _memberMenuHtml()+_memberMedicareHtml(data);
@@ -4281,7 +4301,7 @@ function medAC(el){
   var allMeds=getAllMeds();
   var m=allMeds.filter(function(x){return x.toLowerCase().startsWith(v);}).slice(0,8);
   if(!m.length){list.style.display='none';return;}
-  list.innerHTML='';m.forEach(function(med){var d=document.createElement('div');d.textContent=med;var isCustom=_customMeds.indexOf(med)!==-1;if(isCustom)d.style.cssText='color:#065f46;font-style:italic;';d.addEventListener('mousedown',function(e){e.preventDefault();el.value=med;list.style.display='none';});list.appendChild(d);});
+  list.innerHTML='';m.forEach(function(med){var d=document.createElement('div');d.textContent=med;var isCustom=_customMeds.indexOf(med)!==-1;if(isCustom)d.style.cssText='color:var(--ok);font-style:italic;';d.addEventListener('mousedown',function(e){e.preventDefault();el.value=med;list.style.display='none';});list.appendChild(d);});
   list.style.display='block';
 }
 function medBlur(el){setTimeout(function(){var list=el.parentNode.querySelector('.autocomplete-list');if(list)list.style.display='none';},200);}
@@ -4911,7 +4931,7 @@ function renderCsvMapping(headers){
       var tag=document.createElement('span');
       tag.className='map-guessed';
       tag.textContent=' guessed';
-      tag.style.cssText='color:#b26a00;font-weight:600;font-size:11px;margin-left:6px;';
+      tag.style.cssText='color:var(--warn);font-weight:600;font-size:11px;margin-left:6px;';
       selTd.appendChild(tag);
     }
     tr.appendChild(labelTd);tr.appendChild(selTd);
@@ -5158,7 +5178,7 @@ function importClients(){
   if(!Object.keys(m).length){toast('Map at least one column before importing.','error');return;}
   var fields=CRM_IMPORT_FIELDS.concat(m._app?CRM_FULL_APP_FIELDS:[]);
   var st=document.getElementById('importStatus');
-  var say=function(text){if(st){st.style.color='#b00';st.textContent=text;}toast(text,'error',15000);};
+  var say=function(text){if(st){st.style.color='#B91C1C';st.textContent=text;}toast(text,'error',15000);};
   // Capture the rows and the mapping now, so editing the mapping mid-import can't change what's sent.
   var rows=csvData.slice(), mapping=m, headers=(csvHeaders||[]).slice(), file=csvData;
   // Another file chosen while this one is checked or asked about: this one is never sent.
@@ -5501,7 +5521,7 @@ function _doImportClients(rows,mapping,allowDuplicates){
   _importFailedRows=run.failed;_importFailedMapping=mapping;_importFailedAllowDup=run.allowDup;
   var batches=[];
   for(var i=0;i<total;i+=IMPORT_BATCH_SIZE)batches.push({start:i,rows:rows.slice(i,i+IMPORT_BATCH_SIZE)});
-  var stop=function(text){run.busy=false;if(el){el.innerHTML='';el.style.color='#b00';el.textContent=text;}toast('Nothing was imported.','error',15000);};
+  var stop=function(text){run.busy=false;if(el){el.innerHTML='';el.style.color='#B91C1C';el.textContent=text;}toast('Nothing was imported.','error',15000);};
   if(el){el.style.color='';el.textContent='Checking all '+total+' rows before importing\u2026';}
   // No whole-file check, no import: a failed check is never read as "this server can't check".
   _checkWholeImport(batches,mapping,allowDuplicates).then(function(problems){
@@ -5554,7 +5574,7 @@ function _writeImport(batches,mapping,allowDuplicates,total,run){
       el.innerHTML='';
       if(failures.length){
         var ranges=failures.map(function(f){return _lineList(f.lines);}).join('; ');
-        el.style.color='#b00';
+        el.style.color='#B91C1C';
         el.textContent='Imported '+fresh+' of '+total+'.'+earlierNote+(lost===run.failed.length?' Not confirmed: ':' NOT imported: ')+ranges+' \u2014 '+failures[0].error;
         var btn=document.createElement('button');
         btn.className='btn btn-blue';btn.style.marginLeft='8px';
@@ -5563,7 +5583,7 @@ function _writeImport(batches,mapping,allowDuplicates,total,run){
         el.appendChild(btn);
         toast(run.failed.length+' row'+(run.failed.length===1?'':'s')+(lost===run.failed.length?' not confirmed. Retrying is safe.':' did not import.'),'error');
       }else{
-        el.style.color='#28a745';
+        el.style.color='#166534';
         el.textContent='Imported '+fresh+' client'+(fresh===1?'':'s')+'.'+earlierNote;
         toast('Imported '+fresh+' client'+(fresh===1?'':'s')+'.'+earlierNote,'success');
       }
@@ -5620,7 +5640,7 @@ function _searchRowsHtml(results,activeIdx,hoverFn,pickFn,q){
     var note=_memberNote(c,q);
     var sub=[note,c.f_phone,c.f_email,c.f_dob].filter(Boolean).join(' · ');
     var meta=[c.f_planType,c.f_planCarrier,c.f_agent].filter(Boolean).join(' · ');
-    return '<div class="qs-row" data-id="'+escHtml(c._id)+'" onmouseenter="'+hoverFn+'('+i+')" onmousedown="'+pickFn+'()" style="padding:9px 14px;cursor:pointer;border-bottom:1px solid #f0f3f7;'+(i===activeIdx?'background:var(--accent-tint);':'')+'">'+
+    return '<div class="qs-row" data-id="'+escHtml(c._id)+'" onmouseenter="'+hoverFn+'('+i+')" onmousedown="'+pickFn+'()" style="padding:9px 14px;cursor:pointer;border-bottom:1px solid var(--border-light);'+(i===activeIdx?'background:var(--accent-tint);':'')+'">'+
       '<div style="font-weight:600;font-size:13px;color:var(--text);">'+escHtml(name)+'</div>'+
       (sub?'<div style="font-size:11px;color:var(--text-muted);margin-top:1px;">'+escHtml(sub)+'</div>':'')+
       (meta?'<div style="font-size:11px;color:var(--text-subtle);margin-top:1px;">'+escHtml(meta)+'</div>':'')+
@@ -5931,15 +5951,15 @@ function renderRecentRecords(){
     var when=new Date(r.accessed);
     var whenStr=when.toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'})+' '+when.toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'});
     var div=document.createElement('div');
-    div.style.cssText='display:flex;align-items:center;gap:12px;padding:10px 12px;border-bottom:1px solid #f0f0f0;'+(c?'cursor:pointer;transition:background 0.1s;':'opacity:0.55;');
-    if(c){div.onmouseover=function(){this.style.background='#f0f4f8';};div.onmouseout=function(){this.style.background='';};}
+    div.style.cssText='display:flex;align-items:center;gap:12px;padding:10px 12px;border-bottom:1px solid var(--border-light);'+(c?'cursor:pointer;transition:background 0.1s;':'opacity:0.55;');
+    if(c){div.onmouseover=function(){this.style.background='#F3F3F3';};div.onmouseout=function(){this.style.background='';};}
     div.innerHTML=
-      '<div style="width:24px;height:24px;border-radius:50%;background:#1a3a5c;color:#fff;font-size:11px;font-weight:bold;display:flex;align-items:center;justify-content:center;flex-shrink:0;">'+(i+1)+'</div>'+
+      '<div style="width:24px;height:24px;border-radius:50%;background:var(--accent);color:#fff;font-size:11px;font-weight:bold;display:flex;align-items:center;justify-content:center;flex-shrink:0;">'+(i+1)+'</div>'+
       '<div style="flex:1;">'+
-        '<div style="font-weight:600;font-size:13px;color:#1a3a5c;">'+escHtml(name)+'</div>'+
-        '<div style="font-size:11px;color:#666;margin-top:2px;">'+(planType?'<span style="background:#dbeafe;color:#1a3a5c;padding:1px 6px;border-radius:8px;font-size:10px;margin-right:6px;">'+escHtml(planType)+'</span>':'')+escHtml(agent||'')+'</div>'+
+        '<div style="font-weight:600;font-size:13px;color:var(--accent);">'+escHtml(name)+'</div>'+
+        '<div style="font-size:12px;color:var(--text-muted);margin-top:2px;">'+(planType?'<span style="background:var(--accent-tint);color:var(--accent);padding:1px 6px;border-radius:8px;font-size:10px;margin-right:6px;">'+escHtml(planType)+'</span>':'')+escHtml(agent||'')+'</div>'+
       '</div>'+
-      '<div style="font-size:10px;color:#999;white-space:nowrap;">'+whenStr+'</div>'+
+      '<div style="font-size:12px;color:var(--text-muted);white-space:nowrap;">'+whenStr+'</div>'+
       (c?'<button class="btn btn-blue" style="padding:4px 10px;font-size:11px;">Open</button>':'');
     if(c){
       div.querySelector('.btn').addEventListener('click',function(e){e.stopPropagation();editClient(r.id);});
@@ -5971,10 +5991,9 @@ function renderSidebarRecent(){
     var btn=document.createElement('button');
     btn.className='sb-recent-item';
     btn.title=name;
-    var sq=document.createElement('span');sq.className='sb-recent-sq';
     var lbl=document.createElement('span');lbl.className='sb-recent-name';
     lbl.textContent=name; // textContent, not innerHTML — client names are user data
-    btn.appendChild(sq);btn.appendChild(lbl);
+    btn.appendChild(lbl);
     btn.addEventListener('click',function(){editClient(c._id);});
     el.appendChild(btn);
   });
@@ -6008,7 +6027,7 @@ function todoClientAC(el){
   matches.forEach(function(c){
     var name=((c.f_firstName||'')+' '+(c.f_lastName||'')).trim();
     var d=document.createElement('div');
-    d.innerHTML='<strong>'+escHtml(name)+'</strong><span style="font-size:10px;color:#666;margin-left:6px;">'+escHtml(c.f_planType)+'</span>';
+    d.innerHTML='<strong>'+escHtml(name)+'</strong><span style="font-size:12px;color:var(--text-muted);margin-left:6px;">'+escHtml(c.f_planType)+'</span>';
     d.style.cssText='padding:6px 8px;cursor:pointer;';
     d.addEventListener('mousedown',function(e){
       e.preventDefault();
@@ -6218,7 +6237,7 @@ function clearPreviewData(){
 function loadClientDocs(clientId){
   var sec=document.getElementById('clientDocsSection');
   if(!sec)return;
-  sec.innerHTML='<div class="form-section-title">&#128196; Client Documents</div><p style="font-size:11px;color:#999;">Loading...</p>';
+  sec.innerHTML='<div class="form-section-title">Documents</div><p style="font-size:12px;color:var(--text-muted);">Loading...</p>';
   fetch(API_BASE+'/documents?clientType=health&clientId='+clientId,{headers:apiHeaders()})
   .then(_apiOk).then(function(r){return r.json();})
   .then(function(docs){
@@ -6233,47 +6252,45 @@ function loadClientDocs(clientId){
     // A FAILED load must never render as "no documents yet" — indistinguishable from genuinely
     // empty, and the agent then re-uploads a document that is already there.
     var sec=document.getElementById('clientDocsSection');
-    if(sec)sec.innerHTML='<div class="form-section-title">&#128196; Client Documents</div>'+
-      '<p style="font-size:12px;color:#b00;">Could not load documents. '+
+    if(sec)sec.innerHTML='<div class="form-section-title">Documents</div>'+
+      '<p style="font-size:12px;color:var(--error);">Could not load documents. '+
       '<a href="#" onclick="loadClientDocs(\''+String(clientId).replace(/[^A-Za-z0-9_-]/g,'')+'\');return false;">Retry</a> '+
       '— do not re-upload until this loads, the files may already be here.</p>';
   });
 }
 function renderClientDocs(clientId,docs){
   var sec=document.getElementById('clientDocsSection');if(!sec)return;
-  sec.innerHTML='<div class="form-section-title">&#128196; Client Documents <span style="font-size:10px;font-weight:normal;color:#999;">(SSN card, driver\'s license, etc.)</span></div>';
+  sec.innerHTML='<div class="form-section-title">Documents <span style="font-size:10px;font-weight:normal;color:var(--text-muted);">(SSN card, driver\'s license, etc.)</span></div>';
   if(docs&&docs.length){
     var ul=document.createElement('div');ul.style.cssText='margin-bottom:10px;';
     docs.forEach(function(d){
       var row=document.createElement('div');
-      row.style.cssText='display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid #f0f0f0;font-size:12px;';
+      row.style.cssText='display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid var(--border-light);font-size:12px;';
       var ext=(d.name||'').split('.').pop().toLowerCase();
-      var icon=(['jpg','jpeg','png','gif','webp'].indexOf(ext)>=0)?'&#128247;':(['pdf'].indexOf(ext)>=0)?'&#128196;':'&#128196;';
       var kb=d.size?Math.round(d.size/1024)+'KB':'';
       // Only emit an https URL — never let a stored value inject a javascript: scheme. A Health server
       // sends no links: each file is opened through openClientDoc, which the server logs.
       var safeUrl=/^https:\/\//i.test(d.url||'')?escHtml(d.url):'';
-      row.innerHTML=icon+' <a href="'+(safeUrl||'#')+'" target="_blank" rel="noopener noreferrer" style="flex:1;color:#1a3a5c;text-decoration:none;word-break:break-all;">'+escHtml(d.displayName||d.name)+'</a>'+
-        '<span style="color:#999;font-size:10px;">'+kb+'</span>';
+      row.innerHTML='<a href="'+(safeUrl||'#')+'" target="_blank" rel="noopener noreferrer" style="flex:1;color:var(--accent);text-decoration:none;word-break:break-all;">'+escHtml(d.displayName||d.name)+'</a>'+
+        '<span style="color:var(--text-muted);font-size:10px;">'+kb+'</span>';
       if(!safeUrl)row.querySelector('a').addEventListener('click',function(e){e.preventDefault();openClientDoc(clientId,d.name);});
       // The filename comes from outside the app and could break out of an onclick string attribute. A real
       // element with a listener never parses it as code.
       var delBtn=document.createElement('button');
-      delBtn.className='btn btn-red';
-      delBtn.style.cssText='padding:2px 8px;font-size:10px;';
-      delBtn.textContent='✕';
-      delBtn.title='Delete document';
+      delBtn.className='icon-btn icon-del';
+      delBtn.innerHTML=SVG_X;
+      delBtn.title='Delete document';delBtn.setAttribute('aria-label','Delete document');
       delBtn.addEventListener('click',function(){deleteClientDoc(clientId,encodeURIComponent(d.name));});
       row.appendChild(delBtn);
       ul.appendChild(row);
     });
     sec.appendChild(ul);
   } else {
-    var emp=document.createElement('p');emp.style.cssText='font-size:11px;color:#999;margin-bottom:8px;';emp.textContent='No documents uploaded yet.';sec.appendChild(emp);
+    var emp=document.createElement('p');emp.style.cssText='font-size:12px;color:var(--text-muted);margin-bottom:8px;';emp.textContent='No documents uploaded yet.';sec.appendChild(emp);
   }
   var upRow=document.createElement('div');upRow.style.cssText='display:flex;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap;';
   upRow.innerHTML='<input type="file" id="docFileInput" accept=".pdf,.jpg,.jpeg,.png,.doc,.docx" style="font-size:11px;flex:1;min-width:0;" onchange="uploadClientDoc(\''+clientId+'\')" multiple>'+
-    '<span id="docUploadStatus" style="font-size:11px;color:#b00;"></span>';
+    '<span id="docUploadStatus" style="font-size:11px;color:var(--error);"></span>';
   sec.appendChild(upRow);
   // Survives the list refresh after a partly failed upload, so the agent knows what to re-send.
   if(_docUploadFailed[clientId]){document.getElementById('docUploadStatus').textContent=_docUploadFailed[clientId];delete _docUploadFailed[clientId];}
@@ -6755,7 +6772,7 @@ function _taskRowHtml(t){
     '<div class="task-main"><span class="task-text">'+escHtml(t.task)+'</span>'+due+clientLink+unsaved+'</div>'+
     prio+
     '<select class="task-assign" data-task-assign="'+t.id+'" title="Assigned to">'+_agentOptions(t.assignedTo||'','Not assigned')+'</select>'+
-    '<button class="btn btn-red task-del" onclick="deleteTodo('+t.id+')" title="Delete">✕</button></div>';
+    '<button class="icon-btn icon-del" onclick="deleteTodo('+t.id+')" title="Delete task" aria-label="Delete task">'+SVG_X+'</button></div>';
 }
 document.addEventListener('click',function(e){
   if(e.target&&e.target.closest&&e.target.closest('[data-task-done-toggle]')){_taskDoneOpen=!_taskDoneOpen;renderTodos();}
@@ -6796,21 +6813,22 @@ function renderClientTodos(clientId){
   if(!inRead&&!formCard)return;
   var sec=document.createElement('div');sec.className='form-section';sec.id='clientTodoSection';
   var pendingCount=tasks.filter(function(t){return !t.done;}).length;
-  sec.innerHTML='<div class="form-section-title">&#9989; Tasks for this Client <span style="font-weight:normal;color:#999;">('+tasks.length+' total, '+pendingCount+' pending)</span></div>';
+  // The client page already has a Tasks heading.
+  if(!inRead)sec.innerHTML='<div class="form-section-title">Tasks for this client <span style="font-weight:normal;color:var(--text-muted);">('+tasks.length+' total, '+pendingCount+' pending)</span></div>';
   if(!tasks.length){
-    sec.innerHTML+='<p style="font-size:11px;color:#999;">No tasks linked to this client. <span style="color:#1a3a5c;cursor:pointer;text-decoration:underline;" onclick="openAddTodoForClient(\''+clientId+'\')">Add one</span></p>';
+    sec.innerHTML+='<p style="font-size:12px;color:var(--text-muted);">No tasks linked to this client. <span style="color:var(--accent);cursor:pointer;text-decoration:underline;" onclick="openAddTodoForClient(\''+clientId+'\')">Add one</span></p>';
   } else {
     var ul=document.createElement('div');
     tasks.forEach(function(t){
       var today=fmtToday(); // local calendar day — see renderTodos
       var overdue=t.due&&t.due<today&&!t.done;
       var row=document.createElement('div');
-      row.style.cssText='display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid #f5f5f5;font-size:12px;';
+      row.style.cssText='display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid var(--border-light);font-size:12px;';
       row.innerHTML='<input type="checkbox" '+(t.done?'checked':'')+' onchange="toggleTodo('+t.id+');renderClientTodos(\''+clientId+'\')" style="cursor:pointer;">'+
-        '<span style="flex:1;'+(t.done?'text-decoration:line-through;color:#999;':'')+'">'+escHtml(t.task)+'</span>'+
-        (t.due?'<span style="font-size:10px;color:'+(overdue?'#dc3545':'#666')+';">'+t.due+'</span>':'')+
-        (t.priority==='high'?'<span style="font-size:10px;color:#dc3545;font-weight:bold;">High</span>':'')+
-        '<button class="btn btn-red" style="padding:1px 5px;font-size:10px;" onclick="deleteTodo('+t.id+');renderClientTodos(\''+clientId+'\')">✕</button>';
+        '<span style="flex:1;'+(t.done?'text-decoration:line-through;color:var(--text-muted);':'')+'">'+escHtml(t.task)+'</span>'+
+        (t.due?'<span style="font-size:10px;color:'+(overdue?'var(--error)':'var(--text-muted)')+';">'+t.due+'</span>':'')+
+        (t.priority==='high'?'<span style="font-size:10px;color:var(--error);font-weight:bold;">High</span>':'')+
+        '<button class="icon-btn icon-del" title="Delete task" aria-label="Delete task" onclick="deleteTodo('+t.id+');renderClientTodos(\''+clientId+'\')">'+SVG_X+'</button>';
       ul.appendChild(row);
     });
     sec.appendChild(ul);
@@ -6895,13 +6913,13 @@ function applySettingsToDropdowns(){
 function renderSettingsList(arr,containerId,removeFunc){
   var el=document.getElementById(containerId);if(!el)return;
   el.innerHTML='';
-  if(!arr.length){el.innerHTML='<p style="font-size:11px;color:#999;margin-bottom:6px;">None added yet.</p>';return;}
+  if(!arr.length){el.innerHTML='<p style="font-size:12px;color:var(--text-muted);margin-bottom:6px;">None added yet.</p>';return;}
   arr.forEach(function(item,i){
     var div=document.createElement('div');
-    div.style.cssText='display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid #f0f0f0;';
+    div.style.cssText='display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid var(--border-light);';
     // Escape: `item` is operator-typed free text from six settings lists, re-rendered on every visit.
-    div.innerHTML='<span style="flex:1;font-size:12px;">'+escHtml(item)+'</span>'+
-      '<button class="btn btn-red" style="padding:2px 8px;font-size:10px;" onclick="'+removeFunc+'('+i+')">Remove</button>';
+    div.innerHTML='<span style="flex:1;font-size:13px;">'+escHtml(item)+'</span>'+
+      '<button class="quiet-remove" onclick="'+removeFunc+'('+i+')">Remove</button>';
     el.appendChild(div);
   });
 }
@@ -6911,8 +6929,6 @@ function renderSettings(){
   renderSettingsList(_customMeds,'customMedSettingsList','removeCustomMedSetting');
   renderSettingsList(_settingsRenewals,'renewalSettingsList','removeRenewalSetting');
   renderSettingsList(_settingsPlanTypes,'planTypeSettingsList','removePlanTypeSetting');
-  var nameEl=document.getElementById('settingsCrmName');
-  if(nameEl)nameEl.value=localStorage.getItem('crm_display_name')||'Liberty Bell Health';
 }
 function addAgentSetting(){var v=document.getElementById('newAgentInput').value.trim();if(!v)return;if(_settingsAgents.indexOf(v)!==-1){toast('Agent already exists.','info');return;}_settingsAgents.push(v);document.getElementById('newAgentInput').value='';saveSettings();renderSettings();populateDefaultAgentSelect();}
 function removeAgentSetting(i){var v=_settingsAgents[i];showConfirm('Remove this agent?',function(){if(!_removeByValue(_settingsAgents,v))return;saveSettings();renderSettings();populateDefaultAgentSelect();},{title:'Remove',okText:'Remove'});}
@@ -6922,7 +6938,6 @@ function addCustomMedSetting(){var v=document.getElementById('newCustomMedInput'
 function removeCustomMedSetting(i){var v=_customMeds[i];showConfirm('Remove this medication?',function(){if(!_removeByValue(_customMeds,v))return;_syncedSetItem('crm_custom_meds',JSON.stringify(_customMeds));renderSettings();},{title:'Remove',okText:'Remove'});}
 function addRenewalSetting(){var v=document.getElementById('newRenewalInput').value.trim();if(!v)return;if(_settingsRenewals.indexOf(v)!==-1){toast('Already exists.','info');return;}_settingsRenewals.push(v);document.getElementById('newRenewalInput').value='';saveSettings();renderSettings();}
 function removeRenewalSetting(i){var v=_settingsRenewals[i];showConfirm('Remove this renewal option?',function(){if(!_removeByValue(_settingsRenewals,v))return;saveSettings();renderSettings();},{title:'Remove',okText:'Remove'});}
-function saveCrmName(){var v=document.getElementById('settingsCrmName').value.trim();if(!v)return;_syncedSetItem('crm_display_name',v);document.querySelector('.sidebar .logo').childNodes[0].textContent=v;toast('CRM name updated!','success');}
 
 purgeLegacyAuditLog();
 try{initMSAL();loadCarriers();loadSettingsExtras();applySettingsToDropdowns();}catch(e){console.log('MSAL error:',e);showAuthScreen();}
