@@ -10,13 +10,13 @@ const T = '2026-06-15';
 const BASE = { first_name: 'Zz', last_name: 'Zztest', status: 'Active', phone: '555', household: [] };
 const H = (x) => Object.assign({ line: 'Health', carrier: '', plan_name: '', coverage_type: '', plan_type: '', premium: null, subsidy: null, effective_date: '', removed_at: '', covered: ['Applicant'] }, x);
 const ROWS = [
-  Object.assign({}, BASE, { id: 1, first_name: 'Zzone', agent: 'Zz Agent A', res_state: 'MI', res_zip: '48201-1234', res_county: 'Wayne', preferred_language: 'Spanish', lead_source: 'Referral: Zz Friend', renewed: 'Not Renewed', source_id: 'AB-1',
-    dob: '1961-09-20', plans: [H({ carrier: 'Zz Blue', plan_name: 'Zz Gold PPO', coverage_type: 'ACA/Marketplace', premium: 120, effective_date: '2026-01-01' }), H({ line: 'Dental', carrier: 'Zz Delta', effective_date: '2026-02-01' })] }),
+  Object.assign({}, BASE, { id: 1, first_name: 'Zzone', agent: 'Zz Agent A', res_state: 'MI', res_zip: '48201-1234', res_county: 'Wayne', preferred_language: 'Spanish', lead_source: 'Referral: Zz Friend', source_id: 'AB-1',
+    dob: '1961-09-20', plans: [H({ carrier: 'Zz Blue', plan_name: 'Zz Gold PPO', coverage_type: 'ACA/Marketplace', premium: 120, effective_date: '2025-01-01', plan_year: 2025 }), H({ line: 'Dental', carrier: 'Zz Delta', effective_date: '2026-02-01' })] }),
   Object.assign({}, BASE, { id: 2, first_name: 'Zztwo', agent: '', res_state: 'OH', lead_source: 'Datalot', dob: '1980-01-01',
     household: [{ first_name: 'Zzkid', last_name: 'Zztest', relation: 'Child', dob: '2000-03-04' }],
     plans: [H({ line: 'Dental', carrier: 'Zz Blue', effective_date: '2026-03-01' }), H({ carrier: 'Zz Old', coverage_type: 'Medicare', removed_at: '2025-12-31', effective_date: '2025-01-01' })] }),
   Object.assign({}, BASE, { id: 3, first_name: 'Zzthree', status: 'Pending', phone: '', dob: '1990-01-01', plans: [] }),
-  Object.assign({}, BASE, { id: 4, first_name: 'Zzfour', status: 'Lost', dob: '1970-01-01', renewed: 'Not Renewed', plans: undefined, plan_name: 'Zz Legacy', plan_carrier: 'Zz Blue', plan_type: 'ACA/Marketplace' }),
+  Object.assign({}, BASE, { id: 4, first_name: 'Zzfour', status: 'Lost', dob: '1970-01-01', plans: undefined, plan_name: 'Zz Legacy', plan_carrier: 'Zz Blue', plan_type: 'ACA/Marketplace' }),
 ];
 function setup(w) {
   resetStorage(w);
@@ -63,7 +63,9 @@ test('client filters: agent, state, name or member, language, county, ZIP, renew
   assert.deepStrictEqual(ids(w, { zip: '4820' }), [1]);
   assert.deepStrictEqual(ids(w, { zip: '48201-1234' }), [1], 'ZIP+4');
   assert.deepStrictEqual(ids(w, { zip: '201' }), [], 'starts with, not contains');
-  assert.deepStrictEqual(ids(w, { renewed: 'not renewed' }), [1, 4]);
+  assert.deepStrictEqual(ids(w, { renewed: 'todo' }), [1]);
+  assert.deepStrictEqual(ids(w, { renewed: 'done' }), []);
+  assert.deepStrictEqual([ids(w, { renewed: 'Not Renewed' }), ids(w, { renewed: '2026 Renewed' })], [[1], [1, 2, 3, 4]], 'saved before plan years');
   assert.deepStrictEqual(ids(w, { leadSource: 'Referral' }), [1], 'a packed referral is a Referral');
   assert.deepStrictEqual(ids(w, { leadSource: 'Datalot' }), [2]);
   assert.deepStrictEqual(ids(w, { referrer: 'friend' }), [1]);

@@ -34,7 +34,7 @@ test('every dashboard group has a place in a section', () => {
   const js = read('app.js');
   const groups = js.slice(js.indexOf('function dashboardGroups('), js.indexOf('var _dashOpen=null;'));
   const keys = Array.from(groups.matchAll(/\{key:'(\w+)'/g), (m) => m[1]);
-  assert.strictEqual(keys.length, 9);
+  assert.strictEqual(keys.length, 10);
   const placed = w.eval('_DASH_SECTIONS.reduce(function(a,s){return a.concat(s.keys);},[]).join()').split(',');
   assert.deepStrictEqual(placed, keys);
 });
@@ -43,7 +43,7 @@ test('More filters opens, and says how many hidden filters are on', () => {
   const w = loadApp().window;
   const d = w.document;
   d.body.insertAdjacentHTML('beforeend', '<button id="moreFiltersBtn"></button><div id="moreFilters" hidden></div>');
-  if (!d.getElementById('filterRenewed')) d.body.insertAdjacentHTML('beforeend', '<input id="filterRenewed">');
+  if (!d.getElementById('filterYear')) d.body.insertAdjacentHTML('beforeend', '<input id="filterYear">');
   if (!d.getElementById('searchSSN4')) d.body.insertAdjacentHTML('beforeend', '<input id="searchSSN4">');
   w.eval('toggleMoreFilters()');
   assert.strictEqual(d.getElementById('moreFilters').hidden, false);
@@ -58,7 +58,7 @@ test('More filters opens, and says how many hidden filters are on', () => {
 
 test('every filter the code reads is still on the clients page', () => {
   const html = read('index.html');
-  ['searchInput', 'searchSSN4', 'filterAgent', 'filterPlan', 'filterSpecial', 'filterRenewed', 'filterLeadSource', 'filterStatus']
+  ['searchInput', 'searchSSN4', 'filterAgent', 'filterPlan', 'filterSpecial', 'filterYear', 'filterLeadSource', 'filterStatus']
     .forEach((id) => assert.strictEqual(html.split('id="' + id + '"').length, 2, id));
 });
 

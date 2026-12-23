@@ -7,7 +7,7 @@ test('app.js loads and evaluates to completion', () => {
   const w = loadApp();
   assert.strictEqual(typeof w.escHtml, 'function');
   assert.strictEqual(typeof w.saveClient, 'function');
-  assert.ok(Array.isArray(w._settingsRenewals));
+  assert.ok(Array.isArray(w._settingsLeadSources));
 });
 
 test('escHtml neutralises the four HTML-significant characters', () => {

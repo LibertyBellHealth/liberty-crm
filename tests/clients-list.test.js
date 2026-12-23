@@ -15,7 +15,7 @@ function setup(w) {
   const html = (id, h) => { if (!w.document.getElementById(id)) w.document.body.insertAdjacentHTML('beforeend', h); };
   html('clientTable', '<table id="clientTable"><thead><tr><th data-col="name">Name</th></tr></thead><tbody id="clientTableBody"></tbody></table><div id="emptyState"></div>');
   ['searchInput', 'searchSSN4'].forEach((id) => html(id, '<input id="' + id + '">'));
-  ['filterAgent', 'filterPlan', 'filterSpecial', 'filterRenewed', 'filterLeadSource'].forEach((id) => html(id, '<select id="' + id + '"><option value=""></option></select>'));
+  ['filterAgent', 'filterPlan', 'filterSpecial', 'filterYear', 'filterLeadSource'].forEach((id) => html(id, '<select id="' + id + '"><option value=""></option></select>'));
   html('filterStatus', '<select id="filterStatus"><option value=""></option><option>Active</option><option>Lost</option></select>');
   html('clientColMenu', '<div id="clientColMenu"></div>');
   w.__rows = ROWS;

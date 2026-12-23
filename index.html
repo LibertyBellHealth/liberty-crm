@@ -219,11 +219,7 @@
           <option value="turning64">Turning 64 This Year</option>
           <option value="turning26">Turning 26 This Year</option>
         </select>
-          <select id="filterRenewed" onchange="filterClients()">
-          <option value="">All Renewal Status</option>
-          <option value="2026 Renewed">2026 Renewed</option>
-          <option value="Not Renewed">Not Renewed</option>
-        </select>
+          <select id="filterYear" onchange="filterClients()"><option value="">All plan years</option></select>
           <select id="filterLeadSource" onchange="filterClients()">
           <option value="">All Lead Sources</option>
           <option>Next Gen</option>
@@ -248,7 +244,7 @@
             <th class="sortable resizable" data-sortkey="planName" data-col="planName" onclick="sortClientBy('planName')">Plan Name<span class="resize-handle" onmousedown="startColResize(event,'planName')"></span></th>
             <th class="sortable resizable" data-sortkey="premium" data-col="premium" onclick="sortClientBy('premium')">Premium<span class="resize-handle" onmousedown="startColResize(event,'premium')"></span></th>
             <th class="sortable resizable" data-sortkey="agent" data-col="agent" onclick="sortClientBy('agent')">Agent<span class="resize-handle" onmousedown="startColResize(event,'agent')"></span></th>
-            <th class="sortable resizable" data-sortkey="renewed" data-col="renewed" onclick="sortClientBy('renewed')">Renewed<span class="resize-handle" onmousedown="startColResize(event,'renewed')"></span></th>
+            <th class="sortable resizable" data-sortkey="planYear" data-col="planYear" onclick="sortClientBy('planYear')">Plan Year<span class="resize-handle" onmousedown="startColResize(event,'planYear')"></span></th>
           </tr></thead>
           <tbody id="clientTableBody"></tbody>
         </table>
@@ -330,13 +326,14 @@
               <div class="field"><label>Level</label><select id="f_level"><option></option><option>Bronze</option><option>Silver</option><option>Gold</option><option>Platinum</option><option>Catastrophic</option></select></div>
               <div class="field"><label>Deductible</label><input id="f_deductible" oninput="fmtMoney(this)" onblur="fmtMoneyBlur(this)"></div>
             </div>
-            <div class="fg" style="grid-template-columns:0.9fr 0.9fr 0.9fr 0.9fr 1fr 1fr;gap:8px;margin-bottom:12px;">
+            <div class="fg" style="grid-template-columns:0.9fr 0.9fr 0.9fr 0.9fr 1fr 1fr 0.7fr;gap:8px;margin-bottom:12px;">
               <div class="field"><label>Co/MOOP</label><input id="f_comoop" oninput="fmtMoney(this)" onblur="fmtMoneyBlur(this)"></div>
               <div class="field"><label>Total Premium</label><input id="f_totalPremium" onfocus="premiumReady()" oninput="fmtMoney(this);premiumFill()" onblur="fmtMoneyBlur(this);premiumFill()"></div>
               <div class="field"><label>Subsidy</label><input id="f_subsidy" onfocus="premiumReady()" oninput="fmtMoney(this);premiumFill()" onblur="fmtMoneyBlur(this);premiumFill()"></div>
               <div class="field"><label>Premium</label><input id="f_premium" oninput="fmtMoney(this);premiumTyped(this);calcTotalMonthly()" onblur="fmtMoneyBlur(this);premiumLeft(this);calcTotalMonthly()"><small id="premiumNote" class="field-note" aria-live="polite"></small></div>
               <div class="field"><label>Health Pay Date</label><input type="date" id="f_healthPayDate"></div>
-              <div class="field"><label>Health Effective</label><input type="date" id="f_healthEffective"></div>
+              <div class="field"><label>Health Effective</label><input type="date" id="f_healthEffective" onchange="planYearFollow()"></div>
+              <div class="field"><label>Plan Year</label><select id="f_planYear" onchange="planYearPicked(this)"></select></div>
             </div>
             <div id="appointmentNote" class="appt-note" role="status"></div>
             <div id="planPicked" class="plan-picked"></div>
@@ -606,7 +603,6 @@
                 <select id="f_appState"><option value="">Not tracked</option><option value="needs_completion">Needs completion</option><option value="complete">Complete</option></select>
                 <div id="appTrackNote" style="font-size:12px;color:var(--text-muted);margin-top:3px;"></div>
               </div>
-              <div class="field"><label>Renewed</label><select id="f_renewed"><option></option><option>2026 Renewed</option><option>Not Renewed</option></select></div>
               <div class="field"><label>Mother's Maiden Name <button type="button" class="secret-show" data-show="f_mothersMaiden">Show</button></label><input id="f_mothersMaiden" type="text" class="masked" spellcheck="false" maxlength="100" onfocus="focusReveal(this)" onblur="blurReveal(this)" autocomplete="off" data-lpignore="true" data-1p-ignore></div>
             </div>
           </div>
@@ -800,7 +796,7 @@
             <div class="form-section-title">Lead & Agency Information</div>
             <div class="fg" style="grid-template-columns:1fr 1fr 1fr 1fr;gap:10px;margin-bottom:10px;">
               <div class="field"><label>Lead Source</label><select id="as_leadSource"><option value="">All</option><option>Next Gen</option><option>Datalot</option><option>Insurance Quotes</option><option>AWL</option><option>Smart Financial</option><option>Referral</option><option>Other</option></select></div>
-              <div class="field"><label>Renewed Status</label><select id="as_renewed"><option value="">All</option><option>2026 Renewed</option><option>Not Renewed</option></select></div>
+              <div class="field"><label>Plan Year</label><select id="as_planYear"><option value="">All</option></select></div>
               <div class="field"><label>Lead Date (Start)</label><input type="date" id="as_leadStart"></div>
               <div class="field"><label>Lead Date (End)</label><input type="date" id="as_leadEnd"></div>
             </div>
@@ -862,7 +858,7 @@
                 <label><input type="checkbox" id="rpt_agent" checked> Agent</label>
                 <label><input type="checkbox" id="rpt_leadSource"> Lead Source</label>
                 <label><input type="checkbox" id="rpt_leadDate"> Lead Date</label>
-                <label><input type="checkbox" id="rpt_renewed"> Renewed</label>
+                <label><input type="checkbox" id="rpt_planYear"> Plan Year</label>
               </div>
               <div class="acg-group"><div class="acg-title">Payment</div>
                 <label><input type="checkbox" id="rpt_bankName"> Bank Name</label>
@@ -899,7 +895,7 @@
               </div>
               <div style="overflow-x:auto;">
                 <table class="client-table" id="advSearchTable">
-                  <thead><tr><th>Name</th><th>DOB</th><th>Age</th><th>Phone</th><th>Email</th><th>Plan Type</th><th>Carrier</th><th>Premium</th><th>Agent</th><th>State</th><th>Renewed</th></tr></thead>
+                  <thead><tr><th>Name</th><th>DOB</th><th>Age</th><th>Phone</th><th>Email</th><th>Plan Type</th><th>Carrier</th><th>Premium</th><th>Agent</th><th>State</th><th>Plan Year</th></tr></thead>
                   <tbody id="advSearchBody"></tbody>
                 </table>
               </div>

@@ -24,12 +24,12 @@ const group = (w, key) => JSON.parse(JSON.stringify(w.dashboardGroups(T).find((g
 
 test('each box\'s number is the length of the list it opens', () => {
   const w = loadApp();
-  setup(w, [row(1, { status: 'Pending', lead_date: '2026-06-01', plan_name: null }), row(2, { renewed: 'Not Renewed' }),
+  setup(w, [row(1, { status: 'Pending', lead_date: '2026-06-01', plan_name: null }), row(2, { health_effective: '2025-01-01' }),
     row(3, { status: 'Pending', first_name: 'Zzold', lead_date: '2026-05-01', plan_name: null }), row(4, { status: 'Pending', first_name: 'Zznew', lead_date: T, plan_name: null })],
     [{ dbId: 5, task: 'Zz call', due: '2026-06-10', clientId: '1' }, { dbId: 6, task: 'Zz today', due: T }, { dbId: 7, task: 'Zz done', due: '2026-06-01', done: true }]);
   w.renderDashboard();
   const keys = Array.from(w.document.querySelectorAll('[data-dash]')).map((c) => c.getAttribute('data-dash'));
-  assert.strictEqual(keys.length, 7);
+  assert.strictEqual(keys.length, 8);
   for (const k of keys) {
     w.eval('_dashOpen=null;');
     w.document.querySelector('[data-dash="' + k + '"]').click();   // each click redraws the boxes
@@ -81,21 +81,21 @@ test('needs information uses the client page rule; a pending lead with no plan n
   ]);
   // The same rule from an opened client gives the same answer.
   const opened = w.dbRowToClient(row(3, { has_bank: false, ssn_last4: null, agent: '' }));
-  const full = { ssn: '', account_num: '', card_number: '', members: [], plans: [{ line: 'Health', effective_date: '2026-01-01' }] };
+  const full = { ssn: '', account_num: '', card_number: '', members: [], plans: [{ line: 'Health', effective_date: '2026-01-01', plan_year: 2026 }] };
   assert.deepStrictEqual(JSON.parse(JSON.stringify(w._needsInfo(full, opened).map((x) => x.label))), ['SSN', 'Payment method (bank or card)', 'Agent']);
 });
 
 test('clicking a client opens it; the clients page banner shows the same numbers', () => {
   const w = loadApp();
   const soon = w._monthsAhead(w.fmtToday(), 2);   // the page uses today's date
-  const opened = setup(w, [row(9, { renewed: 'Not Renewed', household: [{ first_name: 'Zzkid', dob: (+soon.slice(0, 4) - 26) + soon.slice(4, 8) + '15' }] })]);
+  const opened = setup(w, [row(9, { health_effective: '2025-01-01', household: [{ first_name: 'Zzkid', dob: (+soon.slice(0, 4) - 26) + soon.slice(4, 8) + '15' }] })]);
   w.renderDashboard();
   w.document.querySelector('[data-dash="turn26"]').click();
   w.document.querySelector('#dashList a').click();
   assert.deepStrictEqual(opened, ['9']);
   w.renderReminderBanner();
   const b = w.document.getElementById('reminderBanner').textContent;
-  assert.match(b, /1 · not renewed/);
+  assert.match(b, /1 · still to renew for 2026/);
   assert.match(b, /1 · turning 26 soon/);
 });
 
@@ -112,7 +112,7 @@ test('names and task text are escaped', () => {
 
 test('an older server (no household in the list) keeps the clients page and its old banner', () => {
   const w = loadApp();
-  setup(w, [row(1, { renewed: 'Not Renewed' })]);
+  setup(w, [row(1, { health_effective: '2025-01-01' })]);
   const views = [];
   stub(w, { showView: (v) => { views.push(v); w.document.getElementById('viewDashboard').style.display = v === 'dashboard' ? '' : 'none'; } });
   if (!w.document.getElementById('navDashboard')) w.document.body.insertAdjacentHTML('beforeend', '<button id="navDashboard"></button>');
@@ -121,7 +121,7 @@ test('an older server (no household in the list) keeps the clients page and its 
   assert.deepStrictEqual(views, ['clients']);
   assert.strictEqual(w.document.getElementById('navDashboard').style.display, 'none');
   w.renderReminderBanner();
-  assert.match(w.document.getElementById('reminderBanner').innerHTML, /quickFilterRenewed/, 'the old banner');
+  assert.match(w.document.getElementById('reminderBanner').innerHTML, /quickFilterYear/, 'the old banner');
   w._setDashSupported(true);
   assert.strictEqual(w.document.getElementById('navDashboard').style.display, '');
   w.renderReminderBanner();

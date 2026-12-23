@@ -279,7 +279,7 @@ function onSignedIn(account){
   // errors / usage to a specific person when debugging.
   try{window._aiUser=email;if(window.appInsights&&window.appInsights.setAuthenticatedUserContext)window.appInsights.setAuthenticatedUserContext(email);}catch(e){}
   refreshApiToken().then(function(){
-    try{loadSettingsAPI();}catch(e){} try{loadLists();}catch(e){} try{loadCarriers();}catch(e){} resetSessionTimer(); loadClients(); routeFromHash();
+    try{loadLists();}catch(e){} try{loadCarriers();}catch(e){} resetSessionTimer(); loadClients(); routeFromHash();
     // Migrate first, THEN load: anything still on this device has to reach the server before the
     // server's list replaces the in-memory one, or it is lost.
     try{migrateLegacyTodos().then(loadTasksAPI);}catch(e){} });
@@ -374,7 +374,6 @@ var _me='',_isOwner=false;             // who the server says this sign-in is
 var _PREF_START={opening_page:'dashboard',clients_start:'everyone',retry_days:2};
 var _prefs=Object.assign({},_PREF_START),_prefsUsed=false;
 var _teamNames=[],_settingsAgents=[],_settingsLeadSources=[],_settingsPlanTypes=[],_customMeds=[];
-var _settingsRenewals=['2026 Renewed','Not Renewed'];
 function _listsReset(){
   _lists={person:[],lead_source:[],plan_type:[],medication:[]};_listsState='';_listSeq++;
   _me='';_isOwner=false;_prefs=Object.assign({},_PREF_START);_prefsUsed=false;_listUsage=null;
@@ -430,13 +429,6 @@ function _usePrefs(){
 // The signed-in person, by the name on the team list; '' when the list doesn't have them.
 function _myAgent(){return _teamNames.indexOf(_me)>=0?_me:'';}
 function _myClientAgent(){return _settingsAgents.indexOf(_me)>=0?_me:'';}
-function loadSettingsAPI(){
-  if(!_apiToken)return Promise.resolve();
-  return fetch(API_BASE+'/settings?scope=health',{headers:apiHeaders()}).then(_apiOk).then(function(r){return r.json();}).then(function(s){
-    if(s&&Array.isArray(s.renewals)&&s.renewals.length){_settingsRenewals=s.renewals;applySettingsToDropdowns();}
-  }).catch(function(){ /* the renewal choices stay as they start; loadLists says when the server can't be reached */ });
-}
-
 function apiHeaders(){var h={'Content-Type':'application/json'};if(_apiToken)h['Authorization']='Bearer '+_apiToken;return h;}
 function authUploadHeaders(){return _apiToken?{'Authorization':'Bearer '+_apiToken}:{};}
 // The one account this session signed in as. Every token is asked for that account and checked on the way
@@ -513,7 +505,7 @@ function clientToDbRow(d){
     routing:d.f_routing, account_num:d.f_account, account_name:d.f_accountName,
     card_type:d.f_cardType, card_number:d.f_cardNumber, card_exp:d.f_cardExp,
     agent:d.f_agent, submitted_by:d.f_submittedBy, application_date:d.f_date,
-    lead_source:d.f_leadSource, lead_date:d.f_leadDate, renewed:d.f_renewed,
+    lead_source:d.f_leadSource, lead_date:d.f_leadDate,
     mothers_maiden:d.f_mothersMaiden, notes:d.f_notes,
     // Their own columns on a newer server, which then takes the markers out of notes / lead_source.
     status:clientStatus(d), referred_by:_referredByOf(d.f_leadSource),
@@ -575,7 +567,7 @@ function dbRowToClient(row){
     f_routing:row.routing, f_account:row.account_num, f_accountName:row.account_name,
     f_cardType:row.card_type, f_cardNumber:row.card_number, f_cardExp:row.card_exp,
     f_agent:row.agent, f_submittedBy:row.submitted_by, f_date:row.application_date,
-    f_leadSource:row.lead_source, f_leadDate:row.lead_date, f_renewed:row.renewed,
+    f_leadSource:row.lead_source, f_leadDate:row.lead_date,
     f_mothersMaiden:row.mothers_maiden, f_notes:row.notes,
     f_homecareClientId:row.homecare_client_id||'',
     f_rowVersion:row.row_version_hex||'',
@@ -592,6 +584,7 @@ function dbRowToClient(row){
   if(row.has_bank!==undefined)c.f_hasBank=!!row.has_bank;
   if(row.consent_count!==undefined)c.f_consentCount=Number(row.consent_count)||0;
   if(Array.isArray(row.plans))c.plans=row.plans;
+  var hp=_currentHealth(c);c.f_planYear=hp?hp.plan_year||(Array.isArray(row.plans)?'':+_isoDay(hp.effective_date).slice(0,4)||''):'';
   if(row.source_id)c.f_sourceId=row.source_id;
   // The "Application complete" tracker, where the server has it (Round E).
   if(Object.prototype.hasOwnProperty.call(row,'app_state')){
@@ -634,7 +627,7 @@ function loadClients(){
     _lastClientsFetch=Date.now();_clientsLoadFailed=false;
     // If any filter is currently active, re-run it against the new data so state is preserved
     var anyFilter=false;
-    ['searchInput','searchSSN4','filterAgent','filterPlan','filterSpecial','filterRenewed','filterLeadSource','filterStatus'].forEach(function(id){
+    ['searchInput','searchSSN4','filterAgent','filterPlan','filterSpecial','filterYear','filterLeadSource','filterStatus'].forEach(function(id){
       var el=document.getElementById(id);if(el&&el.value)anyFilter=true;
     });
     _fillFilters();
@@ -1064,7 +1057,7 @@ function fmtToday(){var d=new Date();return d.getFullYear()+'-'+String(d.getMont
 
 // ── Client-table sort / pagination / resize state (mirrors Home Care CRM pattern) ──
 var _clientSort={key:'name',dir:'asc'};
-var _clientColDefaults={name:15,dob:9.3,phone:12.2,email:9,planType:9.8,planName:10.5,premium:7.6,agent:8.5,renewed:8.6,homeCare:8};
+var _clientColDefaults={name:15,dob:9.3,phone:12.2,email:9,planType:9.8,planName:10.5,premium:7.6,agent:8.5,planYear:8.6,homeCare:8};
 var _clientColumnWidths=null;
 var _clientPage=1;
 var _clientPageSize=25;
@@ -1089,7 +1082,7 @@ function _clientSortCompare(a,b){
     if(k==='planName')return (c.f_planName||'').toLowerCase();
     if(k==='premium')return moneyNum(c.f_premium);
     if(k==='agent')return (c.f_agent||'').toLowerCase();
-    if(k==='renewed')return (c.f_renewed||'').toLowerCase();
+    if(k==='planYear')return +c.f_planYear||0;
     if(k==='homeCare')return (c.homecare_client_id||c.f_homecareClientId)?1:0;
     return 0;
   }
@@ -1181,12 +1174,12 @@ function _legacyReminderBanner(){
   var in60=new Date();in60.setDate(in60.getDate()+60);
   var renewingSoon=0,turning65=0,turning26=0;
   clients.forEach(function(c){
-    if(c.f_renewed==='Not Renewed')renewingSoon++;
+    if(_renewState(c)==='todo')renewingSoon++;
     if(!c.ownClientId&&turnsThisYear(c.f_dob,65))turning65++;
     if(turnsThisYear(c.f_dob,26))turning26++;
   });
   var items=[];
-  if(renewingSoon)items.push('<span class="rb-item"><a onclick="quickFilterRenewed(\'Not Renewed\')">'+renewingSoon+' client'+(renewingSoon===1?'':'s')+' not renewed</a></span>');
+  if(renewingSoon)items.push('<span class="rb-item"><a onclick="quickFilterYear(\'todo\')">'+renewingSoon+' client'+(renewingSoon===1?'':'s')+' still to renew for '+_renewYear()+'</a></span>');
   if(turning65)items.push('<span class="rb-item"><a onclick="quickFilterSpecial(\'turning65\')">'+turning65+' turning 65 this year</a></span>');
   if(turning26)items.push('<span class="rb-item"><a onclick="quickFilterSpecial(\'turning26\')">'+turning26+' turning 26 this year</a></span>');
   if(items.length){
@@ -1215,7 +1208,7 @@ function renderReminderBanner(){
   }
   el.style.display='';
 }
-function quickFilterRenewed(v){var s=document.getElementById('filterRenewed');if(s){s.value=v;filterClients();}}
+function quickFilterYear(v){var s=document.getElementById('filterYear');if(s){s.value=v;filterClients();}}
 function quickFilterSpecial(v){var s=document.getElementById('filterSpecial');if(s){s.value=v;filterClients();}}
 
 /* SWR-style revalidation — refetch clients when user returns to Clients view
@@ -1362,10 +1355,8 @@ function renderClientTable(data){
     var tr=document.createElement('tr');
     var badge=c.f_planType?'<span class="badge badge-blue">'+escHtml(c.f_planType)+'</span>':'';
     var phone=c.f_phone||'';var email=c.f_email||'';
-    // Renewed status → dot + plain text (matches Home Care's status pattern)
-    var renewedRaw=(c.f_renewed||'').trim();
-    var renewedDotClass=renewedRaw==='2026 Renewed'||renewedRaw.indexOf('Renewed')===0?'renewed':(renewedRaw==='Not Renewed'?'notrenewed':'');
-    var renewedCell=renewedRaw?'<span class="status-inline"><span class="status-dot '+renewedDotClass+'"></span>'+escHtml(renewedRaw)+'</span>':'';
+    var renews=_renewState(c);
+    var yearCell=c.f_planYear?'<span class="status-inline"'+(renews==='todo'?' title="Still to renew for '+_renewYear()+'"':'')+'><span class="status-dot '+(renews==='done'?'renewed':renews==='todo'?'warning':'')+'"></span>'+escHtml(c.f_planYear)+'</span>':'';
     tr.innerHTML='<td><input type="checkbox" class="row-cb" data-id="'+escHtml(c._id)+'" onchange="updateBulkBtn()"></td>'+
       '<td><span class="client-name-link link-plain" onclick="editClient(\''+escJsAttr(c._id)+'\')">'+escHtml(((c.f_firstName||'')+' '+(c.f_lastName||'')).trim())+'</span>'+
         (c.householdId?'<div class="member-hit">'+escHtml(_ownNote(c))+'</div>':'')+
@@ -1377,7 +1368,7 @@ function renderClientTable(data){
       '<td>'+escHtml(c.f_planName)+'</td>'+
       '<td>'+escHtml(moneyShow(c.f_premium))+'</td>'+
       '<td>'+escHtml(c.f_agent)+'</td>'+
-      '<td>'+renewedCell+'</td>'+
+      '<td>'+yearCell+'</td>'+
       extra.map(function(x){var v=escHtml(x.val(c));return '<td class="extra-col">'+(x.key==='status'?'<span class="pill pill-'+v.toLowerCase()+'">'+v+'</span>':v)+'</td>';}).join('')+
 '';
     tbody.appendChild(tr);
@@ -1394,7 +1385,7 @@ function filterClients(){
   var agent=document.getElementById('filterAgent').value;
   var plan=document.getElementById('filterPlan').value;
   var special=document.getElementById('filterSpecial').value;
-  var renewed=document.getElementById('filterRenewed').value;
+  var renews=document.getElementById('filterYear').value;
   var leadSource=document.getElementById('filterLeadSource').value;
   var status=(document.getElementById('filterStatus')||{}).value||'';
   var yr=new Date().getFullYear();
@@ -1410,7 +1401,7 @@ function filterClients(){
     var norm=function(v){return (v||'').toString().trim().toLowerCase();};
     if(agent&&norm(c.f_agent)!==norm(agent))return false;
     if(plan&&norm(c.f_planType)!==norm(plan))return false;
-    if(renewed&&norm(c.f_renewed)!==norm(renewed))return false;
+    if(renews&&_renewState(c)!==renews)return false;
     if(leadSource){
       // 'Referral' filter matches both plain 'Referral' and packed 'Referral: <name>'
       var cls=norm(c.f_leadSource),fls=norm(leadSource);
@@ -1430,7 +1421,7 @@ function filterClients(){
   renderClientTable(filtered);
 }
 // The less-used filters sit behind one button, which says how many of them are on.
-var _MORE_FILTERS=['searchSSN4','filterSpecial','filterRenewed','filterLeadSource'];
+var _MORE_FILTERS=['searchSSN4','filterSpecial','filterYear','filterLeadSource'];
 function _markMoreFilters(){
   var b=document.getElementById('moreFiltersBtn');if(!b)return;
   var n=_MORE_FILTERS.filter(function(id){return (document.getElementById(id)||{}).value;}).length;
@@ -1444,7 +1435,7 @@ function toggleMoreFilters(){
 function searchEveryone(){document.getElementById('filterAgent').value='';filterClients();}
 function clearFilters(){
   document.getElementById('searchInput').value='';document.getElementById('searchSSN4').value='';
-  ['filterAgent','filterPlan','filterSpecial','filterRenewed','filterLeadSource','filterStatus'].forEach(function(id){var el=document.getElementById(id);if(el)el.value='';});
+  ['filterAgent','filterPlan','filterSpecial','filterYear','filterLeadSource','filterStatus'].forEach(function(id){var el=document.getElementById(id);if(el)el.value='';});
   _markMoreFilters();
   _clientFilteredCache=clients.slice();
   _clientPage=1;
@@ -1465,7 +1456,7 @@ var FIELDS=['firstName','mi','lastName','relation','marital','gender','tobacco',
   'healthPayDate','healthEffective','ancilPayDate','ancilEffective','dentalPayDate','dentalEffective','totalFirstMonth',
   'primaryEmployer','primaryIncome','spouseEmployer','spouseIncome',
   'otherIncome1','otherIncomeAmt1','otherIncome2','otherIncomeAmt2','otherIncome3','otherIncomeAmt3','totalIncome',
-  'agent','submittedBy','date','leadSource','leadDate','renewed','notes','appState'];
+  'agent','submittedBy','date','leadSource','leadDate','notes','appState'];
 
 // A stored value missing from a dropdown (an old plan type, "Male", a former agent, a status like
 // "Lapsed") used to display blank and be saved blank. Add it as a marked option so it survives.
@@ -1752,7 +1743,7 @@ function _openClient(id,opts){
         // Blank on screen but NOT empty on file. Saving keeps the stored value (blanks never overwrite).
         toast('The '+row.unreadable_fields.map(function(f){return SENSITIVE_NAMES[f]||f;}).join(', ')+' on file for this client could not be read, so it shows blank. It is still stored — do not assume it is missing.','error',20000);
       }
-      try{setFormData(full);_attachRecords(rec);clearFormDirty();}
+      try{setFormData(full);_attachRecords(rec);clearFormDirty();if(rec)_focusPlanLine();}
       catch(e){console.log('setFormData(full) err:',e);full._unreadable=(full._unreadable||[]).concat(['form']);}
       // Kept as records but unreadable: the old way of saving would be refused, so don't offer it.
       if(row.records_error&&row.records_v2)full._unreadable=(full._unreadable||[]).concat(['plans and household']);
@@ -1819,6 +1810,39 @@ var _ANCIL_MAP=[['carrier','carrier'],['plan_name','planName'],['premium','premi
   ['prev_carrier','prevCarrier'],['prev_member_num','prevMemberNum']];
 var _PLAN_KEEP=['carrier','plan_name','coverage_type','plan_type','metal_level','prev_carrier','prev_member_num',
   'deductible','moop','total_premium','subsidy','premium','pay_date','effective_date','plan_year','waive_dental'];
+// Each health plan has a plan year, and that is the only record of a renewal. From October 15 the year being
+// sold is next year's; a client on an earlier year is still to renew.
+function _renewYear(day){day=String(day||fmtToday());return +day.slice(0,4)+(day.slice(5)>='10-15'?1:0);}
+// 'done', 'todo', or '' when renewing doesn't apply: no health plan, no year on it, or no longer a client.
+function _renewState(c,today){
+  if(_NEEDS_STATUSES.indexOf(clientStatus(c))<0||!+c.f_planYear)return '';
+  return +c.f_planYear>=_renewYear(today)?'done':'todo';
+}
+function _renewChoices(){var y=_renewYear();return [['todo','Still to renew for '+y],['done','On a '+y+' plan']];}
+function _fillYearFilters(){
+  [['filterYear','All plan years'],['as_planYear','All']].forEach(function(x){
+    var el=document.getElementById(x[0]);if(!el||el.tagName!=='SELECT')return;
+    var was=el.value;el.innerHTML=_reportOptions(_renewChoices(),x[1],was);
+  });
+}
+// The Plan year box. `auto`: nobody has chosen it, so it follows the start date.
+function _setPlanYear(v,auto){
+  var el=document.getElementById('f_planYear');if(!el)return;
+  var now=new Date().getFullYear(),years=[now-1,now,now+1];v=+v||0;
+  if(v&&years.indexOf(v)<0)years.push(v);
+  el.innerHTML='<option value=""></option>'+years.sort().map(function(y){return '<option'+(y===v?' selected':'')+'>'+y+'</option>';}).join('');
+  el.dataset.auto=auto?'1':'';el.dataset.start=_startYear()||'';
+}
+function _startYear(){var y=+_isoDay((document.getElementById('f_healthEffective')||{}).value).slice(0,4);return y>1900?y:0;}
+function planYearPicked(el){el.dataset.auto='';}
+// A new start date moves the year along, except back to a year already over: that client started long ago
+// and is on this year's plan.
+function planYearFollow(){
+  var el=document.getElementById('f_planYear'),y=_startYear();if(!el||!y)return;
+  var b=+el.value||0,follows=el.dataset.auto==='1'||String(b)===el.dataset.start;
+  if(b<y||(follows&&y>=new Date().getFullYear()))_setPlanYear(y,el.dataset.auto==='1');
+  el.dataset.start=y;
+}
 // Same rule as the server: blank = null, a number = the amount, anything else = undefined (refused).
 function _moneyVal(v){
   if(v==null||String(v).trim()==='')return null;
@@ -1935,7 +1959,8 @@ function _attachRecords(rec){
   _showPlanPick();showAppointmentNote();
   var hl=document.getElementById('healthPlanRec'),pp=document.getElementById('pastPlansForm');
   _showOwnMedicareMain(rec);
-  if(hl){hl.innerHTML='';hl._plan=null;delete hl.dataset.covers;delete hl.dataset.removed;}
+  if(hl){hl.innerHTML='';hl._plan=null;delete hl.dataset.covers;delete hl.dataset.removed;delete hl.dataset.renewNew;}
+  if(from)_setPlanYear(from.plan_year);else{_setPlanYear(_renewYear(),true);if(rec)planYearFollow();}
   if(pp)pp.innerHTML='';
   if(!rec)return;
   _memberRows().forEach(function(row,i){
@@ -1967,7 +1992,6 @@ function _attachRecords(rec){
       return '<div class="rv-past-plan"><div class="rv-past-when">Removed '+escHtml(_rvStamp(p.removed_at))+'</div>'+_rvPlan(p,p.line==='Health',{past:true})+'</div>';
     }).join('')+'</details>';
   }
-  if(rec)_focusPlanLine();
 }
 function ancilRemoveText(btn){
   var w=btn.closest('.ancil-row-wrap');
@@ -1979,9 +2003,9 @@ function removeHealthPlan(){
     if(!stillOnRef(ref))return;
     var hl=document.getElementById('healthPlanRec');if(!hl)return;
     hl._undo=_HEALTH_MAP.map(function(x){var e=document.getElementById('f_'+x[1]);return e?e.value:'';});
-    hl._undoCovers=hl.dataset.covers==null?null:hl.dataset.covers;
+    hl._undoCovers=hl.dataset.covers==null?null:hl.dataset.covers;hl._undoYear=(document.getElementById('f_planYear')||{}).value;
     _HEALTH_MAP.forEach(function(x){var e=document.getElementById('f_'+x[1]);if(e)e.value='';});
-    hl.dataset.removed='1';_premiumReset();
+    hl.dataset.removed='1';delete hl.dataset.renewNew;_premiumReset();_setPlanYear(_renewYear(),true);
     markFormDirty();try{calcTotalMonthly();}catch(e){}
     _renderPlanLine(hl);
   },{title:'Remove plan',okText:'Move to Past plans',danger:false});
@@ -1989,7 +2013,7 @@ function removeHealthPlan(){
 function undoRemoveHealthPlan(){
   var hl=document.getElementById('healthPlanRec');if(!hl||!hl._undo)return;
   _HEALTH_MAP.forEach(function(x,i){var e=document.getElementById('f_'+x[1]);if(!e)return;if(e.tagName==='SELECT')_setSelectValue(e,hl._undo[i]);else e.value=hl._undo[i];});
-  delete hl.dataset.removed;hl._undo=null;
+  delete hl.dataset.removed;hl._undo=null;_setPlanYear(hl._undoYear);
   if(hl._undoCovers==null)delete hl.dataset.covers;else hl.dataset.covers=hl._undoCovers;hl._undoCovers=null;_premiumReset();
   markFormDirty();try{calcTotalMonthly();}catch(e){}
   _renderPlanLine(hl);
@@ -2093,9 +2117,14 @@ function _collectRecords(){
   // A field with no box on the form (Subsidy, today) keeps the value on the record.
   var hv={};_HEALTH_MAP.forEach(function(x){var e=document.getElementById('f_'+x[1]);if(e)hv[x[0]]=String(e.value||'').trim();
     else if(!editingId&&_pdfCarry&&_pdfCarry['f_'+x[1]]!=null)hv[x[0]]=String(_pdfCarry['f_'+x[1]]).trim();});
+  if(hl&&hl.dataset.renewNew&&!hv.plan_name&&!hv.carrier)errs.push('Fill in the '+hl.dataset.renewNew+' health plan, or press Cancel to keep the plan they have.');
   if(Object.keys(hv).some(function(k){return hv[k];})){
     var removed=hl&&hl.dataset.removed==='1';
-    var hp=_planPayload(removed?null:rec.health,'Health',hv,'Health plan',errs);
+    var hp=_planPayload(removed?null:rec.health,'Health',hv,'Health plan',errs),yb=document.getElementById('f_planYear');
+    if(yb){
+      hp.plan_year=+yb.value||null;
+      if(hp.plan_year&&hp.plan_year<_startYear())errs.push('Health plan: the plan year is '+hp.plan_year+', but it starts in '+_startYear()+'.');
+    }
     // Exactly what the Covers line shows, also for a replacement plan.
     hp.covers=_coversPayload(_coversOf(hl),sent);
     var pick=_planPickNow();
@@ -2216,6 +2245,7 @@ function importPlanSummary(){
     if(el.tagName==='SELECT')_setSelectValue(el,got[f]);else el.value=got[f];
     names.push(_PLAN_FIELD_NAMES[f]||f);
   });
+  planYearFollow();
   // Not from the previous plan's subsidy: that one is flagged below instead.
   if(got.premium===undefined&&!oldSubsidy)premiumFill();else _premiumNote();
   closePlanPasteModal();
@@ -2450,7 +2480,7 @@ function _rvHouseholdLinks(row){
 // Plan history: each version says what changed from it to the next one (the newest to the plan now).
 var _RV_PLAN_LABELS=[['plan_name','Plan'],['carrier','Carrier'],['coverage_type','Coverage'],['plan_type','Type'],['metal_level','Level'],
   ['deductible','Deductible','money'],['moop','MOOP','money'],['total_premium','Total premium','money'],['subsidy','Subsidy','money'],
-  ['premium','Premium','money'],['effective_date','Effective','date'],['pay_date','Pay date','date'],['plan_year','Year'],
+  ['premium','Premium','money'],['effective_date','Effective','date'],['pay_date','Pay date','date'],['plan_year','Plan year'],
   ['waive_dental','Dental waived','bool'],['prev_carrier','Previous carrier'],['prev_member_num','Previous member #']];
 function _rvShow(v,kind){
   if(kind==='money')return _rvMoney(v);
@@ -2479,21 +2509,62 @@ function _rvChanges(before,after,names){
 function _rvHistory(p,names){
   var hist=Array.isArray(p.history)?p.history:[];
   if(!hist.length)return '';
-  return '<details class="rv-history"><summary>History ('+hist.length+')</summary><ul>'+hist.map(function(x,i){
+  // The last version of each earlier plan year, with its own numbers.
+  var seen={},years=p.line!=='Health'?'':hist.map(function(x){
+    var v=x.previous||{},y=+v.plan_year;if(!y||y>=+p.plan_year||seen[y])return '';seen[y]=1;
+    return '<details class="rv-history"><summary>'+y+' plan</summary>'+_rvPlan(Object.assign({},v,{line:'Health',history:null}),true,{past:true,names:names})+'</details>';
+  }).join('');
+  return years+'<details class="rv-history"><summary>History ('+hist.length+')</summary><ul>'+hist.map(function(x,i){
     var after=i===0?p:(hist[i-1].previous||{});
-    var ch=_rvChanges(x.previous,after,names);
-    return '<li><b>'+escHtml(_rvStamp(x.changed_at))+'</b>'+(x.changed_by?' · '+escHtml(x.changed_by):'')+': '+
+    var ch=_rvChanges(x.previous,after,names),yr=p.line==='Health'&&x.previous&&+x.previous.plan_year&&+after.plan_year>+x.previous.plan_year;
+    if(yr)ch=ch.filter(function(s){return s.indexOf('Plan year:')!==0;});
+    return '<li><b>'+escHtml(_rvStamp(x.changed_at))+'</b>'+(x.changed_by?' · '+escHtml(x.changed_by):'')+': '+(yr?'Renewed for '+escHtml(after.plan_year)+'. ':'')+
       (ch.length?escHtml(ch.join('; ')):'saved with no visible change')+'</li>';
   }).join('')+'</ul></details>';
 }
 
-// "Record renewal / change plan": a renewal is an edit in place (owner decision 2), so this opens the
-// form at that plan; Save keeps the version it replaces in History.
-var _focusPlanAfterLoad=null;   // {client, plan} until that client's records are in the form
-function recordPlanChange(planId,line){
+// Renew and Change plan both open the form at that plan. Save keeps the version it replaces in History.
+var _focusPlanAfterLoad=null;   // {client, plan, line, renew} until that client's records are in the form
+function recordPlanChange(planId,line,renew){
   if(editingId==null)return;
-  _focusPlanAfterLoad={client:String(editingId),plan:planId!=null&&planId!==''?String(planId):null,line:line||''};
+  _focusPlanAfterLoad={client:String(editingId),plan:planId!=null&&planId!==''?String(planId):null,line:line||'',renew:renew||null};
   editRecord();
+}
+// Same plan or a new one; nothing changes until the form is saved.
+function askRenew(planId){
+  var row=_recordViewRow,p=row&&(row.plans||[]).filter(function(x){return String(x.plan_id)===String(planId);})[0];
+  if(!p||String(row.id)!==String(editingId))return;
+  var year=_renewYear(),gone=_notOffered(p),old=document.getElementById('renewModal');if(old)old.remove();
+  var d=document.createElement('div');d.id='renewModal';d.className='modal-backdrop';
+  var opt=function(how,title,text,first){return '<button type="button" class="renew-pick'+(first?' first':'')+'" data-renew-how="'+how+'"><b>'+title+'</b><span>'+text+'</span></button>';};
+  d.innerHTML='<div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="renewTitle"><div class="modal-title" id="renewTitle">Renew for '+year+'</div>'+
+    '<div class="modal-hint">On file for '+escHtml(p.plan_year)+': '+escHtml([p.plan_name,p.carrier].filter(Boolean).join(', ')||'no plan name')+'</div>'+
+    (gone?'<div class="rv-warn">'+escHtml(gone)+'</div>':'')+
+    opt('same','Same plan','Opens with everything filled in. Change what is different this year.',!gone)+
+    opt('new','New plan','Opens with the plan fields empty.',!!gone)+
+    '<div class="modal-actions"><button type="button" class="btn" data-renew-how="">Cancel</button></div></div>';
+  d.addEventListener('click',function(e){
+    var b=e.target.closest('[data-renew-how]');if(!b&&e.target!==d)return;
+    var how=b&&b.getAttribute('data-renew-how');d.remove();
+    if(how)recordPlanChange(planId,'Health',{how:how,year:year});
+  });
+  d.addEventListener('keydown',function(e){if(e.key==='Escape')d.remove();});
+  document.body.appendChild(d);
+  d.querySelector('.renew-pick.first').focus();
+}
+function _notOffered(p){var n=p&&p.next_plan;return n&&!n.offered?'Plan not offered for '+n.year:'';}
+// Fills the form for a renewal and says what to check. The covered people and the kind of plan carry over either way.
+function _startRenewal(hl,r){
+  var p=hl._plan,was='The '+(p.plan_year||'old')+' plan goes to History.',next=p.next_plan&&p.next_plan.offered&&p.next_plan.year===r.year?p.next_plan.plan:null;
+  if(r.how==='new'){
+    _HEALTH_MAP.forEach(function(x){var e=document.getElementById('f_'+x[1]);if(e&&x[0]!=='coverage_type')e.value='';});
+    hl.dataset.renewNew=r.year;_planPick=null;
+  }else if(next)pickPlan(next,(_planInfoOf(p)||{}).silver);
+  _premiumReset();_setPlanYear(r.year);
+  _showPlanPick();showAppointmentNote();markFormDirty();try{calcTotalMonthly();}catch(e){}
+  return 'Renewing for '+r.year+'. '+(r.how==='new'?'Fill in the new plan, then Save. '
+    :next?'The deductible and MOOP are from the '+r.year+' plan list. The premium and subsidy are still from '+p.plan_year+': check them, then Save. '
+    :'These are the '+p.plan_year+' amounts. Check the premium, subsidy, deductible and MOOP, then Save. ')+was;
 }
 function _focusPlanLine(){
   var f=_focusPlanAfterLoad;
@@ -2504,12 +2575,13 @@ function _focusPlanLine(){
     if(hl&&hl._plan&&String(hl._plan.plan_id)===f.plan)target=hl.closest('.form-section')||hl;
     document.querySelectorAll('#ancilContainer .ancil-row-wrap').forEach(function(w){if(!target&&w._plan&&String(w._plan.plan_id)===f.plan)target=w;});
   }
+  var renews=f.renew&&target&&hl._plan&&String(hl._plan.plan_id)===f.plan;
   if(!target&&f.line==='Health'&&hl)target=hl.closest('.form-section')||hl;
   if(!target)target=document.getElementById('ancilContainer');
   if(!target)return;
   var old=document.getElementById('planChangeNote');if(old)old.remove();
   var n=document.createElement('div');n.id='planChangeNote';n.className='move-note';
-  n.textContent='Change what is new and Save. The version it replaces is kept in History. If this is a renewal, also set Renewed (Additional Information).';
+  n.textContent=renews?_startRenewal(hl,f.renew):'Change what is new and Save. The version it replaces is kept in History.';
   target.insertBefore(n,target.firstChild);
   setTimeout(function(){try{n.scrollIntoView({behavior:'smooth',block:'center'});}catch(e){}},0);
 }
@@ -2607,7 +2679,8 @@ document.addEventListener('click',function(e){
   var rm=t.closest('[data-cl-remove]');
   if(rm){e.preventDefault();removeContactLog(rm.getAttribute('data-cl-remove'));return;}
   var pc=t.closest('[data-plan-change]');
-  if(pc){e.preventDefault();recordPlanChange(pc.getAttribute('data-plan-change'),pc.getAttribute('data-plan-line'));}
+  if(pc&&pc.hasAttribute('data-renew')){e.preventDefault();askRenew(pc.getAttribute('data-plan-change'));}
+  else if(pc){e.preventDefault();recordPlanChange(pc.getAttribute('data-plan-change'),pc.getAttribute('data-plan-line'));}
 });
 
 // ── Consent (Round O): where each signed consent is kept. HealthSherpa holds the signed copy. ──────
@@ -2730,6 +2803,13 @@ function dashboardGroups(today){
     });
     return out.sort(function(a,b){return a.sort<b.sort?-1:a.sort>b.sort?1:0;});
   };
+  // A plan next year's list no longer has comes first: that client needs a new one.
+  var renewing=function(want){
+    return current.filter(function(c){return _renewState(c,today)===want;}).map(function(c){
+      var h=_currentHealth(c),gone=h.not_offered?'plan not offered for '+h.not_offered:'';
+      return {clientId:c._id,name:_dashName(c),detail:[_rvText(h.carrier),_rvText(h.plan_name),want==='todo'?'on a '+c.f_planYear+' plan':'',gone].filter(Boolean).join(' · '),sort:gone?0:1};
+    }).sort(function(a,b){return a.sort-b.sort;});
+  };
   var pending=current.filter(function(c){return clientStatus(c)==='Pending';}).map(function(c){
     var since=_rvText(c.f_leadDate)||String(c.f_created||'').slice(0,10),days=since?_dashDays(since,today):null;
     return {clientId:c._id,name:_dashName(c),detail:days==null?'no lead date':(days<=0?'came in today':'waiting '+days+' day'+(days===1?'':'s')),sort:days==null?-1:days};
@@ -2748,8 +2828,8 @@ function dashboardGroups(today){
     // Only where the server sends the count.
     (clients||[]).some(function(c){return c.f_consentCount!==undefined;})?{key:'consent',label:'No consent on file',tone:'warn',items:current.filter(function(c){return c.f_consentCount===0;}).map(function(c){
       return {clientId:c._id,name:_dashName(c),detail:'no Marketplace consent or Scope of Appointment recorded'};})}:null,
-    {key:'renew',label:'Not renewed',tone:'info',items:current.filter(function(c){return c.f_renewed==='Not Renewed';}).map(function(c){
-      return {clientId:c._id,name:_dashName(c),detail:[_rvText(c.f_planCarrier),_rvText(c.f_planName)].filter(Boolean).join(' · ')||'no health plan on file'};})},
+    {key:'renew',label:'Still to renew for '+_renewYear(today),tone:'warn',items:renewing('todo')},
+    {key:'renewed',label:'On a '+_renewYear(today)+' plan',tone:'info',items:renewing('done')},
     {key:'turn26',label:'Turning 26 soon',tone:'info',items:milestone(26)},
     {key:'turn65',label:'Turning 65 soon',tone:'info',items:milestone(65)}
   ].filter(Boolean);
@@ -2767,7 +2847,7 @@ function _setDashSupported(on){
 var _DASH_SECTIONS=[
   {title:'Today',keys:['overdue','today','pending']},
   {title:'Needs attention',keys:['needs','appfinish','consent']},
-  {title:'Renewals and birthdays',keys:['renew','turn26','turn65']}
+  {title:'Renewals and birthdays',keys:['renew','renewed','turn26','turn65']}
 ];
 function renderDashboard(){
   var host=document.getElementById('dashCards');if(!host)return;
@@ -2819,7 +2899,10 @@ function _needsFrom(f){
   if(quickLead)return need;
   if(!f.address)add('Residential address','contact');
   if(!f.health)add('Health plan','coverage');
-  else if(!f.health.effective)add('Health plan effective date','coverage');
+  else{
+    if(!f.health.effective)add('Health plan effective date','coverage');
+    if(!f.health.year)add('Plan year','coverage');
+  }
   if(!f.hasPayment)add('Payment method (bank or card)','payment');
   if(!f.agent)add('Agent','dates');
   if(!f.leadSource)add('Lead source','lead');
@@ -2836,8 +2919,8 @@ function _needsFactsFull(row,c){
   f.members=(row.members||[]).map(function(m){return _needsMember(m.first_name,m.last_name,m.dob);});
   if(Array.isArray(row.plans)){
     var h=row.plans.filter(function(p){return p.line==='Health';})[0];
-    f.health=h?{effective:_rvText(h.effective_date)}:null;
-  }else f.health=(_rvText(c.f_planName)||_rvText(c.f_planCarrier))?{effective:_rvText(c.f_healthEffective)}:null;
+    f.health=h?{effective:_rvText(h.effective_date),year:h.plan_year}:null;
+  }else f.health=(_rvText(c.f_planName)||_rvText(c.f_planCarrier))?{effective:_rvText(c.f_healthEffective),year:c.f_planYear||!Array.isArray(c.plans)}:null;
   f.hasPayment=!!(_rvText(row.account_num)||_rvText(row.card_number));
   return f;
 }
@@ -2845,7 +2928,7 @@ function _needsFactsList(c){
   var f=_needsCommon(c);
   f.hasSsn=!!_rvText(c.f_ssnLast4);
   f.members=(c.household||[]).map(function(m){return _needsMember(m.first_name,m.last_name,m.dob);});
-  f.health=(_rvText(c.f_planName)||_rvText(c.f_planCarrier))?{effective:_rvText(c.f_healthEffective)}:null;
+  f.health=(_rvText(c.f_planName)||_rvText(c.f_planCarrier))?{effective:_rvText(c.f_healthEffective),year:c.f_planYear||!Array.isArray(c.plans)}:null;
   f.hasPayment=!!(c.f_hasBank||_rvText(c.f_cardLast4));
   return f;
 }
@@ -2898,7 +2981,7 @@ function buildPrintHtml(row){
   p1.push('<p class="pr-omit">SSNs and bank and card details are not printed.</p>');
 
   p2.push(_prSection('Dates & totals',_prTable([_prRow('Health pay date',_rvDate(health.pay_date||c.f_healthPayDate)),
-    _prRow('Health effective',_rvDate(health.effective_date||c.f_healthEffective)),_prRow('Total monthly',c.f_totalMonthly),_prRow('Dental',_dentalWaivedOnly(c,others)?'Waived':'')])));
+    _prRow('Health effective',_rvDate(health.effective_date||c.f_healthEffective)),_prRow('Plan year',health.plan_year),_prRow('Total monthly',c.f_totalMonthly),_prRow('Dental',_dentalWaivedOnly(c,others)?'Waived':'')])));
   var inc=[_prRow('Primary occupation / employer',c.f_primaryEmployer),_prRow('Primary income',c.f_primaryIncome),
     _prRow('Spouse occupation / employer',c.f_spouseEmployer),_prRow('Spouse income',c.f_spouseIncome)];
   [1,2,3].forEach(function(i){if(c['f_otherIncome'+i]||c['f_otherIncomeAmt'+i])inc.push(_prRow('Other income: '+_rvText(c['f_otherIncome'+i]),c['f_otherIncomeAmt'+i]));});
@@ -3099,7 +3182,7 @@ function renderRecordView(row){
   // Someone who moved to their own application is still named in older versions.
   (row.moved_members||[]).forEach(function(m){if(m.member_id!=null&&!names[m.member_id])names[m.member_id]=_rvText(m.name)||'a former household member';});
   (row.former_members||[]).forEach(function(m){if(m.member_id!=null&&!names[m.member_id])names[m.member_id]=[m.first_name,m.last_name].map(_rvText).filter(Boolean).join(' ')||'a former household member';});
-  var po={names:names,canChange:true};
+  var po={names:names,canChange:true,canRenew:_NEEDS_STATUSES.indexOf(clientStatus(c))>=0};
   var cov=[];
   cov.push('<h4 class="rv-sub-title">Health plan</h4>');
   cov.push(health?_rvPlan(health,true,po):'<p class="rv-none">No health plan on file.</p>');
@@ -3171,7 +3254,7 @@ function renderRecordView(row){
     _rvSecret('Expires',_rvText(row.card_exp)?'••/••':'','card_exp')])));
 
   out.push(_rvSection('dates','Agent & dates',_rvGrid([
-    _rvField('Agent',c.f_agent),_rvField('Submitted by',c.f_submittedBy),_rvField('Application date',_rvDate(c.f_date)),_rvField('Renewed',c.f_renewed),
+    _rvField('Agent',c.f_agent),_rvField('Submitted by',c.f_submittedBy),_rvField('Application date',_rvDate(c.f_date)),
     _rvField('Health pay date',_rvDate(c.f_healthPayDate)),_rvField('Health effective',_rvDate(c.f_healthEffective)),
     _rvField('Total monthly',c.f_totalMonthly)].concat(
     // Older fields the form no longer has; shown only where a client still has a value.
@@ -3237,7 +3320,7 @@ function _rvMemberHistory(members,removed){
 function _rvPlan(p,isHealth,opts){
   opts=opts||{};
   var f=[_rvField(isHealth?'Plan':p.line,p.plan_name),_rvField('Carrier',p.carrier)];
-  if(isHealth)f.push(_rvField('Coverage',p.coverage_type),_rvField('Type',p.plan_type),_rvField('Level',p.metal_level),
+  if(isHealth)f.push(_rvField('Plan year',p.plan_year),_rvField('Coverage',p.coverage_type),_rvField('Type',p.plan_type),_rvField('Level',p.metal_level),
     _rvField('Deductible',_rvMoney(p.deductible)),_rvField('MOOP',_rvMoney(p.moop)),_rvField('Total premium',_rvMoney(p.total_premium)),_rvField('Subsidy',_rvMoney(p.subsidy)));
   f.push(_rvField(isHealth?'Premium (client)':'Premium',_rvMoney(p.premium)),_rvField('Effective',_rvDate(p.effective_date)),_rvField('Pay date',_rvDate(p.pay_date)));
   // Nobody listed means coverage was never recorded (plans from before Round A), so say nothing.
@@ -3249,7 +3332,9 @@ function _rvPlan(p,isHealth,opts){
   var from=_planInfoOf(p);
   if(from&&_rlo(from.name)===_rlo(p.plan_name))f.push('<div class="rv-plan-from">'+_planInfoLine(from,p.gov_plan_id)+'</div>');
   var h=_rvHistory(p,opts.names||{});
-  var btn=!opts.canChange?'':'<button type="button" class="link-btn rv-plan-change" data-plan-change="'+escHtml(p.plan_id!=null?p.plan_id:'')+'" data-plan-line="'+escHtml(p.line||'')+'">Record renewal / change plan</button>';
+  var at=' data-plan-change="'+escHtml(p.plan_id!=null?p.plan_id:'')+'" data-plan-line="'+escHtml(p.line||'')+'"',year=_renewYear();
+  var btn=!opts.canChange?'':'<div class="rv-plan-acts">'+(isHealth&&opts.canRenew&&p.plan_id!=null&&p.plan_year&&p.plan_year<year?'<button type="button" class="btn btn-blue" data-renew'+at+'>Renew for '+year+'</button>':'')+
+    '<button type="button" class="link-btn rv-plan-change"'+at+'>Change plan</button>'+(isHealth&&_notOffered(p)?'<span class="rv-not-offered">'+escHtml(_notOffered(p))+'</span>':'')+'</div>';
   return '<div class="rv-plan'+(isHealth?' rv-plan-health':'')+'">'+_rvGrid(f)+btn+h+'</div>';
 }
 
@@ -4589,14 +4674,14 @@ function bulkDelete(){
 
 // ── Reports (Phase 4, slice 4) ──────────────────────────────────────────────────────────────────
 // One spec drives the screen, the export and saved reports. Plan filters must all hold for the SAME plan.
-var REPORT_TEMPLATES=[['all','All clients'],['active','Active clients'],['pending','Pending applications'],['renewals','Not renewed (Active)'],
+var REPORT_TEMPLATES=[['all','All clients'],['active','Active clients'],['pending','Pending applications'],['renewals','Still to renew'],
   ['turn65','Turning 65 this year'],['turn26','Turning 26 this year'],['aca','ACA book of business'],['medicare','Medicare book of business'],['missing','Missing contact or active plan']];
 var REPORT_COLUMNS=[
   ['name','Name'],['dob','DOB'],['phone','Phone'],['email','Email'],['planType','Plan type'],['planName','Plan name'],['carrier','Carrier'],
-  ['ancillary','Other plans'],['premium','Premium'],['subsidy','Subsidy'],['agent','Agent'],['status','Status'],['renewal','Renewal'],
+  ['ancillary','Other plans'],['premium','Premium'],['subsidy','Subsidy'],['agent','Agent'],['status','Status'],['planYear','Plan year'],
   ['effective','Effective date'],['city','City'],['state','State'],['county','County'],['zip','ZIP'],['language','Preferred language'],
   ['leadSource','Lead source'],['referredBy','Referred by'],['application','Application'],['milestones','Age milestones'],['matching','Matching plans'],['sourceId','AgencyBloc ID']];
-var REPORT_DEFAULT_COLUMNS=['name','phone','planType','carrier','agent','status','renewal'];
+var REPORT_DEFAULT_COLUMNS=['name','phone','planType','carrier','agent','status','planYear'];
 var _PLAN_FILTERS=['planType','carrier','planName','policyStatus','from','to'];
 
 // One rule for comparing names everywhere (reports, carrier counts): trimmed, inner spaces collapsed, any case.
@@ -4646,7 +4731,7 @@ function _templateOk(t,c,today){
   switch(t){
     case 'active':return st==='Active';
     case 'pending':return st==='Pending';
-    case 'renewals':return st==='Active'&&_rlo(c.f_renewed)==='not renewed';
+    case 'renewals':return _renewState(c,today)==='todo';
     case 'turn65':return _milestones(c,today).some(function(m){return m.age===65;});
     case 'turn26':return _milestones(c,today).some(function(m){return m.age===26;});
     case 'aca':return st==='Active'&&ct==='aca/marketplace';
@@ -4675,6 +4760,9 @@ function reportSpecDefaults(){
 function runReportSpec(spec,today){
   var f=Object.assign(reportSpecDefaults(),spec||{});
   today=today||fmtToday();
+  // Reports saved before plan years: the old Renewed answers and column.
+  if(f.renewed==='Not Renewed')f.renewed='todo';else if(f.renewed!=='todo'&&f.renewed!=='done')f.renewed='';
+  if(f.columns)f.columns=f.columns.map(function(k){return k==='renewal'?'planYear':k;});
   var planFilter=_PLAN_FILTERS.some(function(k){return f[k]!==''&&f[k]!=null;})&&f.policyStatus!=='None';
   var rows=[];
   (clients||[]).forEach(function(c){
@@ -4685,7 +4773,7 @@ function runReportSpec(spec,today){
     if(f.language==='-'?!!_rlo(c.f_language):(f.language&&_rlo(c.f_language)!==_rlo(f.language)))return;
     if(f.county&&_rlo(c.f_resCounty).indexOf(_rlo(f.county))<0)return;
     if(f.zip&&String(c.f_resZip||'').replace(/\D/g,'').indexOf(String(f.zip).replace(/\D/g,''))!==0)return;
-    if(f.renewed&&_rlo(c.f_renewed)!==_rlo(f.renewed))return;
+    if(f.renewed&&_renewState(c,today)!==f.renewed)return;
     if(f.leadSource&&_rlo(canonicalLeadSource(/^referral\s*:/i.test(c.f_leadSource||'')?'Referral':c.f_leadSource))!==_rlo(f.leadSource))return;
     if(f.referrer&&(_rlo(c.f_leadSource)+' '+_rlo(_referredByOf(c.f_leadSource))).indexOf(_rlo(f.referrer))<0)return;
     if(!_ageOk(c,f,today))return;
@@ -4711,7 +4799,7 @@ function reportCell(key,r){
   // not the health plan beside it.
   var c=r.client,h=r.byPlan&&r.matching&&r.matching.length?r.matching[0]:_currentHealth(c);
   // Several plans matched: each one's value, in the same order in every column.
-  if(r.byPlan&&r.matching&&r.matching.length>1&&['planType','planName','carrier','premium','subsidy','effective'].indexOf(key)>=0){
+  if(r.byPlan&&r.matching&&r.matching.length>1&&['planType','planName','carrier','premium','subsidy','effective','planYear'].indexOf(key)>=0){
     var each=r.matching.map(function(p){return reportCell(key,{client:c,byPlan:true,matching:[p],milestones:r.milestones});});
     return each.some(Boolean)?each.map(function(v){return v||'\u2014';}).join('; '):'';
   }
@@ -4729,7 +4817,7 @@ function reportCell(key,r){
     case 'agent':return c.f_agent||'';
     case 'status':return clientStatus(c);
     case 'application':return (APP_STATES[c.f_appState]||'')+(c.f_appState&&c.f_appPdfAt?' (PDF attached)':'');
-    case 'renewal':return c.f_renewed||'';
+    case 'planYear':return h&&h.plan_year?String(h.plan_year):'';
     case 'effective':return h&&h.effective_date?_rvDate(h.effective_date):'';
     case 'city':return c.f_resCity||'';
     case 'state':return c.f_resSt||'';
@@ -4788,7 +4876,7 @@ function renderReportCards(){
       sel('language','Preferred language',_reportOptions([['-','Not specified']].concat(ch.languages),'Any',f.language))+
       inp('county','County contains')+inp('zip','ZIP starts with')+
       inp('minAge','Any member age from','number')+inp('maxAge','to','number')+
-      sel('renewed','Renewal',_reportOptions(_uniqSorted(['2026 Renewed','Not Renewed'].concat(_settingsRenewals||[])),'Any',f.renewed))+
+      sel('renewed','Plan year',_reportOptions(_renewChoices(),'Any',f.renewed))+
       sel('leadSource','Lead source',_reportOptions(ch.leadSources,'Any',f.leadSource))+
       inp('referrer','Lead source / referrer contains')+
       (_appTrackSupported?sel('application','Application',_reportOptions([['needs_completion','Needs completion'],['complete','Complete'],['none','Not tracked']],'Any',f.application)):'')+
@@ -4931,8 +5019,8 @@ function askExportAll(){
 }
 function exportExcel(){
   // §164.528: a bulk export of client records is a disclosure and must leave an audit record.
-  var rows=[['First Name','Last Name','DOB','Phone','Email','Plan Type','Plan Name','Premium','Subsidy','Agent','Lead Source','Renewed']];
-  clients.forEach(function(c){rows.push([c.f_firstName||'',c.f_lastName||'',c.f_dob||'',c.f_phone||'',c.f_email||'',c.f_planType||'',c.f_planName||'',c.f_premium||'',c.f_subsidy||'',c.f_agent||'',c.f_leadSource||'',c.f_renewed||'']);});
+  var rows=[['First Name','Last Name','DOB','Phone','Email','Plan Type','Plan Name','Premium','Subsidy','Agent','Lead Source','Plan Year']];
+  clients.forEach(function(c){rows.push([c.f_firstName||'',c.f_lastName||'',c.f_dob||'',c.f_phone||'',c.f_email||'',c.f_planType||'',c.f_planName||'',c.f_premium||'',c.f_subsidy||'',c.f_agent||'',c.f_leadSource||'',c.f_planYear||'']);});
   return _logThen('export','client list export downloaded by '+currentUserEmail(),function(){dlXLSX(rows,'clients.xlsx');});
 }
 function dlXLSX(rows,filename){
@@ -4951,7 +5039,7 @@ var CRM_IMPORT_FIELDS=[
   {key:'f_resCity',label:'City'},{key:'f_resSt',label:'State'},{key:'f_resZip',label:'Zip'},
   {key:'f_planName',label:'Plan Name'},{key:'f_planCarrier',label:'Carrier'},{key:'f_planType',label:'Plan Type'},{key:'f_premium',label:'Premium'},
   {key:'f_subsidy',label:'Subsidy'},{key:'f_agent',label:'Agent'},{key:'f_leadSource',label:'Lead Source'},
-  {key:'f_healthEffective',label:'Health Effective',date:true},{key:'f_totalMonthly',label:'Total Monthly'},
+  {key:'f_healthEffective',label:'Health Effective',date:true},{key:'f_planYear',label:'Plan Year'},{key:'f_totalMonthly',label:'Total Monthly'},
   {key:'f_medicareNum',label:'Medicare #'},{key:'f_medicaid',label:'Medicaid #'},{key:'f_notes',label:'Notes'}
 ];
 // The full application, as tools/applications_to_spreadsheet.py writes it. Matched by exact column name
@@ -5340,7 +5428,7 @@ function _sha256Hex(text){
 }
 function _importBatch(rows,mapping,allowDuplicates,dryRun){
   // The batch id is a hash of this body, so it must depend on the rows alone: the server sets app_state on imports.
-  var payload=rows.map(function(r){var b=clientToDbRow(_importRowToData(r,mapping));delete b.app_state;return b;});
+  var payload=rows.map(function(r){var d=_importRowToData(r,mapping),b=clientToDbRow(d);delete b.app_state;b.health_plan_year=String(d.f_planYear||'').trim()||_renewYear();return b;});
   var body=JSON.stringify(payload);
   return _sha256Hex((allowDuplicates?'dup:':'')+body).then(function(id){
     var q=[];if(dryRun)q.push('dry_run=1');if(allowDuplicates)q.push('allow_duplicates=1');if(id)q.push('batch_id='+id);
@@ -5441,6 +5529,7 @@ function importClients(){
     if(noName.length)lines.push('','No first or last name, NOT imported: '+_lineList(noName.map(_rowLine))+'.');
     var noAgent=rows.filter(function(r){return !String(_importRowToData(r,mapping).f_agent||'').trim();});
     if(noAgent.length)lines.push('','No agent in the file (imported with the agent left blank): '+_lineList(noAgent.map(_rowLine))+'.');
+    lines.push('',(mapping.f_planYear?'Health plans go in under the Plan Year in the file, or ':'Health plans go in as ')+_renewYear()+' plans'+(mapping.f_planYear?' where it is blank':'')+'. A plan that starts later goes in under the year it starts.');
     if(mapping._app)lines.push('',_fullAppSummary(isNew,mapping));
     lines.push('','Importing does not overwrite existing patients \u2014 it adds new ones.');
     var dupes=inCrm.length+repeated.length;
@@ -6340,11 +6429,10 @@ function showAppointmentNote(){
   var v=function(id){return (document.getElementById(id)||{}).value;};
   el.textContent=appointmentNote(v('f_planCarrier'),v('f_agent'),v('f_resSt'));
 }
-// The year whose plans to offer: the plan's start date, else next year once this year's are nearly over.
+// The year whose plans to offer: the Plan year box, or a start date later than it.
 function _planLookupYear(){
-  var d=_isoDay((document.getElementById('f_healthEffective')||{}).value);
-  if(d)return +d.slice(0,4);
-  var now=new Date();return now.getFullYear()+(now.getMonth()>=10?1:0);
+  var el=document.getElementById('f_planYear');
+  return (el&&el.dataset.auto!=='1'&&+el.value)||Math.max(_startYear(),(el&&+el.value)||0)||_renewYear();
 }
 // What the plan on the form was picked from: {id, info}. Info is kept with the client's plan for as long as the plan name stays.
 var _planPick=null;
@@ -6541,7 +6629,7 @@ function runAdvSearch(){
   var county=(document.getElementById('as_county').value||'').toLowerCase().trim();
   var email=(document.getElementById('as_email').value||'').toLowerCase().trim();
   var leadSource=document.getElementById('as_leadSource').value;
-  var renewed=document.getElementById('as_renewed').value;
+  var renews=document.getElementById('as_planYear').value;
   var leadStart=document.getElementById('as_leadStart').value;
   var leadEnd=document.getElementById('as_leadEnd').value;
   var createStart=document.getElementById('as_createStart').value;
@@ -6569,7 +6657,7 @@ function runAdvSearch(){
     if(county&&!(c.f_resCounty||'').toLowerCase().includes(county))return false;
     if(email&&!(c.f_email||'').toLowerCase().includes(email))return false;
     if(leadSource&&c.f_leadSource!==leadSource)return false;
-    if(renewed&&c.f_renewed!==renewed)return false;
+    if(renews&&_renewState(c)!==renews)return false;
     if(submittedBy&&!(c.f_submittedBy||'').toLowerCase().includes(submittedBy))return false;
     if(medicare==='yes'&&!hasMedicare(c))return false;
     if(medicare==='no'&&hasMedicare(c))return false;
@@ -6607,7 +6695,7 @@ function runAdvSearch(){
     tr.innerHTML='<td><span class="client-name-link" onclick="editClient(\''+escJsAttr(c._id)+'\')">'+escHtml(((c.f_firstName||'')+' '+(c.f_lastName||'')).trim())+'</span></td>'+
       '<td>'+escHtml(c.f_dob)+'</td><td>'+(age!==null?age:'')+'</td><td>'+escHtml(c.f_phone)+'</td><td>'+escHtml(c.f_email)+'</td>'+
       '<td>'+escHtml(c.f_planType)+'</td><td>'+escHtml(c.f_planCarrier)+'</td><td>'+escHtml(moneyShow(c.f_premium))+'</td>'+
-      '<td>'+escHtml(c.f_agent)+'</td><td>'+escHtml(c.f_resSt)+'</td><td>'+escHtml(c.f_renewed)+'</td>';
+      '<td>'+escHtml(c.f_agent)+'</td><td>'+escHtml(c.f_resSt)+'</td><td>'+escHtml(c.f_planYear)+'</td>';
     tbody.appendChild(tr);
   });
 }
@@ -6615,9 +6703,9 @@ function runAdvSearch(){
 function exportFullBackup(){
   // §164.528: a bulk export of client records is a disclosure and must leave an audit record.
   if(!clients.length){toast('No clients to export.','error');return;}
-  var rows=[['First Name','Last Name','DOB','Phone','Email','Plan Type','Plan Name','Carrier','Premium','Subsidy','Total Monthly','App Fee','Agent','Lead Source','Renewed','State','City','ZIP','County','Medicare','Medicaid','Notes','App Date']];
+  var rows=[['First Name','Last Name','DOB','Phone','Email','Plan Type','Plan Name','Carrier','Premium','Subsidy','Total Monthly','App Fee','Agent','Lead Source','Plan Year','State','City','ZIP','County','Medicare','Medicaid','Notes','App Date']];
   clients.forEach(function(c){
-    rows.push([c.f_firstName||'',c.f_lastName||'',c.f_dob||'',c.f_phone||'',c.f_email||'',c.f_planType||'',c.f_planName||'',c.f_planCarrier||'',c.f_premium||'',c.f_subsidy||'',c.f_totalMonthly||'',c.f_appFee||'',c.f_agent||'',c.f_leadSource||'',c.f_renewed||'',c.f_resSt||'',c.f_resCity||'',c.f_resZip||'',c.f_resCounty||'',hasMedicare(c)?'Yes':'No',hasMedicaid(c)?'Yes':'No',clientNotesText(c),c.f_date||'']);
+    rows.push([c.f_firstName||'',c.f_lastName||'',c.f_dob||'',c.f_phone||'',c.f_email||'',c.f_planType||'',c.f_planName||'',c.f_planCarrier||'',c.f_premium||'',c.f_subsidy||'',c.f_totalMonthly||'',c.f_appFee||'',c.f_agent||'',c.f_leadSource||'',c.f_planYear||'',c.f_resSt||'',c.f_resCity||'',c.f_resZip||'',c.f_resCounty||'',hasMedicare(c)?'Yes':'No',hasMedicaid(c)?'Yes':'No',clientNotesText(c),c.f_date||'']);
   });
   // fmtToday(), not toISOString(): the latter is UTC, so a backup taken after 8pm in Michigan
   // was filed under tomorrow's date — a disclosure record dated to the wrong day.
@@ -6841,7 +6929,7 @@ function hasMedicaid(c){return !!(c.f_hasMedicaid||String(c.f_medicaid||'').trim
 function calcClientAge(c){return ageFromDob(c.f_dob);}
 function clearAdvSearch(){
   ['as_firstName','as_lastName','as_dobStart','as_dobEnd','as_effStart','as_effEnd','as_leadStart','as_leadEnd','as_createStart','as_createEnd','as_premMin','as_premMax','as_state','as_zip','as_city','as_county','as_email','as_medication','as_submittedBy'].forEach(function(id){var el=document.getElementById(id);if(el)el.value='';});
-  ['as_agent','as_gender','as_tobacco','as_marital','as_planType','as_carrier','as_level','as_type','as_leadSource','as_renewed','as_ageGroup','as_medicare','as_medicaid'].forEach(function(id){var el=document.getElementById(id);if(el)el.value='';});
+  ['as_agent','as_gender','as_tobacco','as_marital','as_planType','as_carrier','as_level','as_type','as_leadSource','as_planYear','as_ageGroup','as_medicare','as_medicaid'].forEach(function(id){var el=document.getElementById(id);if(el)el.value='';});
   document.getElementById('advSearchResults').style.display='none';
   document.getElementById('advSearchEmpty').style.display='none';
   document.getElementById('advSearchExportBtn').style.display='none';
@@ -6856,7 +6944,7 @@ var REPORT_FIELDS=[
   ['planType','Plan Type',true],['planName','Plan Name',false],['carrier','Carrier',false],['level','Plan Level',false],['type','Network',false],['deductible','Deductible',false],
   ['premium','Premium',true],['subsidy','Subsidy',false],['totalMonthly','Total Monthly',false],['healthEffective','Health Effective',false],
   ['medicare','Medicare',false],['medicaid','Medicaid',false],
-  ['agent','Agent',true],['leadSource','Lead Source',false],['leadDate','Lead Date',false],['renewed','Renewed',false],
+  ['agent','Agent',true],['leadSource','Lead Source',false],['leadDate','Lead Date',false],['planYear','Plan Year',false],
   ['bankName','Bank Name',false],['accountType','Account Type',false],['accountName','Name on Account',false],
   ['cardType','Card Type',false],
   ['primaryEmployer','Primary Employer',false],['primaryIncome','Primary Income',false],['spouseEmployer','Spouse Employer',false],['spouseIncome','Spouse Income',false],
@@ -7750,10 +7838,7 @@ function applySettingsToDropdowns(){
     repopDatalist('leadSourceOptions',_settingsLeadSources);
     repopSel('f_planType',_settingsPlanTypes,'<option value="">Select</option>');
   }
-  repopSel('f_renewed',_settingsRenewals,'<option value=""></option>');
-  repopSel('as_renewed',_settingsRenewals,'<option value="">All</option>');
-  repopSel('filterRenewed',_settingsRenewals,'<option value="">All Renewal Status</option>');
-  _fillFilters();
+  _fillFilters();_fillYearFilters();
 }
 // What a filter offers: the list, plus anything clients still have that is hidden or not on it.
 var _FILTER_ON={agent:['f_agent',function(){return _settingsAgents;}],leadSource:['f_leadSource',function(){return _settingsLeadSources;}],planType:['f_planType',function(){return _settingsPlanTypes;}]};

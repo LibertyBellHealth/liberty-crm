@@ -1,5 +1,5 @@
 'use strict';
-// Phase 3 slice 6: plan history says what changed; "Record renewal / change plan" opens the form at that
+// Phase 3 slice 6: plan history says what changed; "Change plan" opens the form at that
 // plan; the contact log adds and removes through the server; tasks show on the read view. Made-up data.
 const { test } = require('node:test');
 const assert = require('node:assert');
@@ -69,12 +69,13 @@ test('plan history says what changed in each version, with names for who it cove
   assert.match(items[0], /Covers: Applicant, Zzkid Zztest → Applicant/);
   assert.match(items[1], /Carrier: Zz Old → Zz Health/);
   assert.match(items[1], /Premium: \$150\.00 → \$185\.00/);
-  assert.match(items[1], /Year: 2026 → 2027/);
+  assert.match(items[1], /Renewed for 2027\. /);
+  assert.doesNotMatch(items[1], /Plan year/, 'said once');
   assert.ok(!/Plan:/.test(items.join(' ')), 'what did not change is not listed');
   assert.ok(!w.document.querySelector('#rv-coverage img'), 'escaped');
 });
 
-test('"Record renewal / change plan" is on live plans only and opens the form at that plan', async () => {
+test('"Change plan" is on live plans only and opens the form at that plan', async () => {
   const w = loadApp(); setup(w, ROW);
   await openRead(w);
   const btns = w.document.querySelectorAll('#rv-coverage [data-plan-change]');

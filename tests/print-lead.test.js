@@ -49,7 +49,7 @@ const FULL = {
   agent: 'Zz Agent', lead_source: 'Datalot', account_num: '••••6789', card_number: '••••1111', routing: '••••0015', notes: 'Zz likes mornings',
   row_version_hex: 'AA', records_v2: true, members_json: '[]', ancil_plans_json: '[]',
   members: [{ member_id: 31, first_name: 'Zzkid', last_name: 'Zztest', dob: '2012-08-09', ssn: '•••-••-4444' }],
-  plans: [{ plan_id: 3, line: 'Health', plan_name: 'Zz Gold', carrier: 'Zz Health', premium: 185, effective_date: '2027-01-01', covers: { applicant: true, member_ids: [31] }, history: [] },
+  plans: [{ plan_id: 3, line: 'Health', plan_name: 'Zz Gold', carrier: 'Zz Health', premium: 185, effective_date: '2027-01-01', plan_year: 2027, covers: { applicant: true, member_ids: [31] }, history: [] },
     { plan_id: 4, line: 'Dental', plan_name: 'Zz Dental', carrier: 'Zz Teeth', premium: 30, history: [] }],
   past_plans: [], contacts: [],
 };
@@ -64,11 +64,11 @@ test('a complete application has no hint; what is missing is listed, each linkin
   const r = clone(FULL);
   r.dob = null; r.ssn = ''; r.phone = ''; r.res_zip = ''; r.account_num = ''; r.card_number = ''; r.agent = ''; r.lead_source = '';
   r.members[0].dob = null; r.members[0].first_name = 'Zz<img src=x>';
-  r.plans[0].effective_date = null;
+  r.plans[0].effective_date = null; r.plans[0].plan_year = null;
   setup(w, r);
   await openRead(w);
   assert.deepStrictEqual(needs(w), ['Date of birth', 'SSN', 'Date of birth for Zz<img src=x> Zztest', 'Phone or email', 'Residential address',
-    'Health plan effective date', 'Payment method (bank or card)', 'Agent', 'Lead source']);
+    'Health plan effective date', 'Plan year', 'Payment method (bank or card)', 'Agent', 'Lead source']);
   assert.ok(!w.document.querySelector('.rv-needs img'), 'escaped');
   assert.strictEqual(w.document.querySelector('.rv-needs a').getAttribute('data-jump'), 'household');
   const cardOnly = clone(FULL); cardOnly.account_num = '';

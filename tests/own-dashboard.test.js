@@ -5,7 +5,7 @@ const assert = require('node:assert');
 const { loadApp, resetStorage, stub } = require('./harness');
 
 const T = '2026-06-15';
-const row = (id, agent) => ({ id, first_name: 'Zz' + id, last_name: 'Zztest', status: 'Active', renewed: 'Not Renewed', agent, household: [] });
+const row = (id, agent) => ({ id, first_name: 'Zz' + id, last_name: 'Zztest', status: 'Active', plans: [{ line: 'Health', plan_name: 'Zz', plan_year: 2025 }], agent, household: [] });
 const task = (id, who, x) => Object.assign({ id, dbId: id, task: 'Zz task ' + id, due: T, done: false, priority: 'normal', clientId: '', assignedTo: who }, x);
 function setup(me) {
   const w = loadApp(); resetStorage(w);
