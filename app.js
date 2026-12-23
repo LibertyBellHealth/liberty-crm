@@ -14,11 +14,11 @@ function toast(msg, type, duration){
 // host) get the Health dev backend, so an untested build can never reach real patients.
 // Run localhost on port 4280: that is the origin allowed by dev's CORS and registered for sign-in.
 var _IS_LOCAL   = (location.hostname === 'localhost' || location.hostname === '127.0.0.1');
-var _PROD_HOST  = 'polite-pebble-039f4a010.7.azurestaticapps.net';
+var _PROD_HOSTS = ['crm.libertybellhealth.com', 'polite-pebble-039f4a010.7.azurestaticapps.net'];
 var PROD_API    = 'https://liberty-health-api.azurewebsites.net/api';   // Health's own backend (separated 2026-12-17)
 // Health's own dev backend: fake data, its own key, sign-in on.
 var HEALTH_DEV_API = 'https://liberty-health-api-dev.azurewebsites.net/api';
-var _ON_PROD    = location.hostname === _PROD_HOST;
+var _ON_PROD    = _PROD_HOSTS.indexOf(location.hostname) !== -1;
 var API_BASE    = _ON_PROD ? PROD_API : HEALTH_DEV_API;
 
 // ── Read-only mode (migration freeze) ──
@@ -63,7 +63,7 @@ var API_APP_ID  = _ON_PROD ? 'cd91282b-ecf9-42f7-b6eb-37d81e48456d' : '28359e78-
 var _apiToken   = null; // cached Bearer token, refreshed automatically
 var SP_CLIENT_ID = '63828fd5-e676-4dd7-bfaa-0055fdb9b3c7';
 var SP_TENANT_ID = '12be0d3c-3e63-429f-bf46-1a2f746aa25f';
-var REDIRECT_URI  = _IS_LOCAL ? location.origin : 'https://polite-pebble-039f4a010.7.azurestaticapps.net';
+var REDIRECT_URI  = (_IS_LOCAL || _ON_PROD) ? location.origin : 'https://polite-pebble-039f4a010.7.azurestaticapps.net';
 
 // Health CRM is Paul + Tommy only. Rob has Home Care access but must NOT reach
 // Health PHI — the backend enforces this too via checkApiKey(req,'health').

@@ -47,6 +47,13 @@ test('the production site still talks to production, unchanged', () => {
   assert.strictEqual(c.appId, PROD_APP, 'production must keep its own sign-in registration');
 });
 
+test('our own address is production too, and sign-in returns to it', () => {
+  const c = configAt('https://crm.libertybellhealth.com/');
+  assert.strictEqual(c.api, PROD_API);
+  assert.strictEqual(c.appId, PROD_APP);
+  assert.strictEqual(c.redirect, 'https://crm.libertybellhealth.com');
+});
+
 test('a PR preview talks to the dev backend, never production', () => {
   const c = configAt('https://polite-pebble-039f4a010-25.centralus.7.azurestaticapps.net/');
   assert.strictEqual(c.api, DEV_API, 'only the production site may use the production backend');
@@ -55,7 +62,8 @@ test('a PR preview talks to the dev backend, never production', () => {
 
 test('a lookalike host does not count as production', () => {
   for (const url of ['https://polite-pebble-039f4a010.7.azurestaticapps.net.example.com/',
-                     'https://xpolite-pebble-039f4a010.7.azurestaticapps.net/']) {
+                     'https://xpolite-pebble-039f4a010.7.azurestaticapps.net/',
+                     'https://crm.libertybellhealth.com.example.com/', 'https://xcrm.libertybellhealth.com/']) {
     assert.strictEqual(configAt(url).api, DEV_API, url);
   }
 });
