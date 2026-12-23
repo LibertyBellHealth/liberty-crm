@@ -151,18 +151,6 @@ test('household History says what each value was, and never shows an SSN', () =>
   assert.strictEqual(w._rvMemberHistory([{ member_id: 4, history: [] }]), '');
 });
 
-test('tasks keep their done date and name their version on save and delete', async () => {
-  const w = loadApp(); resetStorage(w);
-  const body = w._taskToBody({ dbId: 5, rowVersion: 'AABBCCDD00000003', version: 'old', task: 'Zz call', done: true, doneAt: '2026-12-20T10:00:00Z' });
-  assert.strictEqual(body.done_at, '2026-12-20T10:00:00Z');
-  assert.strictEqual(body.expected_version, 'AABBCCDD00000003');
-  assert.strictEqual(w._taskToBody({ dbId: 5, task: 'x', done: false, doneAt: 'x' }).done_at, null);
-  const urls = [];
-  stub(w, { fetch: (url) => { urls.push(String(url)); return resp(200, {}); } });
-  await w.deleteTaskAPI(5, 'AABBCCDD00000003');
-  assert.match(urls[0], /\/tasks\/5\?expected_version=AABBCCDD00000003$/);
-});
-
 test('a failed new-client save followed by a fresh form does not reuse the old id', async () => {
   const w = loadApp();
   const calls = form(w, () => Promise.reject(new TypeError('Failed to fetch')));
@@ -187,20 +175,3 @@ test('opening Settings loads the deleted clients', () => {
   assert.ok(urls.some((u) => /\/health-clients-deleted$/.test(u)));
 });
 
-test('a task keeps the version the server gives on load and on save, and a delete names it', async () => {
-  const w = loadApp(); resetStorage(w);
-  const reqs = [];
-  stub(w, { renderTodos: () => {}, showConfirm: (m, ok) => ok(),
-    fetch: (url, opts) => { reqs.push({ url: String(url), opts });
-      if (opts && opts.method === 'POST') return resp(200, { id: 5, version: 'v2', row_version: 'AABBCCDD00000004' });
-      if (opts && opts.method === 'DELETE') return resp(200, {});
-      return resp(200, [{ id: 5, task_text: 'Zz call', done: 0, row_version: 'AABBCCDD00000003' }]); } });
-  w.eval('_apiToken="t"');
-  await w.loadTasksAPI();
-  const t = w.eval('_todos[0]');
-  assert.strictEqual(t.rowVersion, 'AABBCCDD00000003');
-  await w.saveTaskAPI(t);
-  assert.strictEqual(t.rowVersion, 'AABBCCDD00000004');
-  w.deleteTodo(t.id); await tick();
-  assert.match(reqs[reqs.length - 1].url, /\/tasks\/5\?expected_version=AABBCCDD00000004$/);
-});

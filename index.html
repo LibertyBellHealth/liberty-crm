@@ -63,6 +63,8 @@
 </head>
 <body>
 <div id="toastContainer"></div>
+<div id="taskUndo" class="task-undo" role="status" hidden></div>
+<aside id="taskPanel" class="task-panel" aria-label="Task details" hidden></aside>
 
 <div id="authScreen" class="signin">
   <img src="brand/logo-cream-gold.svg" alt="Liberty Bell Health" width="320" height="57">
@@ -899,41 +901,29 @@
       </div>
     </div>
 
-    <!-- TO-DO LIST VIEW -->
+    <!-- TASKS VIEW -->
     <div id="viewTodo" class="view-panel" style="display:none;">
-      <div class="topbar">
-        <h2>Tasks</h2>
-        <button class="btn btn-blue" onclick="openAddTodo()">+ Add Task</button>
-        <button class="btn" onclick="clearCompletedTodos()" style="font-size:11px;">Clear Completed</button>
-      </div>
-      <div style="padding:16px;">
-        <div class="form-card">
-          <div class="form-section" id="todoAddSection" style="display:none;">
-            <div class="fg" style="grid-template-columns:1.5fr 1fr 0.8fr 0.9fr 0.8fr auto;gap:10px;align-items:end;">
-              <div class="field"><label>Task</label><input id="todoTaskInput" placeholder="What needs to be done?" onkeydown="if(event.key==='Enter')saveTodo()"></div>
-              <div class="field autocomplete-wrap"><label>Link to Client (optional)</label><input id="todoClientInput" placeholder="Type client name..." oninput="todoClientAC(this)" autocomplete="off"><div class="autocomplete-list" id="todoClientList"></div><input type="hidden" id="todoClientId"></div>
-              <div class="field"><label>Due Date</label><input type="date" id="todoDueInput"></div>
-              <div class="field"><label>Assigned to</label><select id="todoAssignInput"></select></div>
-              <div class="field"><label>Priority</label><select id="todoPriorityInput"><option value="normal">Normal</option><option value="high">High</option><option value="low">Low</option></select></div>
-              <div style="display:flex;gap:6px;align-items:flex-end;padding-bottom:1px;">
-                <button class="btn btn-blue" onclick="saveTodo()">Save</button>
-                <button class="btn" onclick="document.getElementById('todoAddSection').style.display='none'">Cancel</button>
-              </div>
-            </div>
+      <div class="topbar"><h2>Tasks</h2><select id="taskWho" class="dash-who" aria-label="Whose tasks" onchange="setTaskWho(this.value)"></select></div>
+      <div class="task-wrap">
+        <form id="taskAdd" class="task-add" autocomplete="off">
+          <div class="task-add-main">
+            <input id="todoTaskInput" aria-label="New task" placeholder="Add a task" maxlength="500">
+            <div class="autocomplete-wrap"><input id="todoClientInput" data-task-ac aria-label="Client (optional)" placeholder="Client (optional)"><div class="autocomplete-list"></div></div>
+            <button class="btn btn-blue" type="submit">Add</button>
           </div>
-          <div class="form-section">
-            <div style="display:flex;gap:10px;align-items:center;margin-bottom:12px;flex-wrap:wrap;">
-              <label for="taskWho" style="font-size:12px;font-weight:600;">Whose tasks</label>
-              <select id="taskWho" onchange="setTaskWho(this.value)"></select>
-              <label style="font-size:12px;display:flex;align-items:center;gap:4px;"><input type="checkbox" id="taskHighOnly" onchange="renderTodos()" style="width:auto;"> High priority only</label>
-            </div>
-            <div id="todoListContainer"></div>
-            <div id="todoEmpty" style="display:none;text-align:center;padding:30px;color:var(--text-muted);">
-              <p style="font-size:15px;margin-bottom:6px;">No tasks yet</p>
-              <p style="font-size:12px;">Click "+ Add Task" to get started.</p>
-            </div>
+          <div class="task-add-when">
+            <div class="task-days" id="taskAddDays"></div>
+            <input type="date" id="todoDueInput" aria-label="Date"><input type="time" id="todoTimeInput" aria-label="Time (optional)">
+            <select id="todoAssignInput" aria-label="Assigned to"></select>
           </div>
+          <p id="todoClientNote" class="task-add-note"></p>
+        </form>
+        <div class="task-bar">
+          <div class="task-tabs" id="taskTabs"></div>
+          <label class="task-high"><input type="checkbox" id="taskHighOnly"> High priority only</label>
+          <input type="search" id="taskSearch" aria-label="Search tasks" placeholder="Search tasks">
         </div>
+        <div id="todoListContainer" class="task-list"></div>
       </div>
     </div>
 

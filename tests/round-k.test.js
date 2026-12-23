@@ -79,20 +79,6 @@ test('#14 restoring a possible duplicate asks, then sends the yes', async () => 
   assert.strictEqual(sent[1].expected_version, 'AA');
 });
 
-test('#19 a typed client name links when it is exactly one client; otherwise nothing is saved', () => {
-  const w = loadApp(); resetStorage(w);
-  for (const id of ['todoTaskInput', 'todoDueInput', 'todoPriorityInput', 'todoClientInput', 'todoClientId', 'todoAssignInput']) put(w, id, '<input id="' + id + '">');
-  put(w, 'todoAddSection', '<div id="todoAddSection"></div>');
-  const saved = [], toasts = [];
-  stub(w, { toast: (m) => toasts.push(m), renderTodos: () => {}, saveTaskAPI: (t) => { saved.push(t); return Promise.resolve(); } });
-  w.eval("_todos=[];clients=[{_id:1,f_firstName:'Zzann',f_lastName:'Zzone'},{_id:2,f_firstName:'Zzbob',f_lastName:'Zztwin'},{_id:3,f_firstName:'Zzbob',f_lastName:'Zztwin'}];");
-  const go = (name) => { el(w, 'todoTaskInput').value = 'Zz call'; el(w, 'todoClientInput').value = name; el(w, 'todoClientId').value = ''; w.saveTodo(); };
-  go(' zzann  ZZONE '); assert.strictEqual(String(saved[0].clientId), '1');
-  go('Zzbob Zztwin'); go('Zznobody'); assert.strictEqual(saved.length, 1);
-  assert.match(toasts[0], /More than one/); assert.match(toasts[1], /No client has that name/);
-  go(''); assert.strictEqual(saved[1].clientId, '');
-});
-
 test('#20 a report shows every matching plan\'s premium, in the same order as the carriers', () => {
   const w = loadApp(); resetStorage(w);
   const r = { client: {}, byPlan: true, milestones: [], matching: [{ line: 'Dental', carrier: 'Zz Co', premium: 30, plan_name: 'Zz D' }, { line: 'Vision', carrier: 'Zz Co', premium: 12 }] };

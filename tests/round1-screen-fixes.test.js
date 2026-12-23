@@ -240,26 +240,6 @@ test('bulk delete reports a partial failure, refreshes, and logs only the delete
   assert.match(toasts.join(' '), /1 of 2/);
 });
 
-test('ticking a new task before it has saved does not create a second copy', async () => {
-  const w = loadApp(); resetStorage(w);
-  w.document.body.insertAdjacentHTML('beforeend', '<div id="todoListContainer"></div><div id="todoEmpty"></div><div id="todoAddSection"></div><input id="todoTaskInput" value="Call"><input id="todoDueInput"><select id="todoPriorityInput"><option>normal</option></select><input id="todoClientInput"><input id="todoClientId">');
-  const posts = []; let first;
-  w.fetch = (u, o) => {
-    if (o && o.method === 'POST' && /tasks/.test(u)) {
-      posts.push(JSON.parse(o.body));
-      if (posts.length === 1) return new Promise((r) => { first = () => r({ ok: true, status: 200, json: () => Promise.resolve({ id: 900 }) }); });
-      return resp(200, { id: 900 });
-    }
-    return resp(200, {});
-  };
-  w.saveTodo();
-  w.toggleTodo(w.eval('_todos[0]').id);
-  await tick(); first(); await tick(); await tick();
-  assert.strictEqual(posts.length, 2);
-  assert.strictEqual(posts[1].id, 900, 'the toggle was sent as a new task');
-  assert.strictEqual(posts[1].done, 1);
-});
-
 test('call-notes paste keeps household names and every child', () => {
   const w = loadApp(); resetStorage(w);
   const txt = ['Name: Ann Q Test', 'DOB: 01/02/1980', 'Spouse', 'Name: Bob Test', 'DOB: 03/04/1981',

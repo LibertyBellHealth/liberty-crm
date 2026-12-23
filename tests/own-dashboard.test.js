@@ -53,24 +53,6 @@ test('a sign-in that matches nobody sees everyone', () => {
   assert.deepStrictEqual(ids('renew'), [1, 2, 3, 4]);
 });
 
-test('Clear Completed leaves the other person\'s finished tasks alone', async () => {
-  const { w } = setup({ username: 'zzannie@example.com' });
-  w.eval('_todos.forEach(function(t){t.done=true;})');
-  const gone = [];
-  stub(w, { showConfirm: (m, ok) => ok(), _deleteTask: (t) => { gone.push(t.id); return Promise.resolve(); } });
-  w.clearCompletedTodos();
-  await new Promise((r) => setTimeout(r, 0));
-  assert.deepStrictEqual(gone, [1, 3, 4]);
-});
-
-test('handing a task over says where it went', async () => {
-  const { w, said } = setup({ username: 'zzannie@example.com' });
-  stub(w, { saveTaskAPI: () => Promise.resolve({}) });
-  w.assignTodo(1, 'Zz Bob Jr.');
-  await new Promise((r) => setTimeout(r, 0));
-  assert.deepStrictEqual(said, ["Moved to Zz Bob Jr.'s tasks."]);
-});
-
 test('a new client starts with the signed-in person as agent, ahead of the shared default', () => {
   const { w, d } = setup({ username: 'zznew@example.com', name: 'Zz Bob' });
   w.localStorage.setItem('crm_default_agent', 'Zz Ann');

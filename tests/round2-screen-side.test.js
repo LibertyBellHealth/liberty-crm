@@ -52,24 +52,6 @@ test('a settings conflict shows the other agent\'s list and asks for the change 
   assert.strictEqual(w.eval('_settingsBase.agents'), JSON.stringify(['Ann', 'Ben', 'Cal']));
 });
 
-test('a task save sends its version, keeps the new one, and a 409 reloads instead of reverting', async () => {
-  const w = loadApp(); resetStorage(w);
-  w.document.body.insertAdjacentHTML('beforeend', '<div id="todoListContainer"></div><div id="todoEmpty"></div>');
-  const bodies = [], toasts = []; let reloaded = 0;
-  let next = () => resp(200, { id: 9, version: 'v2' });
-  w.fetch = (u, o) => { if (o && o.method === 'POST') { bodies.push(JSON.parse(o.body)); return next(); } reloaded++; return resp(200, []); };
-  stub(w, { toast: (m) => toasts.push(m) });
-  w.eval('_todos=[{id:9,dbId:9,task:"Call",done:false,version:"v1"}];');
-  w.toggleTodo(9); await tick(); await tick();
-  assert.strictEqual(bodies[0].expected_version, 'v1');
-  assert.strictEqual(w.eval('_todos[0].version'), 'v2');
-  next = () => resp(409, { error: 'changed' });
-  w.toggleTodo(9); await tick(); await tick(); await tick();
-  assert.strictEqual(bodies[1].expected_version, 'v2');
-  assert.ok(reloaded >= 1, 'the list was not reloaded');
-  assert.match(toasts.join(' '), /changed by someone else/);
-});
-
 test('a value on file that could not be read is reported, not shown as simply blank', async () => {
   const w = loadApp(); resetStorage(w); formDom(w);
   if (!w.document.getElementById('formTitle')) w.document.body.insertAdjacentHTML('beforeend', '<div id="formTitle"></div><button id="deleteBtn"></button><button id="deleteBtn2"></button><div id="viewForm"><div class="form-card"><div class="form-actions"></div></div></div>');

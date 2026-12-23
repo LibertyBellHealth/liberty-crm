@@ -41,7 +41,7 @@ test('a task due today is not shown as overdue during the evening', () => {
   const html = w.document.getElementById('todoListContainer').textContent;
 
   assert.ok(!/Overdue/.test(html), 'a task due TODAY was flagged overdue');
-  assert.ok(/Due today/.test(html), 'a task due today was not flagged as due today');
+  assert.ok(/Today/.test(html) && /Call Ada/.test(html), 'a task due today was not under Today');
 });
 
 test('a task due tomorrow is not shown as due today during the evening', () => {
@@ -52,7 +52,7 @@ test('a task due tomorrow is not shown as due today during the evening', () => {
   w.eval('_todos=[{id:2,dbId:2,task:"Call Bo",done:false,priority:"normal",due:"2026-09-04",clientId:""}];');
   w.renderTodos();
   const html = w.document.getElementById('todoListContainer').textContent;
-  assert.ok(!/Due today/.test(html), "tomorrow's task was flagged as due today");
+  assert.ok(!/Call Bo/.test(html), "tomorrow's task was shown under Today");
 });
 
 test('the per-client task list uses the same local date', () => {
@@ -67,7 +67,7 @@ test('the per-client task list uses the same local date', () => {
   const sec = w.document.getElementById('clientTodoSection');
   assert.ok(sec, 'expected the client task section');
   // Overdue is rendered as red text on the due date; today's task must not be red.
-  assert.ok(!/#dc3545/.test(sec.innerHTML.split('Call Cal')[1] || ''),
+  assert.ok(!sec.querySelector('.late') && /Today/.test(sec.textContent),
     "a task due today was styled overdue in the client's task list");
 });
 

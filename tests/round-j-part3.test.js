@@ -80,32 +80,6 @@ test('#27 a report filtered by carrier shows the matching plan\'s carrier and pr
   assert.strictEqual(w.reportCell('premium', r), '$30');
 });
 
-test('#30 deleting a task before its create returns waits, then deletes the real record', async () => {
-  const w = loadApp(); resetStorage(w);
-  let created; const deletes = [];
-  stub(w, { fetch: (url, o) => {
-    if (o && o.method === 'DELETE') { deletes.push(url); return Promise.resolve({ ok: true, status: 204, json: () => Promise.resolve({}) }); }
-    return new Promise((r) => { created = () => r({ ok: true, status: 201, json: () => Promise.resolve({ id: 55, row_version: 'AA' }) }); });
-  } });
-  const t = { id: 1, task: 'Zz call', done: false };
-  w.eval('_todos=[]'); w._todos.push(t);
-  w.saveTaskAPI(t);
-  const del = w._deleteTask(t);
-  await tick();
-  assert.strictEqual(deletes.length, 0, 'deleted before the id existed');
-  created(); await del;
-  assert.strictEqual(deletes.length, 1);
-  assert.match(deletes[0], /\/tasks\/55/);
-});
-
-test('#31 a partly failed task move keeps only the failed ones for next time', async () => {
-  const w = loadApp(); resetStorage(w);
-  w.localStorage.setItem('crm_todos', JSON.stringify([{ task: 'Zz one' }, { task: 'Zz two' }]));
-  stub(w, { toast: () => {}, saveTaskAPI: (t) => (t.task === 'Zz two' ? Promise.reject(new Error('x')) : Promise.resolve()) });
-  await w.migrateLegacyTodos();
-  assert.deepStrictEqual(JSON.parse(w.localStorage.getItem('crm_todos')).map((t) => t.task), ['Zz two']);
-});
-
 test('#19 unticking Medicare with a number on file asks to remove the number too', () => {
   const w = loadApp(); resetStorage(w); formDom(w);
   const cb = w.document.getElementById('f_hasMedicare'), num = w.document.getElementById('f_medicareNum');

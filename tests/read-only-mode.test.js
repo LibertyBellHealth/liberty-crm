@@ -21,7 +21,7 @@ const SRC = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
 const WRITE_PATHS = Array.from(new Set((SRC.match(/fetch\(API_BASE\+'\/[a-z/-]+/g) || []).map(m => m.slice("fetch(API_BASE+'".length))));
 
 test('the source scan finds the known write endpoints', () => {
-  ['/health-clients', '/health-clients/bulk', '/documents', '/tasks', '/settings'].forEach(p =>
+  ['/health-clients', '/health-clients/bulk', '/documents', '/health-tasks', '/settings'].forEach(p =>
     assert.ok(WRITE_PATHS.includes(p) || WRITE_PATHS.some(x => x.startsWith(p)), p));
 });
 

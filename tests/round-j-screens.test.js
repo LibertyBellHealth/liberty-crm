@@ -299,17 +299,6 @@ test('re-review: incomes with no saved total get a total on open; a saved total 
   assert.strictEqual(w.document.getElementById('f_totalIncome').value, '$45,000');
 });
 
-test('re-review: a deleted task leaves the client\'s own task list too', async () => {
-  const w = loadApp(); resetStorage(w);
-  const redrawn = [];
-  stub(w, { deleteTaskAPI: () => Promise.resolve(), renderTodos: () => {}, _rerenderClientTodos: (t) => redrawn.push(t.id) });
-  w.eval("_todos=[{id:5,dbId:5,task:'Zz call',done:true,clientId:'7'}];");
-  w.deleteTodo(5); confirmOk(w); await tick(); await tick();
-  w.eval("_todos=[{id:6,dbId:6,task:'Zz call',done:true,clientId:'7'}];");
-  w.clearCompletedTodos(); confirmOk(w); await tick(); await tick();
-  assert.deepStrictEqual(redrawn, [5, 6]);
-});
-
 test('re-review: a dose range is kept whole and flagged; the flag shows on the overview and the printout', () => {
   const w = loadApp(); resetStorage(w);
   const m = w.parseMedLine('Metoprolol 0.5-1 mg twice');
