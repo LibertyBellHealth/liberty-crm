@@ -45,12 +45,27 @@ test('each box\'s number is the length of the list it opens', () => {
 
 test('turning 26 or 65 looks at every household member and names who', () => {
   const w = loadApp();
-  setup(w, [row(1, { dob: '1961-09-20', household: [{ first_name: 'Zzkid', last_name: 'Zztest', relation: 'Child', dob: '2000-03-04' }] }),
+  setup(w, [row(1, { dob: '1961-09-20', household: [{ first_name: 'Zzkid', last_name: 'Zztest', relation: 'Child', dob: '2000-07-04' }] }),
     row(2, { status: 'Lost', dob: '1961-01-01' })]);
   const t26 = group(w, 'turn26').items, t65 = group(w, 'turn65').items;
-  assert.deepStrictEqual(t26.map((i) => i.detail), ['Zzkid Zztest (Child) turns 26 on 03/04/2026']);
+  assert.deepStrictEqual(t26.map((i) => i.detail), ['Zzkid Zztest (Child) turns 26 on 07/04/2026']);
   assert.deepStrictEqual(t65.map((i) => i.detail), ['Zzfull Zztest (Applicant) turns 65 on 09/20/2026'], 'a lost client is left out');
   assert.strictEqual(t26[0].clientId, 1, 'opens the household');
+});
+
+test('only birthdays still ahead show, soonest first, across New Year', () => {
+  const w = loadApp();
+  setup(w, [row(1, { dob: '1961-05-24' }), row(2, { dob: '1961-12-10' }), row(3, { dob: '1961-07-01' }), row(4, { dob: '1961-12-30' })]);
+  assert.deepStrictEqual(group(w, 'turn65').items.map((i) => i.clientId), [3, 2], 'not one already past, nor one over 6 months away');
+  const late = w.eval("dashboardGroups('2025-12-22')").filter((g) => g.key === 'turn65')[0].items;
+  assert.deepStrictEqual(Array.from(late, (i) => i.clientId), [1], 'December looks into next year');
+});
+
+test('someone with their own Medicare client is listed there, not again in the household', () => {
+  const w = loadApp();
+  setup(w, [row(1, { dob: '1961-09-20', own_client_id: 9, household: [{ first_name: 'Zzsp', last_name: 'Zztest', dob: '1961-08-01', own_client_id: 10 }, { first_name: 'Zzbro', dob: '1961-08-02' }] }),
+    row(9, { dob: '1961-09-20', household_client_id: 1 })]);
+  assert.deepStrictEqual(group(w, 'turn65').items.map((i) => [i.clientId, i.detail.split(' ')[0]]), [[1, 'Zzbro'], [9, 'Zzfull']]);
 });
 
 test('needs information uses the client page rule; a pending lead with no plan needs only a birthday and contact', () => {
@@ -72,7 +87,8 @@ test('needs information uses the client page rule; a pending lead with no plan n
 
 test('clicking a client opens it; the clients page banner shows the same numbers', () => {
   const w = loadApp();
-  const opened = setup(w, [row(9, { renewed: 'Not Renewed', household: [{ first_name: 'Zzkid', dob: '2000-01-01' }] })]);
+  const soon = w._monthsAhead(w.fmtToday(), 2);   // the page uses today's date
+  const opened = setup(w, [row(9, { renewed: 'Not Renewed', household: [{ first_name: 'Zzkid', dob: (+soon.slice(0, 4) - 26) + soon.slice(4, 8) + '15' }] })]);
   w.renderDashboard();
   w.document.querySelector('[data-dash="turn26"]').click();
   w.document.querySelector('#dashList a').click();
@@ -80,7 +96,7 @@ test('clicking a client opens it; the clients page banner shows the same numbers
   w.renderReminderBanner();
   const b = w.document.getElementById('reminderBanner').textContent;
   assert.match(b, /1 · not renewed/);
-  assert.match(b, /1 · turning 26 in 2026/);
+  assert.match(b, /1 · turning 26 soon/);
 });
 
 test('names and task text are escaped', () => {

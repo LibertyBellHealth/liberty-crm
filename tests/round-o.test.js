@@ -73,14 +73,16 @@ test('a member with Medicare opens with the details showing; one without has onl
   assert.deepStrictEqual(['medicareNum', 'medicareA', 'medicareB'].map((n) => f(spouse, n).value), [MBI, '2020-02-01', '2020-03-01']);
 });
 
-test('what is typed is what is saved, per person', async () => {
+test('ticking Medicare on someone new points to their own client; details already here still save', async () => {
   const w = loadApp(); setup(w, WITH); await open(w);
-  const kid = rows(w)[0];
+  const [kid, spouse] = rows(w);
   tickBox(kid).checked = true; change(w, tickBox(kid));
   assert.strictEqual(kid.querySelector('.member-medicare-fields').hidden, false);
-  f(kid, 'medicareNum').value = '2eg4te5mk72'; w.formatMedicare(f(kid, 'medicareNum')); f(kid, 'medicareA').value = '2026-01-01';
+  assert.strictEqual(f(kid, 'medicareNum'), null, 'no second place to type the number');
+  assert.ok(kid.querySelector('.member-medicare [data-own-medicare]'));
+  f(spouse, 'medicareA').value = '2026-01-01';
   const pick = (m) => [m.member_id, m.has_medicare, m.medicare_num, m.medicare_a_eff, m.medicare_b_eff];
-  assert.deepStrictEqual(clone(sent(w).map(pick)), [[31, true, '2EG4-TE5-MK72', '2026-01-01', ''], [32, true, MBI, '2020-02-01', '2020-03-01']]);
+  assert.deepStrictEqual(clone(sent(w).map(pick)), [[31, true, '', '', ''], [32, true, MBI, '2026-01-01', '2020-03-01']]);
 });
 
 test('unticking with details on file asks first; yes clears them, no keeps them', async () => {

@@ -60,7 +60,7 @@ test('each household row has one "⋯" menu: Move to own application and Remove'
   setup(w, V2);
   await open(w);
   const r = rows(w)[1];
-  assert.strictEqual(r.querySelectorAll('button:not(.secret-show)').length, 4, 'the menu button and its three items (Move, Replace, Remove), nothing else');
+  assert.strictEqual(r.querySelectorAll('button:not(.secret-show)').length, 6, 'the menu button, its four items (own Medicare client, Move, Replace, Remove), and the same choice by the Medicare tick');
   const pop = menu(w, r);
   assert.strictEqual(pop.hidden, false);
   const mv = pop.querySelector('[data-member-move]');
