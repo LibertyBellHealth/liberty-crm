@@ -71,6 +71,8 @@ var ALLOWED_USERS = [
   'tommy@mybellcare.com',
   'paul@mybellcare.com'
 ];
+// Which agent a sign-in is, for their own dashboard and tasks. A sign-in not listed is matched by name.
+var SIGN_IN_AGENT={'tommy@mybellcare.com':'Thomas Jaboro','paul@mybellcare.com':'Paul Jaboro Jr.'};
 
 /* HTML-escape for interpolating client data into markup. Covers element text AND
    quoted attribute values. Client data reaches the DOM from paste-import and CSV,
@@ -1535,7 +1537,7 @@ function clearForm(){
     var el=document.getElementById(id);if(el)el.innerHTML='';
   });
   updateOtherIncomeAddBtn();
-  var ag=document.getElementById('f_agent');if(ag)ag.value=localStorage.getItem('crm_default_agent')||'Thomas Jaboro';
+  var ag=document.getElementById('f_agent');if(ag)ag.value=_myAgent()||localStorage.getItem('crm_default_agent')||'Thomas Jaboro';
   var sa=document.getElementById('f_diffMailing');if(sa)sa.checked=false;
   var ms=document.getElementById('mailingAddressSection');if(ms)ms.style.display='none';
   var at=document.getElementById('f_addressType');if(at){at.value='Mailing';updateMailingTitle();}
@@ -2626,12 +2628,13 @@ function dashboardGroups(today){
   today=today||fmtToday();
   var yr=Number(today.slice(0,4));
   var byId={};(clients||[]).forEach(function(c){byId[String(c._id)]=c;});
-  var current=(clients||[]).filter(function(c){return _DASH_CLIENT_STATUSES.indexOf(clientStatus(c))>=0;});
+  var who=_taskWho();
+  var current=(clients||[]).filter(function(c){return _DASH_CLIENT_STATUSES.indexOf(clientStatus(c))>=0&&_isWhose(c.f_agent,who);});
   var taskItem=function(t){
     var c=byId[String(t.clientId)];
     return {clientId:c?c._id:null,taskId:t.dbId||t.id,name:t.task||'(no text)',detail:(c?_dashName(c)+' · ':'')+'due '+_rvDate(t.due)};
   };
-  var open=(_todos||[]).filter(function(t){return !t.done&&t.due;});
+  var open=(_todos||[]).filter(function(t){return !t.done&&t.due&&_taskShown(t,who,false);});
   var milestone=function(age){
     var out=[];
     current.forEach(function(c){
@@ -2689,6 +2692,7 @@ var _DASH_SECTIONS=[
 ];
 function renderDashboard(){
   var host=document.getElementById('dashCards');if(!host)return;
+  _fillWho('dashWho');
   var wait=_clientsNotReady();
   if(wait){host.innerHTML='';var wl=document.getElementById('dashList');if(wl)wl.innerHTML='<p class="dash-hint">'+escHtml(wait)+'</p>';return;}
   var groups=dashboardGroups();
@@ -2852,7 +2856,7 @@ function openQuickLead(){
   var m=document.getElementById('quickLeadModal');if(!m)return;
   m.querySelectorAll('input,textarea').forEach(function(el){el.value='';});
   var ag=document.getElementById('ql_agent'),fa=document.getElementById('f_agent');
-  if(ag&&fa){ag.innerHTML=fa.innerHTML;ag.value=fa.options[0]?fa.options[0].value:'';}
+  if(ag&&fa){ag.innerHTML=fa.innerHTML;ag.value=_myAgent()||(fa.options[0]?fa.options[0].value:'');}
   m.style.display='flex';
   var f=document.getElementById('ql_first');if(f)f.focus();
 }
@@ -6743,9 +6747,9 @@ function openAddTodo(){
   document.getElementById('todoPriorityInput').value='normal';
   document.getElementById('todoClientInput').value='';
   document.getElementById('todoClientId').value='';
-  // A new task goes to whoever's tasks are on screen, else to nobody.
+  // A new task goes to whoever's tasks are on screen, else to the person adding it.
   var as=document.getElementById('todoAssignInput');
-  if(as){var w=_taskWho();as.innerHTML=_agentOptions(w&&w!=='-'?w:'','Not assigned');}
+  if(as){var w=_taskWho();as.innerHTML=_agentOptions(w==='-'?'':w||_myAgent(),'Not assigned');}
 }
 // The other agent deleted it: say so and drop it, rather than "Task not found" with the row still showing.
 function _taskGone(e){
@@ -6796,7 +6800,9 @@ function deleteTodo(id){
 function clearCompletedTodos(){
   // Pin the actual tasks now, not a count to re-derive after the dialog: the list can change
   // while it is open, and this used to re-filter _todos at OK-press time.
-  var doneTasks=_todos.filter(function(x){return x.done;});
+  // Only the ones on screen: another person's finished tasks are theirs to clear.
+  var who=_taskWho(),highOnly=!!(document.getElementById('taskHighOnly')||{}).checked;
+  var doneTasks=_todos.filter(function(x){return x.done&&_taskShown(x,who,highOnly);});
   if(!doneTasks.length){toast('No completed tasks to clear.','info');return;}
   showConfirm('Remove '+doneTasks.length+' completed task'+(doneTasks.length!==1?'s':'')+'?',function(){
     Promise.all(doneTasks.map(function(t){
@@ -6813,8 +6819,43 @@ function clearCompletedTodos(){
 }
 // Tasks page (Phase 4, slice 3): grouped by when they are due, for one agent or everyone.
 var _TASK_GROUPS=[['overdue','Overdue'],['today','Due today'],['week','Next 7 days'],['later','Later'],['nodate','No due date'],['done','Done']];
-function _taskWho(){try{return localStorage.getItem('lch_task_who')||'';}catch(e){return '';}}
-function setTaskWho(v){try{localStorage.setItem('lch_task_who',v||'');}catch(e){}renderTodos();}
+// Everyone shares the clients; the dashboard and tasks open on the signed-in person's own.
+function _myAgent(){
+  var acc=_activeAccount();if(!acc)return '';
+  var list=_settingsAgents||[],norm=function(v){return String(v||'').toLowerCase().replace(/[.,]/g,'').replace(/\s+(jr|sr|ii|iii)$/,'').replace(/\s+/g,' ').trim();};
+  var known=SIGN_IN_AGENT[String(acc.username||'').toLowerCase()];
+  if(known&&list.indexOf(known)>=0)return known;
+  var hits=list.filter(function(n){return norm(n)&&(norm(n)===norm(acc.name)||norm(n)===norm(known));});
+  return hits.length===1?hits[0]:'';
+}
+// The choice lasts until the page is reloaded, then it is their own again. A sign-in that matches no
+// agent starts on everyone, so nothing is hidden from them, and their choice is remembered.
+var _whoPick=null;
+function _taskWho(){
+  if(_whoPick!==null)return _whoPick;
+  var me=_myAgent();if(me)return me;
+  try{return localStorage.getItem('lch_task_who')||'';}catch(e){return '';}
+}
+function setTaskWho(v){
+  _whoPick=v||'';
+  if(!_myAgent())try{localStorage.setItem('lch_task_who',_whoPick);}catch(e){}
+  renderTodos();_dashRefresh();renderReminderBanner();
+}
+// Something with no agent, or one no longer on the list, shows on everyone's own view so it can't get lost.
+function _isWhose(agent,who){
+  if(!who)return true;
+  var known=!!agent&&(_settingsAgents||[]).indexOf(agent)>=0;
+  if(who==='-')return !agent;
+  return agent===who||(!known&&who===_myAgent());
+}
+function _fillWho(id){
+  var sel=document.getElementById(id);if(!sel)return;
+  var who=_taskWho(),me=_myAgent(),list=(_settingsAgents||[]).slice();
+  if(who&&who!=='-'&&list.indexOf(who)<0)list.push(who);
+  if(me)list=[me].concat(list.filter(function(a){return a!==me;}));
+  sel.innerHTML=list.map(function(a){return '<option value="'+escHtml(a)+'">'+escHtml(a)+(a===me?' (you)':'')+'</option>';}).join('')+'<option value="">Everyone</option><option value="-">Not assigned</option>';
+  sel.value=who;
+}
 function _addDays(day,n){var d=new Date(day+'T12:00:00');d.setDate(d.getDate()+n);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
 function taskGroup(t,today){
   if(t.done)return 'done';
@@ -6825,8 +6866,7 @@ function taskGroup(t,today){
 }
 // '' = everyone, '-' = nobody assigned, else an agent's name.
 function _taskShown(t,who,highOnly){
-  if(who==='-'&&t.assignedTo)return false;
-  if(who&&who!=='-'&&t.assignedTo!==who)return false;
+  if(!_isWhose(t.assignedTo,who))return false;
   if(highOnly&&t.priority!=='high')return false;
   return true;
 }
@@ -6845,11 +6885,7 @@ function _agentOptions(sel,blank){
 }
 function renderTodos(){
   var container=document.getElementById('todoListContainer');if(!container)return;
-  var whoSel=document.getElementById('taskWho'),who=_taskWho();
-  if(whoSel){
-    whoSel.innerHTML='<option value="">Everyone</option>'+(_settingsAgents||[]).map(function(a){return '<option'+(a===who?' selected':'')+'>'+escHtml(a)+'</option>';}).join('')+'<option value="-"'+(who==='-'?' selected':'')+'>Not assigned</option>';
-    whoSel.value=who;
-  }
+  var who=_taskWho();_fillWho('taskWho');
   var highOnly=!!(document.getElementById('taskHighOnly')||{}).checked;
   var today=fmtToday(); // local calendar day: after 8pm in Michigan, UTC is already tomorrow
   var groups=taskGroups(today,who,highOnly);
@@ -6892,7 +6928,9 @@ function assignTodo(id,who){
   var before=t.assignedTo||'';
   t.assignedTo=who||'';t._assignTouched=true;
   renderTodos();
-  saveTaskAPI(t).catch(function(e){
+  saveTaskAPI(t).then(function(){
+    if(who&&!_taskShown(t,_taskWho(),false))toast('Moved to '+who+'\'s tasks.','success');
+  }).catch(function(e){
     if(t.assignedTo===(who||''))t.assignedTo=before;
     renderTodos();
     if(e&&e.status===409){toast('That task was changed by someone else just now. The list has been reloaded.','error',12000);try{loadTasksAPI();}catch(_){}return;}
@@ -6932,6 +6970,7 @@ function renderClientTodos(clientId){
       row.style.cssText='display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid var(--border-light);font-size:12px;';
       row.innerHTML='<input type="checkbox" '+(t.done?'checked':'')+' onchange="toggleTodo('+t.id+');renderClientTodos(\''+clientId+'\')" style="cursor:pointer;">'+
         '<span style="flex:1;'+(t.done?'text-decoration:line-through;color:var(--text-muted);':'')+'">'+escHtml(t.task)+'</span>'+
+        (t.assignedTo?'<span style="font-size:11px;color:var(--text-muted);">'+escHtml(t.assignedTo)+'</span>':'')+
         (t.due?'<span style="font-size:10px;color:'+(overdue?'var(--error)':'var(--text-muted)')+';">'+t.due+'</span>':'')+
         (t.priority==='high'?'<span style="font-size:10px;color:var(--error);font-weight:bold;">High</span>':'')+
         '<button class="icon-btn icon-del" title="Delete task" aria-label="Delete task" onclick="deleteTodo('+t.id+');renderClientTodos(\''+clientId+'\')">'+SVG_X+'</button>';

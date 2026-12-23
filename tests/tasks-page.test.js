@@ -15,7 +15,7 @@ function setup(w, todos) {
   w.document.getElementById('taskHighOnly').checked = false;
   stub(w, { fmtToday: () => T });
   w.__t = todos;
-  w.eval('_todos=__t;_settingsAgents=["Zz Agent A","Zz Agent B"];_taskDoneOpen=false;');
+  w.eval('_todos=__t;_settingsAgents=["Zz Agent A","Zz Agent B"];_taskDoneOpen=false;_whoPick=null;');
 }
 const titles = (w) => Array.from(w.document.querySelectorAll('.task-group-title'), (h) => h.textContent.replace(/\s+(show|hide)$/, ''));
 const task = (id, extra) => Object.assign({ id, dbId: id, task: 'Zz task ' + id, done: false, priority: 'normal', due: '', clientId: '' }, extra);
