@@ -104,15 +104,34 @@ test('View clients opens Reports on the clients the count shows; inactive carrie
   assert.deepStrictEqual(opened, [{ template: 'active', carrier: 'Zz Blue' }]);
   w.eval('clients.push(Object.assign({}, clients[0], {_id: 991, f_status: "Cancelled"}))');
   assert.strictEqual(w.carrierPolicyCount('Zz Blue'), w.runReportSpec(opened[0]).rows.length, 'the count and the list agree (Round E)');
-  w.document.body.insertAdjacentHTML('beforeend', '<input id="f_planCarrier"><div id="carrierACList"></div><input id="f_planName"><datalist id="planNameList"></datalist>');
+  w.document.body.insertAdjacentHTML('beforeend', '<input id="f_planCarrier"><div id="carrierACList"></div><input id="f_planName"><div id="planNameACList"></div>');
   const inp = w.document.getElementById('f_planCarrier');
   inp.value = 'zz'; w.carrierAC(inp);
   const names = w.document.getElementById('carrierACList').textContent;
   assert.ok(names.includes('Zz Blue') && !names.includes('Zz Old'));
   inp.value = 'Zz Blue';
   w.eval('clients[0].f_planName="Zz Other"');
-  w.refreshPlanNameList();
-  assert.deepStrictEqual(Array.from(w.document.querySelectorAll('#planNameList option'), (o) => o.value), ['Zz Gold', 'Zz Silver', 'Zz Other'], 'known plans first');
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(w._knownPlanNames())), ['Zz Gold', 'Zz Silver', 'Zz Other'], 'known plans first');
+
+  // Plan Name suggests while typing, stays out of the way of a paste, and a pick fills the box.
+  const pn = w.document.getElementById('f_planName');
+  const list = w.document.getElementById('planNameACList');
+  const type = (v, how) => { pn.value = v; w.planNameAC(pn, { inputType: how || 'insertText' }); return list.style.display; };
+  assert.strictEqual(type('g'), 'none', 'one letter is too little to go on');
+  assert.strictEqual(type('gol'), 'block');
+  assert.strictEqual(list.textContent, 'Zz Gold');
+  assert.strictEqual(type('zz gold', 'insertFromPaste'), 'none');
+  assert.strictEqual(type('Zz Go', 'insertFromPaste'), 'none', 'nothing pops up on a paste');
+  type('oth');
+  list.firstChild.onmousedown();
+  assert.strictEqual(pn.value, 'Zz Other');
+  assert.strictEqual(list.style.display, 'none');
+  pn.value = '  Zz   Pasted Plan ';
+  w.planNameDone(pn);
+  assert.strictEqual(pn.value, 'Zz Pasted Plan', 'stray spaces from a copy are dropped');
+  w.eval('clients[0].f_planName="<img src=x> Plan"');
+  type('img');
+  assert.ok(!list.querySelector('img') && list.textContent.includes('<img src=x> Plan'), 'names are shown as text');
 });
 
 test('carrier text is escaped; the portal link only ever opens https', () => {

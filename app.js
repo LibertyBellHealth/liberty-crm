@@ -2135,8 +2135,7 @@ function _collectRecords(){
 }
 
 // Plan name → carrier: other clients on the same plan name say which carrier it is.
-function refreshPlanNameList(){
-  var dl=document.getElementById('planNameList');if(!dl)return;
+function _knownPlanNames(){
   var seen={};
   (clients||[]).forEach(function(c){var n=String(c.f_planName||'').trim();if(n)seen[n.toLowerCase()]=n;});
   // The chosen carrier's known plans come first, then plans other clients have.
@@ -2144,8 +2143,26 @@ function refreshPlanNameList(){
   var car=(carriers||[]).filter(function(x){return k&&_carrierKey(x.name)===k;})[0];
   var known=(car&&car.plans||[]).slice();
   known.forEach(function(p){delete seen[String(p).toLowerCase()];});
-  dl.innerHTML=known.concat(Object.keys(seen).sort().map(function(x){return seen[x];})).map(function(n){return '<option value="'+escHtml(n)+'">';}).join('');
+  return known.concat(Object.keys(seen).sort().map(function(x){return seen[x];}));
 }
+// Suggests while typing. A pasted name is already whole, so nothing pops up over the form.
+function planNameAC(el,ev){
+  var list=document.getElementById('planNameACList');if(!list)return;
+  list.style.display='none';
+  var q=(el.value||'').toLowerCase().trim();
+  if(q.length<2||(ev&&/^insertFrom(Paste|Drop)/.test(ev.inputType||'')))return;
+  var m=_knownPlanNames().filter(function(n){var x=String(n).toLowerCase();return x!==q&&x.indexOf(q)!==-1;}).slice(0,10);
+  if(!m.length)return;
+  list.innerHTML='';
+  m.forEach(function(n){
+    var d=document.createElement('div');d.textContent=n;
+    d.onmousedown=function(){el.value=n;list.style.display='none';markFormDirty();planCarrierMemory();};
+    list.appendChild(d);
+  });
+  list.style.display='block';
+}
+// Copied names often carry stray spaces, which would make one plan look like two.
+function planNameDone(el){el.value=String(el.value||'').replace(/\s+/g,' ').trim();planCarrierMemory();}
 function planCarrierMemory(){
   var nm=document.getElementById('f_planName'),ca=document.getElementById('f_planCarrier');
   if(!nm||!ca||ca.value.trim())return;
