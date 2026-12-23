@@ -31,7 +31,7 @@ function setup(tasks, now) {
   (tasks || []).forEach(srv.add);
   const reply = (status, body) => Promise.resolve({ ok: status < 400, status, json: () => Promise.resolve(JSON.parse(JSON.stringify(body))) });
   const said = [];
-  stub(w, { fmtToday: () => T, _taskClockNow: () => now || '10:00', toast: (m) => said.push(m), editClient: (id) => srv.calls.push('open client ' + id), _activeAccount: () => ({ username: 'zza@example.com' }),
+  stub(w, { fmtToday: () => T, _taskClockNow: () => now || '10:00', toast: (m) => said.push(m), editClient: (id) => srv.calls.push('open client ' + id), 
     fetch: (url, o) => {
       const p = String(url).split('/api')[1], b = o && o.body ? JSON.parse(o.body) : null;
       srv.calls.push(b ? { p, b } : p);
@@ -56,7 +56,7 @@ function setup(tasks, now) {
       if (srv.lose) { srv.lose = false; return Promise.reject(new TypeError('Failed to fetch')); }
       return reply(res[0], res[1]);
     } });
-  w.eval('_settingsAgents=["Zz Ann","Zz Bob"];SIGN_IN_AGENT={"zza@example.com":"Zz Ann","zzb@example.com":"Zz Bob"};_whoPick="";_apiToken="t";_tasksState="";_taskView="today";_taskFound=null;_taskPanel=null;_todos=[];' +
+  w.eval('_teamNames=["Zz Ann","Zz Bob"];_settingsAgents=_teamNames.slice();_me="Zz Ann";_prefs=Object.assign({},_PREF_START);_lists.person=[{id:1,name:"Zz Ann",sign_in:"zza@example.com"},{id:2,name:"Zz Bob",sign_in:"zzb@example.com"}];_whoPick="";_apiToken="t";_tasksState="";_taskView="today";_taskFound=null;_taskPanel=null;_todos=[];' +
     'clients=[{_id:7,f_firstName:"Zzcara",f_lastName:"Zzone",f_phone:"(555) 010-0000",f_dob:"1980-01-02"},{_id:8,f_firstName:"Zztwin",f_lastName:"Zzsame",f_dob:"1980-01-02"},{_id:9,f_firstName:"Zztwin",f_lastName:"Zzsame",f_dob:"1990-01-02"}];');
   const $ = (s) => d.querySelector(s), $$ = (s) => Array.from(d.querySelectorAll(s));
   return { w, d, srv, said, reply, $, $$,

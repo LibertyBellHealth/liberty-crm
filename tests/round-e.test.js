@@ -15,49 +15,6 @@ function views(w) {
   if (!w.document.querySelector('.main')) w.document.body.insertAdjacentHTML('beforeend', '<div class="main"></div>');
 }
 
-test('two quick settings changes go out one after the other, the second against the first one\'s result', async () => {
-  const w = loadApp(); resetStorage(w);
-  w.eval('_apiToken="fake"; _settingsPushInFlight=0;');
-  const posts = [], toasts = [];
-  let release;
-  stub(w, { toast: (m) => toasts.push(m), fetch: (u, o) => {
-    if (!(o && o.method === 'POST')) return resp(200, { agents: ['Zzann'] });
-    const b = JSON.parse(o.body); posts.push(b);
-    if (posts.length === 1) return new Promise((r) => { release = () => r({ ok: true, status: 200, json: () => Promise.resolve({}) }); });
-    return resp(200, {});
-  } });
-  await w.loadSettingsAPI();
-  w.localStorage.setItem('crm_agents', JSON.stringify(['Zzann', 'Zzben']));
-  w._pushSettings();
-  w.localStorage.setItem('crm_agents', JSON.stringify(['Zzann', 'Zzben', 'Zzcal']));
-  w._pushSettings();
-  await tick();
-  assert.strictEqual(posts.length, 1, 'the second waits');
-  release(); for (let i = 0; i < 6; i++) await tick();
-  assert.strictEqual(posts.length, 2);
-  assert.deepStrictEqual(J(posts[1]._expected.agents), ['Zzann', 'Zzben'], 'measured from what the first saved');
-  assert.deepStrictEqual(J(posts[1].agents), ['Zzann', 'Zzben', 'Zzcal']);
-  assert.strictEqual(toasts.length, 0);
-  assert.strictEqual(w.eval('_settingsPushing'), false);
-});
-
-test('a conflict drops the waiting save: the other agent\'s list is what shows', async () => {
-  const w = loadApp(); resetStorage(w);
-  w.eval('_apiToken="fake"; _settingsPushInFlight=0;');
-  let n = 0, release;
-  stub(w, { toast: () => {}, fetch: (u, o) => {
-    if (!(o && o.method === 'POST')) return resp(200, { agents: ['Zzann'] });
-    n++;
-    return new Promise((r) => { release = () => r({ ok: false, status: 409, json: () => Promise.resolve({ error: 'x', conflicts: { agents: ['Zzother'] } }) }); });
-  } });
-  await w.loadSettingsAPI();
-  w.localStorage.setItem('crm_agents', JSON.stringify(['Zzann', 'Zzben'])); w._pushSettings();
-  w.localStorage.setItem('crm_agents', JSON.stringify(['Zzann', 'Zzcal'])); w._pushSettings();
-  release(); for (let i = 0; i < 6; i++) await tick();
-  assert.strictEqual(n, 1);
-  assert.deepStrictEqual(JSON.parse(w.localStorage.getItem('crm_agents')), ['Zzother']);
-});
-
 test('opening the dashboard, reports or tasks re-reads the shared lists when they are old; the edit form does not', () => {
   const w = loadApp(); resetStorage(w); views(w);
   let clientsLoads = 0, taskLoads = 0;

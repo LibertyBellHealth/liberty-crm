@@ -212,20 +212,17 @@ test('carrier text is escaped, and hidden carriers are not suggested on a client
   assert.ok(!/Zz Hid/.test(t.d.getElementById('carrierACList').textContent));
 });
 
-test('Settings lists feed every picker: plan types and agents included; a synced list reloads', () => {
+test('Settings lists feed every picker: plan types and agents included', () => {
   const w = loadApp(); resetStorage(w);
   ['f_planType', 'f_agent'].forEach((id) => { const el = w.document.getElementById(id); if (el) el.remove(); });
   w.document.body.insertAdjacentHTML('beforeend', '<select id="f_planType"></select><select id="filterPlan"></select><select id="as_planType"></select><select id="as_agent"></select>');
-  w.eval('_settingsPlanTypes=["Zz Group"];_settingsAgents=["Zz Agent"];');
+  w.eval('clients=[];_listsState="ready";_settingsPlanTypes=["Zz Group"];_settingsAgents=["Zz Agent"];');
   w.applySettingsToDropdowns();
   const opts = (id) => Array.from(w.document.getElementById(id).options, (o) => o.value);
   assert.deepStrictEqual(opts('f_planType'), ['', 'Zz Group']);
   assert.deepStrictEqual(opts('filterPlan'), ['', 'Zz Group']);
   assert.deepStrictEqual(opts('as_planType'), ['', 'Zz Group']);
   assert.deepStrictEqual(opts('as_agent'), ['', 'Zz Agent']);
-  const src = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
-  const sync = src.slice(src.indexOf('Re-read into memory and repaint'), src.indexOf('if(_upgradeLeadSources())saveSettings();'));
-  assert.match(sync, /loadSettingsExtras\(\)/, 'plan types re-read after the server copy arrives');
   const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
   assert.ok(!/Project \/ Campaign Codes/.test(html), 'no list that feeds nothing');
 });

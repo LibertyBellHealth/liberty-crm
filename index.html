@@ -255,6 +255,7 @@
         <div id="emptyState" class="empty-state" style="display:none;">
           <p style="font-size:16px;margin-bottom:8px;">No clients found</p>
           <p style="font-size:12px;">Add a new client or import from CSV</p>
+          <button type="button" class="link-btn" id="emptyEveryone" hidden onclick="searchEveryone()"></button>
         </div>
         <!-- Pagination footer: count on left, page-size selector + page controls on right -->
         <div style="padding:10px 16px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
@@ -491,7 +492,7 @@
           <div class="form-section">
             <div class="form-section-title">Agent Information</div>
             <div class="fg" style="grid-template-columns:1fr 1.2fr 1.4fr 1fr;gap:10px;align-items:end;">
-              <div class="field"><label>Agent</label><select id="f_agent"><option>Thomas Jaboro</option><option>Paul Jaboro Jr.</option></select></div>
+              <div class="field"><label>Agent</label><select id="f_agent"><option value=""></option><option>Thomas Jaboro</option><option>Paul Jaboro Jr.</option></select></div>
               <div class="field"><label>Lead Source</label>
                 <input id="f_leadSource" list="leadSourceOptions" placeholder="Select or type..." autocomplete="off" oninput="toggleReferredBy()">
                 <datalist id="leadSourceOptions"></datalist>
@@ -707,9 +708,12 @@
       <div class="modal-card cf" role="dialog" aria-modal="true" aria-labelledby="carrierModalTitle">
         <div class="modal-title" id="carrierModalTitle"></div>
         <div id="cf_fields"></div>
+        <p id="cf_note"></p>
         <div id="cf_error" class="cf-error" role="alert"></div>
         <div class="modal-actions">
-          <button type="button" class="btn btn-red" id="cf_remove" onclick="removeCarForm()" style="margin-right:auto;">Remove</button>
+          <button type="button" class="btn btn-red" id="cf_remove" onclick="removeCarForm()">Remove</button>
+          <button type="button" class="btn" id="cf_hide" onclick="hideCarForm()" style="display:none;"></button>
+          <span style="flex:1;"></span>
           <button type="button" class="btn" onclick="closeCarForm()">Cancel</button>
           <button type="button" class="btn btn-blue" id="cf_save" onclick="saveCarForm()">Save</button>
         </div>
@@ -935,78 +939,26 @@
     <!-- SETTINGS VIEW -->
     <div id="viewSettings" class="view-panel" style="display:none;">
       <div class="topbar"><h2>Settings</h2></div>
-      <div style="padding:16px;">
-        <div class="form-card">
-          <div class="form-section" id="deletedClientsSection" style="display:none;">
-            <div class="form-section-title">Deleted clients</div>
-            <p style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">Deleted clients are kept until an agent restores them or deletes them permanently.</p>
-            <div id="deletedClientsList"></div>
+      <div class="cr-page" id="setPage">
+        <nav class="cr-menu" id="setMenu" aria-label="Settings"></nav>
+        <div class="cr-body">
+          <button type="button" class="link-btn cr-to-menu" data-set-menu>Back</button>
+          <div id="setBody"></div>
+          <div id="setData" style="display:none;">
+            <div class="cr-head"><h3>Import clients</h3></div>
+            <p class="cr-note">From an Excel (.xlsx) or CSV file, one row per client, with column headers in the first row.</p>
+            <p class="cr-note" id="importSwitchState"></p>
+            <div class="set-buttons"><button type="button" class="btn btn-blue" onclick="showView('import')">Open the importer</button>
+              <button type="button" class="btn" id="importSwitchBtn" style="display:none;" onclick="toggleImportSwitch()"></button></div>
+            <div class="cr-head"><h3>Export</h3></div>
+            <p class="cr-note">A spreadsheet of the client list: names, contact, plan and agent. It is not a backup. The server backs up the full records, plans, households and files by itself.</p>
+            <div class="set-buttons"><button type="button" class="btn btn-blue" onclick="exportFullBackup()">Export client summary (Excel)</button></div>
           </div>
-          <div class="form-section">
-            <div class="form-section-title">Agents</div>
-            <p style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">Manage agents that appear in dropdowns throughout the CRM.</p>
-            <div id="agentSettingsList" style="margin-bottom:10px;"></div>
-            <div style="display:flex;gap:8px;align-items:center;">
-              <input id="newAgentInput" placeholder="Agent full name..." style="padding:6px 10px;border:1px solid var(--border-strong);border-radius:4px;font-size:12px;width:220px;" onkeydown="if(event.key==='Enter')addAgentSetting()">
-              <button class="btn btn-blue" onclick="addAgentSetting()">+ Add Agent</button>
-            </div>
-          </div>
-          <div class="form-section">
-            <div class="form-section-title">Lead Sources</div>
-            <p style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">Manage lead sources that appear in dropdowns.</p>
-            <div id="leadSourceSettingsList" style="margin-bottom:10px;"></div>
-            <div style="display:flex;gap:8px;align-items:center;">
-              <input id="newLeadSourceInput" placeholder="Lead source name..." style="padding:6px 10px;border:1px solid var(--border-strong);border-radius:4px;font-size:12px;width:220px;" onkeydown="if(event.key==='Enter')addLeadSourceSetting()">
-              <button class="btn btn-blue" onclick="addLeadSourceSetting()">+ Add Lead Source</button>
-            </div>
-          </div>
-          <div class="form-section">
-            <div class="form-section-title">Custom Medications</div>
-            <p style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">Medications you've saved for autocomplete. These persist across sessions.</p>
-            <div id="customMedSettingsList" style="margin-bottom:10px;"></div>
-            <div style="display:flex;gap:8px;align-items:center;">
-              <input id="newCustomMedInput" placeholder="Medication name..." style="padding:6px 10px;border:1px solid var(--border-strong);border-radius:4px;font-size:12px;width:220px;" onkeydown="if(event.key==='Enter')addCustomMedSetting()">
-              <button class="btn btn-blue" onclick="addCustomMedSetting()">+ Add Medication</button>
-            </div>
-          </div>
-          <div class="form-section">
-            <div class="form-section-title">Renewal Years</div>
-            <p style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">Manage renewal year options in the Renewed dropdown.</p>
-            <div id="renewalSettingsList" style="margin-bottom:10px;"></div>
-            <div style="display:flex;gap:8px;align-items:center;">
-              <input id="newRenewalInput" placeholder="e.g. 2027 Renewed" style="padding:6px 10px;border:1px solid var(--border-strong);border-radius:4px;font-size:12px;width:220px;" onkeydown="if(event.key==='Enter')addRenewalSetting()">
-              <button class="btn btn-blue" onclick="addRenewalSetting()">+ Add Year</button>
-            </div>
-          </div>
-          <div class="form-section">
-            <div class="form-section-title">Default Agent</div>
-            <p style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">New clients start with whoever is signed in. This one is used only when a sign-in is not on the agent list.</p>
-            <div class="field" style="max-width:220px;">
-              <label>Default Agent</label>
-              <select id="settingsDefaultAgent" onchange="saveDefaultAgent()"></select>
-            </div>
-          </div>
-          <div class="form-section">
-            <div class="form-section-title">Plan Types</div>
-            <p style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">Manage plan types shown in dropdowns (ACA, Medicare, etc.).</p>
-            <div id="planTypeSettingsList" style="margin-bottom:10px;"></div>
-            <div style="display:flex;gap:8px;align-items:center;">
-              <input id="newPlanTypeInput" placeholder="e.g. Group Health" style="padding:6px 10px;border:1px solid var(--border-strong);border-radius:4px;font-size:12px;width:220px;" onkeydown="if(event.key==='Enter')addPlanTypeSetting()">
-              <button class="btn btn-blue" onclick="addPlanTypeSetting()">+ Add Plan Type</button>
-            </div>
-          </div>
-          <div class="form-section">
-            <div class="form-section-title">Import clients</div>
-            <p style="font-size:12px;color:var(--text-muted);margin-bottom:12px;">Import clients from an Excel (.xlsx) or CSV file, one row per client, with column headers in the first row.</p>
-            <p id="importSwitchState" style="font-size:12px;margin-bottom:10px;"></p>
-            <button class="btn btn-blue" onclick="showView('import')">Open the importer</button>
-            <button class="btn" id="importSwitchBtn" style="display:none;margin-left:6px;" onclick="toggleImportSwitch()"></button>
-          </div>
-          <div class="form-section">
-            <div class="form-section-title">Data Management</div>
-            <p style="font-size:12px;color:var(--text-muted);margin-bottom:12px;">A spreadsheet of the client list (names, contact, plan and agent). It is not a backup: the full records, plans, households and files are backed up automatically by the server.</p>
-            <div style="display:flex;gap:10px;flex-wrap:wrap;">
-              <button class="btn btn-blue" onclick="exportFullBackup()">Export client summary (Excel)</button>
+          <div id="setDeleted" style="display:none;">
+            <div class="cr-head"><h3>Deleted clients</h3></div>
+            <div id="deletedClientsSection" style="display:none;">
+              <p class="cr-note">Kept until an agent restores them or deletes them permanently.</p>
+              <div id="deletedClientsList"></div>
             </div>
           </div>
         </div>

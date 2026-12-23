@@ -905,6 +905,13 @@ button.task-when:hover{text-decoration:underline;}
 .cr-value{flex:0 1 auto;text-align:right;white-space:pre-line;overflow-wrap:anywhere;}
 .cr-arrow{font-size:18px;line-height:1;color:var(--text-muted);}
 .cr-live{position:absolute;right:24px;top:50%;transform:translateY(-50%);font-size:13.5px;max-width:62%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.cr-row.set-still{cursor:default;}
+.cr-row.set-still:hover .cr-label{color:inherit;}
+.set-still .cr-arrow{visibility:hidden;}
+.set-pref{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:11px 0;border-bottom:1px solid var(--border);font-size:13.5px;color:var(--text);}
+.set-pref select{flex:0 0 190px;min-height:0;font:inherit;font-size:13.5px;}
+.set-buttons{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:34px;}
+.cr-tools #setSearch{flex:0 1 300px;}
 .cr-foot{display:flex;gap:10px;margin-top:30px;}
 .cr-years{display:inline-flex;border:1px solid var(--border-strong);border-radius:6px;overflow:hidden;}
 .cr-years button{padding:7px 14px;border:0;background:var(--surface);font:inherit;font-size:13px;color:var(--text);cursor:pointer;}
@@ -919,6 +926,8 @@ button.task-when:hover{text-decoration:underline;}
 #cf_fields label>span{display:block;margin-bottom:5px;font-size:13px;font-weight:500;color:var(--text);}
 #cf_fields input,#cf_fields select,#cf_fields textarea{width:100%;min-height:0;font:inherit;font-size:13.5px;}
 #cf_fields small{display:block;margin-top:4px;font-size:12.5px;color:var(--text-muted);}
+.cf #cf_note{margin-bottom:0;color:var(--text);}
+.cf #cf_note:not(:empty){margin-bottom:12px;}
 .cf-error{color:var(--error);font-size:13px;}
 .cf-error:not(:empty){margin-bottom:10px;}
 

@@ -10,19 +10,14 @@ let _win = null;
 function loadApp() {
   if (_win) return _win;
   const src = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
-  // app.js's last statement calls initMSAL()/loadCarriers()/loadSettingsExtras(), which reach for
-  // real page elements. Those are wrapped in the file's own try/catch, but the settings renderers
-  // are not, so give them the handful of containers they look up. Anything missing is guarded by
+  // The handful of page elements app.js looks up while it starts. Anything missing is guarded by
   // `if(!el)return` inside app.js itself.
   const initDom = `
     <div class="sidebar"><div class="logo">Liberty Bell Health</div></div>
     <div id="authScreen"></div><div id="authScreenMsg"></div><div id="mainApp"></div>
     <div id="clientTableBody"></div><div id="clientDocsSection"></div>
     <div id="clientAuditSection"></div><div id="reportCards"></div>
-    <div id="agentSettingsList"></div><div id="leadSourceSettingsList"></div>
-    <div id="customMedSettingsList"></div><div id="renewalSettingsList"></div>
-    <div id="planTypeSettingsList"></div><div id="projectCodeSettingsList"></div>
-    <input id="settingsCrmName"><div id="toastContainer"></div>
+    <div id="toastContainer"></div>
     <div id="confirmModal"><div id="confirmTitle"></div><div id="confirmMessage"></div>
       <button id="confirmOkBtn"></button><button id="confirmCancelBtn"></button>
       <button id="confirmExtraBtn"></button></div>`;
@@ -60,7 +55,7 @@ function loadApp() {
 
   // Sentinel from the LAST few lines of app.js. If evaluation ever stops early without throwing,
   // this is undefined and the whole suite fails instead of quietly testing a truncated app.
-  if (typeof window._settingsRenewals === 'undefined') {
+  if (typeof window._SET_TABS === 'undefined') {
     throw new Error('harness: app.js did not evaluate to completion — late declarations are missing');
   }
   _win = window;

@@ -159,22 +159,6 @@ test('deleting a client deletes the record the dialog named', async () => {
   assert.deepStrictEqual(audited, ['Bo Mira'], 'the audit row named a different client than was deleted');
 });
 
-// ── Same shape, by index instead of id: the settings lists are spliced at a position captured
-// before the dialog opened.
-test('removing a settings entry removes the one that was named', () => {
-  const w = loadApp();
-  resetStorage(w);
-  stub(w, { fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve({}) }) });
-  w.eval('_settingsAgents=["Ann","Ben","Cal"];');
-
-  w.removeAgentSetting(2);          // dialog opened for "Cal"
-  w.eval('_settingsAgents.unshift("Zed");');  // the list shifts underneath it
-  confirmOk(w);
-
-  assert.ok(!w._settingsAgents.includes('Cal'), 'the named entry survived');
-  assert.ok(w._settingsAgents.includes('Ben'), 'a different entry was removed instead');
-});
-
 // ── PCI-DSS: the card verification value must not be stored after authorization. The column was
 // dropped from HealthClients on 2026-09-03 and nothing binds it server-side. This pins the last
 // place it could creep back in — the form field list, which builds ids as 'f_' + name.

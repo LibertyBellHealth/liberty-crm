@@ -36,22 +36,6 @@ test('the list keeps each client\'s version', () => {
   assert.strictEqual(w.dbRowToClient({ id: 1, row_version_hex: '00000000000000D1' }).f_rowVersion, '00000000000000D1');
 });
 
-test('a settings conflict shows the other agent\'s list and asks for the change again', async () => {
-  const w = loadApp(); resetStorage(w);
-  w.eval('_apiToken="fake"; _settingsPushInFlight=0;');
-  const toasts = [];
-  stub(w, { toast: (m) => toasts.push(m), fetch: (u, o) => (o && o.method === 'POST')
-    ? resp(409, { error: 'changed', conflicts: { agents: ['Ann', 'Ben', 'Cal'] } })
-    : resp(200, { agents: ['Ann', 'Ben'] }) });
-  await w.loadSettingsAPI();
-  w.localStorage.setItem('crm_agents', JSON.stringify(['Ann', 'Ben', 'Dee']));
-  w._pushSettings(); await tick(); await tick(); await tick();
-  assert.deepStrictEqual(JSON.parse(w.localStorage.getItem('crm_agents')), ['Ann', 'Ben', 'Cal']);
-  assert.match(toasts.join(' '), /Someone else changed the agents list/);
-  // the next push is measured from the list now on screen
-  assert.strictEqual(w.eval('_settingsBase.agents'), JSON.stringify(['Ann', 'Ben', 'Cal']));
-});
-
 test('a value on file that could not be read is reported, not shown as simply blank', async () => {
   const w = loadApp(); resetStorage(w); formDom(w);
   if (!w.document.getElementById('formTitle')) w.document.body.insertAdjacentHTML('beforeend', '<div id="formTitle"></div><button id="deleteBtn"></button><button id="deleteBtn2"></button><div id="viewForm"><div class="form-card"><div class="form-actions"></div></div></div>');

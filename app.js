@@ -71,8 +71,6 @@ var ALLOWED_USERS = [
   'tommy@mybellcare.com',
   'paul@mybellcare.com'
 ];
-// Which agent a sign-in is, for their own dashboard and tasks. A sign-in not listed is matched by name.
-var SIGN_IN_AGENT={'tommy@mybellcare.com':'Thomas Jaboro','paul@mybellcare.com':'Paul Jaboro Jr.'};
 
 /* HTML-escape for interpolating client data into markup. Covers element text AND
    quoted attribute values. Client data reaches the DOM from paste-import and CSV,
@@ -171,7 +169,7 @@ function resetSessionTimer(){
 // so a key added later is covered automatically; the rest comes back from AppSettings.
 // crm_todos is a temporary exception: until migrateLegacyTodos hands it to the server it is the only
 // copy of the agent's tasks. The migration deletes it once the server accepts every row.
-var _KEEP_ON_SIGNOUT = /(_col_widths|_page_size|_collapsed)$|^crm_display_name$|^crm_report_columns$|^crm_todos$|^lch_client_cols$|^lch_task_who$/;
+var _KEEP_ON_SIGNOUT = /(_col_widths|_page_size|_collapsed)$|^crm_report_columns$|^crm_todos$|^lch_client_cols$|^lch_task_who$/;
 // Bumped on sign-out: an export or file open still in flight when it happens is dropped.
 var _sessionGen=0;
 function clearCRMStorage() {
@@ -187,6 +185,7 @@ function clearCRMStorage() {
   // PHI also sits in memory: the roster, and decrypted ssn/card/bank in the open form. Clear it
   // explicitly rather than relying on the logout redirect to discard the page.
   try { clients = []; carriers = []; _carriersState = ''; _carriersLoose = []; _planPick = null; closeCarForm(); } catch (e) {}
+  try { _listsReset(); } catch (e) {}
   try { closeTaskPanel(true); _hideUndo(); _todos = []; _taskFound = null; _tasksState = ''; } catch (e) {}
   try {
     document.querySelectorAll('#viewForm input, #viewForm textarea, #viewTodo input').forEach(function(el){
@@ -280,7 +279,7 @@ function onSignedIn(account){
   // errors / usage to a specific person when debugging.
   try{window._aiUser=email;if(window.appInsights&&window.appInsights.setAuthenticatedUserContext)window.appInsights.setAuthenticatedUserContext(email);}catch(e){}
   refreshApiToken().then(function(){
-    try{loadSettingsAPI();}catch(e){} try{loadCarriers();}catch(e){} resetSessionTimer(); loadClients(); routeFromHash();
+    try{loadSettingsAPI();}catch(e){} try{loadLists();}catch(e){} try{loadCarriers();}catch(e){} resetSessionTimer(); loadClients(); routeFromHash();
     // Migrate first, THEN load: anything still on this device has to reach the server before the
     // server's list replaces the in-memory one, or it is lost.
     try{migrateLegacyTodos().then(loadTasksAPI);}catch(e){} });
@@ -367,120 +366,75 @@ function addAuditEntry(clientName,action,clientId){
 // out of any one client's tab while still being in the trail.
 function logActivity(type,text){ _postAuditRecord({event_type:type,client_name:'',action:text}); }
 
-// ── SETTINGS SYNC ──────────────────────────────────────────────
-// Mirrored to AppSettings under scope 'health' so every machine shares one list and sign-out loses
-// nothing. scope is required: both companies have an 'agents' key. `raw` = stored as a bare string.
-var _SYNCED_SETTINGS=[
-  ['crm_agents','agents',false],
-  ['crm_lead_sources','lead_sources',false],
-  ['crm_renewals','renewals',false],
-  ['crm_plan_types','plan_types',false],
-  ['crm_project_codes','project_codes',false],
-  ['crm_custom_meds','custom_meds',false],
-  ['crm_default_agent','default_agent',true],
-  ['crm_display_name','display_name',true]
-];
-var _settingsPushTimer=null,_settingsPushInFlight=0;
-// Write locally FIRST so the UI never waits on the network, then push. Debounced because the
-// settings screens fire several writes in a row (add an agent -> re-render -> save again).
-// _settingsBase: each setting as last read from / saved to the server (JSON text). A push sends only
-// keys that differ from it, each with that base as _expected, so a list changed by the other agent
-// since is refused rather than overwritten.
-var _settingsBase={};
-function _syncedSetItem(k,v){
-  try{localStorage.setItem(k,v);}catch(e){}
-  clearTimeout(_settingsPushTimer);
-  _settingsPushTimer=setTimeout(_pushSettings,800);
+// ── Settings lists ─────────────────────────────────────────────
+// People, lead sources, plan types and medications: each entry is its own record on the server, with a version.
+// Every picker is filled from here, and the lists below hold only what can be picked today.
+var _lists={person:[],lead_source:[],plan_type:[],medication:[]},_listsState='',_listSeq=0;   // '' not asked yet, 'loading', 'ready', 'failed'
+var _me='',_isOwner=false;             // who the server says this sign-in is
+var _PREF_START={opening_page:'dashboard',clients_start:'everyone',retry_days:2};
+var _prefs=Object.assign({},_PREF_START),_prefsUsed=false;
+var _teamNames=[],_settingsAgents=[],_settingsLeadSources=[],_settingsPlanTypes=[],_customMeds=[];
+var _settingsRenewals=['2026 Renewed','Not Renewed'];
+function _listsReset(){
+  _lists={person:[],lead_source:[],plan_type:[],medication:[]};_listsState='';_listSeq++;
+  _me='';_isOwner=false;_prefs=Object.assign({},_PREF_START);_prefsUsed=false;_listUsage=null;
+  _teamNames=[];_settingsAgents=[];_settingsLeadSources=[];_settingsPlanTypes=[];_customMeds=[];
 }
-// True once the server copy has been read this session (an empty read counts). Until then this
-// device holds defaults, and pushing them would overwrite the agency's real lists.
-var _settingsLoaded=false;
-// One settings save at a time: a second quick change waits and goes out after the first, against the
-// version the first produced. Sent together they both claimed the old version and one came back a conflict.
-var _settingsPushing=false,_settingsPushAgain=false;
-function _pushSettings(){
-  if(!_apiToken)return;
-  if(_settingsPushing){_settingsPushAgain=true;return;}
-  if(!_settingsLoaded){
-    toast('Settings are not syncing — the saved list could not be loaded. This change stays on this device only. Reload to try again.','error',15000);
-    return;
-  }
-  var body={scope:'health'},expected={},changed=0;
-  _SYNCED_SETTINGS.forEach(function(e){
-    var raw=localStorage.getItem(e[0]);
-    if(raw===null)return;
-    var v;
-    if(e[2])v=raw;else{try{v=JSON.parse(raw);}catch(err){v=raw;}}
-    var base=Object.prototype.hasOwnProperty.call(_settingsBase,e[1])?_settingsBase[e[1]]:'null';
-    if(JSON.stringify(v)===base)return;
-    body[e[1]]=v;expected[e[1]]=JSON.parse(base);changed++;
+// Alphabetical, "Other" last.
+function _byName(a,b){
+  var o=function(v){return _rlo(v)==='other'?1:0;};
+  return o(a)-o(b)||String(a).localeCompare(String(b),undefined,{sensitivity:'base'});
+}
+function _listEntries(k){return (_lists[k]||[]).slice().sort(function(a,b){return _byName(a.name,b.name);});}
+function _listNames(k){return _listEntries(k).filter(function(e){return !e.hidden;}).map(function(e){return e.name;});}
+// By its name today or one it used to have.
+function _listByName(k,name){
+  var n=_rlo(name),all=_lists[k]||[];if(!n)return null;
+  return all.filter(function(e){return _rlo(e.name)===n;})[0]||all.filter(function(e){return (e.old_names||[]).some(function(o){return _rlo(o)===n;});})[0]||null;
+}
+function _listsDerive(){
+  _teamNames=_listNames('person');
+  _settingsAgents=_listEntries('person').filter(function(e){return !e.hidden&&e.role!=='Staff';}).map(function(e){return e.name;});
+  _settingsLeadSources=_listNames('lead_source');_settingsPlanTypes=_listNames('plan_type');_customMeds=_listNames('medication');
+  applySettingsToDropdowns();_setDraw();
+  renderTodos();_dashRefresh();renderReminderBanner();
+}
+function loadLists(){
+  if(!_apiToken)return Promise.resolve();
+  var gen=_sessionGen,seq=_listSeq;
+  if(_listsState!=='ready')_listsState='loading';
+  return fetch(API_BASE+'/health-lists',{headers:apiHeaders()}).then(_apiOk).then(function(r){return r.json();}).then(function(d){
+    if(gen!==_sessionGen)return;
+    if(seq!==_listSeq)return loadLists();   // something was saved meanwhile: this answer is older
+    Object.keys(_lists).forEach(function(k){_lists[k]=(d.lists&&d.lists[k])||[];});
+    _me=d.me||'';_isOwner=!!d.owner;_prefs=Object.assign({},_PREF_START,d.preferences);
+    _listsState='ready';_listsDerive();
+    if(!_prefsUsed){_prefsUsed=true;_usePrefs();}
+  }).catch(function(e){
+    if(gen!==_sessionGen)return;
+    if(_listsState!=='ready'){
+      _listsState='failed';
+      toast('The agent, lead source and plan type lists could not be loaded ('+((e&&e.message)||'network error')+'). Reload the page to try again.','error',15000);
+    }
+    _setDraw();
   });
-  if(!changed)return;
-  body._expected=expected;
-  _settingsPushInFlight++;
-  _settingsPushing=true;
-  fetch(API_BASE+'/settings',{method:'POST',headers:apiHeaders(),body:JSON.stringify(body),keepalive:true})
-    .then(_apiOk)
-    .then(function(){Object.keys(expected).forEach(function(k){_settingsBase[k]=JSON.stringify(body[k]);});})
-    .catch(function(e){
-      if(e&&e.status===409&&e.conflicts){_takeServerSettings(e.conflicts);return;}
-      // Loud, because the local value LOOKS saved. Silence here is how two machines drift apart.
-      toast('Settings saved on this device but did NOT sync: '+((e&&e.message)||e),'error',10000);
-    })
-    .then(function(){
-      _settingsPushInFlight=Math.max(0,_settingsPushInFlight-1);
-      _settingsPushing=false;
-      if(_settingsPushAgain){_settingsPushAgain=false;_pushSettings();}
-    });
 }
-// The other agent changed these lists first: show their version and ask for the change again.
-function _takeServerSettings(conflicts){
-  var labels=[];
-  _SYNCED_SETTINGS.forEach(function(e){
-    if(!Object.prototype.hasOwnProperty.call(conflicts,e[1]))return;
-    var v=conflicts[e[1]];
-    _settingsBase[e[1]]=JSON.stringify(v);
-    try{if(v===null)localStorage.removeItem(e[0]);else localStorage.setItem(e[0],e[2]?String(v):JSON.stringify(v));}catch(err){}
-    labels.push(e[1].replace(/_/g,' '));
-  });
-  try{loadSettings();}catch(err){}
-  try{loadCustomMeds();}catch(err){}
-  try{if(typeof renderSettings==='function')renderSettings();}catch(err){}
-  toast('Someone else changed the '+labels.join(', ')+' list just now. Their version is showing — please make your change again.','error',15000);
+// Once per sign-in: the page and the clients this person starts on. Whatever they already opened stays.
+function _usePrefs(){
+  var f=document.getElementById('filterAgent'),me=_myClientAgent(),add=document.getElementById('todoTaskInput');
+  if(add&&!add.value)resetTaskAdd();   // it starts on them, and until now nobody knew who they are
+  if(_prefs.clients_start==='mine'&&me&&f&&!f.value){f.value=me;if(!_clientsNotReady())filterClients();}
+  var page={clients:'clients',tasks:'todo'}[_prefs.opening_page];
+  if(page&&_viewSeq===0&&!/^#\/client\//.test(window.location.hash||''))showView(page);
 }
+// The signed-in person, by the name on the team list; '' when the list doesn't have them.
+function _myAgent(){return _teamNames.indexOf(_me)>=0?_me:'';}
+function _myClientAgent(){return _settingsAgents.indexOf(_me)>=0?_me:'';}
 function loadSettingsAPI(){
   if(!_apiToken)return Promise.resolve();
-  return fetch(API_BASE+'/settings?scope=health',{headers:apiHeaders()})
-    .then(_apiOk).then(function(r){return r.json();})
-    .then(function(remote){
-      // The read succeeded, so this device may push. Set before the early returns: an empty server copy
-      // on a first run is still a successful read.
-      _settingsLoaded=true;
-      // A local save is in flight — applying the server's older copy now would revert what the
-      // user just typed. Home Care hit exactly this.
-      if(_settingsPushInFlight)return;
-      if(!remote||typeof remote!=='object')return;
-      var changed=false;
-      _SYNCED_SETTINGS.forEach(function(e){
-        if(!Object.prototype.hasOwnProperty.call(remote,e[1]))return;
-        var v=remote[e[1]];
-        _settingsBase[e[1]]=JSON.stringify(v);
-        try{localStorage.setItem(e[0],e[2]?String(v):JSON.stringify(v));changed=true;}catch(err){}
-      });
-      if(!changed)return;
-      // Re-read into memory and repaint, or the running page keeps the pre-sync values.
-      try{loadSettings();}catch(err){}
-      try{loadSettingsExtras();}catch(err){}
-      try{loadCustomMeds();}catch(err){}
-      try{applySettingsToDropdowns();}catch(err){}
-      try{if(document.getElementById('viewSettings').style.display!=='none')renderSettings();}catch(err){}
-      if(_upgradeLeadSources())saveSettings();
-    })
-    .catch(function(e){
-      // Leaves _settingsLoaded false so defaults can never overwrite a server copy we failed to read.
-      // Loud, because the lists on screen are now defaults rather than the agency's.
-      toast('Could not load your saved settings ('+((e&&e.message)||'network error')+'). Agent and plan lists may be incomplete, and changes will not sync until you reload.','error',15000);
-    });
+  return fetch(API_BASE+'/settings?scope=health',{headers:apiHeaders()}).then(_apiOk).then(function(r){return r.json();}).then(function(s){
+    if(s&&Array.isArray(s.renewals)&&s.renewals.length){_settingsRenewals=s.renewals;applySettingsToDropdowns();}
+  }).catch(function(){ /* the renewal choices stay as they start; loadLists says when the server can't be reached */ });
 }
 
 function apiHeaders(){var h={'Content-Type':'application/json'};if(_apiToken)h['Authorization']='Bearer '+_apiToken;return h;}
@@ -683,6 +637,7 @@ function loadClients(){
     ['searchInput','searchSSN4','filterAgent','filterPlan','filterSpecial','filterRenewed','filterLeadSource','filterStatus'].forEach(function(id){
       var el=document.getElementById(id);if(el&&el.value)anyFilter=true;
     });
+    _fillFilters();
     if(anyFilter)filterClients();else renderClientTable(clients);
     renderReportCards();renderReminderBanner();refreshReferrerDatalist();_dashRefresh();renderTodos();
     renderSidebarRecent(); // names only resolvable once clients are in memory
@@ -827,7 +782,7 @@ function _doShowView(v){
   if(v==='reports'){renderReportCards();loadSavedReports();}
   if(v==='advSearch'){var nr=document.getElementById('navReports');if(nr)nr.classList.add('active');}
   if(v==='settings'||v==='import'){try{_renderImportSwitch();_readImportSwitch();}catch(e){}}
-  if(v==='settings'){renderSettings();populateDefaultAgentSelect();try{loadDeletedClients();}catch(e){}}
+  if(v==='settings')openSettings();
   if(v==='advSearch')populateAdvSearchCarriers();
   if(v==='recent')renderRecentRecords();
 }
@@ -1278,6 +1233,7 @@ var _SHARED_VIEWS={clients:'viewClients',dashboard:'viewDashboard',reports:'view
 var _lastTasksFetch=0;
 function _refreshShared(v){
   maybeRevalidateClients();
+  if(_listsState==='failed')loadLists();
   if((v==='todo'||v==='dashboard')&&_apiToken&&Date.now()-_lastTasksFetch>30000)loadTasksAPI();
 }
 document.addEventListener('visibilitychange',function(){
@@ -1396,6 +1352,9 @@ function renderClientTable(data){
     var es=document.getElementById('emptyState'),nr=_clientsNotReady(),ps=es.querySelectorAll('p');
     if(ps[0])ps[0].textContent=nr||'No clients found';
     if(ps[1])ps[1].style.display=nr?'none':'';
+    // Looking only at one agent's clients: say so, and offer the rest.
+    var one=(document.getElementById('filterAgent')||{}).value||'',all=document.getElementById('emptyEveryone');
+    if(all){all.hidden=!!nr||!one;all.textContent=one?'Only '+one+'\u2019s clients were searched. Search everyone\u2019s':'';}
     es.style.display='block';return;
   }
   document.getElementById('emptyState').style.display='none';
@@ -1482,6 +1441,7 @@ function toggleMoreFilters(){
   box.hidden=!box.hidden;
   document.getElementById('moreFiltersBtn').setAttribute('aria-expanded',String(!box.hidden));
 }
+function searchEveryone(){document.getElementById('filterAgent').value='';filterClients();}
 function clearFilters(){
   document.getElementById('searchInput').value='';document.getElementById('searchSSN4').value='';
   ['filterAgent','filterPlan','filterSpecial','filterRenewed','filterLeadSource','filterStatus'].forEach(function(id){var el=document.getElementById(id);if(el)el.value='';});
@@ -1546,7 +1506,7 @@ function clearForm(){
     var el=document.getElementById(id);if(el)el.innerHTML='';
   });
   updateOtherIncomeAddBtn();
-  var ag=document.getElementById('f_agent');if(ag)ag.value=_myAgent()||localStorage.getItem('crm_default_agent')||'Thomas Jaboro';
+  var ag=document.getElementById('f_agent');if(ag)ag.value=_myClientAgent();
   var sa=document.getElementById('f_diffMailing');if(sa)sa.checked=false;
   var ms=document.getElementById('mailingAddressSection');if(ms)ms.style.display='none';
   var at=document.getElementById('f_addressType');if(at){at.value='Mailing';updateMailingTitle();}
@@ -2974,7 +2934,7 @@ function openQuickLead(){
   var m=document.getElementById('quickLeadModal');if(!m)return;
   m.querySelectorAll('input,textarea').forEach(function(el){el.value='';});
   var ag=document.getElementById('ql_agent'),fa=document.getElementById('f_agent');
-  if(ag&&fa){ag.innerHTML=fa.innerHTML;ag.value=_myAgent()||(fa.options[0]?fa.options[0].value:'');}
+  if(ag&&fa){ag.innerHTML=fa.innerHTML;ag.value=_myClientAgent();}
   m.style.display='flex';
   var f=document.getElementById('ql_first');if(f)f.focus();
 }
@@ -3891,15 +3851,6 @@ function showConfirm(message,onOk,opts){
 /* Unsaved-changes tracking on the client edit form.
    Set dirty on any input inside #viewForm; cleared by clearForm/setFormData/saveClient. */
 var _formDirty=false;
-// Remove a settings entry by VALUE, not by an index read before the dialog: the list can shift under
-// it. Returns false if the entry is already gone.
-function _removeByValue(arr,value){
-  if(value===undefined)return false;
-  var i=arr.indexOf(value);
-  if(i<0)return false;
-  arr.splice(i,1);
-  return true;
-}
 // _formEditSeq counts edits, so a save can tell whether anything changed after it was sent.
 var _formEditSeq=0, _saveInFlight=false;
 function markFormDirty(){_formDirty=true;_formEditSeq++;}
@@ -4511,10 +4462,7 @@ function addDoctorRow(data){
   document.getElementById('doctorsContainer').appendChild(div);
 }
 
-var _customMeds=[];
-function loadCustomMeds(){try{_customMeds=JSON.parse(localStorage.getItem('crm_custom_meds')||'[]');}catch(e){_customMeds=[];}}
-function saveCustomMed(name){if(!name)return;var n=name.trim();if(!n)return;if(MED_LIST.indexOf(n)===-1&&_customMeds.indexOf(n)===-1){_customMeds.push(n);_customMeds.sort();_syncedSetItem('crm_custom_meds',JSON.stringify(_customMeds));}}
-loadCustomMeds();
+function _medKnown(name){var n=_rlo(name);return MED_LIST.some(function(m){return _rlo(m)===n;})||_customMeds.some(function(m){return _rlo(m)===n;});}
 
 var MED_LIST=['Abilify','Acarbose','Accolate','Accupril','Aciphex','Actonel','Actos','Adderall','Adderall XR','Advair','Advair Diskus','Aggrenox','Aldactone','Alendronate','Albuterol','Aleve','Allopurinol','Alprazolam','Altace','Ambien','Ambien CR','Amlodipine','Amoxicillin','Amoxicillin-Clavulanate','Amphetamine','Anastrozole','Androgel','Apixaban','Aripiprazole','Aspirin','Atenolol','Atomoxetine','Atorvastatin','Ativan','Augmentin','Azithromycin','Baclofen','Basaglar','Benadryl','Benazepril','Benicar','Benzonatate','Bisoprolol','Brilinta','Breo','Budesonide','Buprenorphine','Bupropion','Buspirone','Byetta','Bydureon','Caduet','Calcitriol','Carbamazepine','Carbidopa-Levodopa','Carvedilol','Celebrex','Celexa','Cephalexin','Cetirizine','Chantix','Cialis','Ciprofloxacin','Citalopram','Clindamycin','Clobetasol','Clonazepam','Clonidine','Clopidogrel','Colchicine','Colcrys','Combivent','Concerta','Coreg','Coreg CR','Coumadin','Cozaar','Crestor','Cyclobenzaprine','Cymbalta','Dapagliflozin','Dexamethasone','Dexilant','Dextroamphetamine','Diazepam','Diclofenac','Digoxin','Diltiazem','Diphenhydramine','Donepezil','Doxazosin','Doxycycline','Dulaglutide','Duloxetine','Dupixent','Effexor','Effexor XR','Eliquis','Empagliflozin','Enalapril','Entresto','Epidiolex','Escitalopram','Esomeprazole','Estradiol','Evista','Ezetimibe','Famotidine','Farxiga','Fentanyl','Ferrous Sulfate','Fexofenadine','Finasteride','Flagyl','Flexeril','Flomax','Flovent','Fluconazole','Fluoxetine','Fluticasone','Fluticasone-Salmeterol','Folic Acid','Fosamax','Furosemide','Gabapentin','Glimepiride','Glipizide','Glucophage','Glucotrol','Glyburide','Humalog','Humulin','Humulin N','Humulin R','Hydrochlorothiazide','Hydrocodone','Hydrocodone-Acetaminophen','Hydrocortisone','Hydroxychloroquine','Hydroxyzine','Ibuprofen','Invega','Invokamet','Invokana','Ipratropium','Irbesartan','Isosorbide','Janumet','Januvia','Jardiance','Juvisync','Ketamine','Klonopin','Lamictal','Lamotrigine','Lansoprazole','Lantus','Lantus SoloStar','Latuda','Levemir','Levofloxacin','Levothyroxine','Lexapro','Linagliptin','Linzess','Liraglutide','Lisinopril','Lisinopril-HCTZ','Lithium','Lopressor','Loratadine','Lorazepam','Losartan','Lovastatin','Lozol','Lyrica','Mavyret','Medroxyprogesterone','Meloxicam','Metformin','Metformin ER','Methocarbamol','Methylphenidate','Methylprednisolone','Metoprolol','Metoprolol Succinate','Metoprolol Tartrate','Metronidazole','Mirtazapine','Monjaro','Montelukast','Morphine','Mounjaro','Mucinex','Naproxen','Neurontin','Nexium','Nifedipine','Nitrofurantoin','Nitroglycerin','Norco','Nortriptyline','Novolin','Novolog','Novolog FlexPen','Nuvaring','Olmesartan','Omeprazole','Ondansetron','Oseltamivir','Ozempic','Oxycodone','Oxycodone-Acetaminophen','Oxycontin','Pantoprazole','Paroxetine','Paxil','Penicillin','Percocet','Phenergan','Phentermine','Plavix','Potassium Chloride','Pradaxa','Pravastatin','Prednisone','Pregabalin','Premarin','Prilosec','Pristiq','Proair','Prolia','Promethazine','Propranolol','Protonix','Provigil','Prozac','Quetiapine','Ramipril','Ranexa','Ranitidine','Reclipsen','Renvela','Repaglinide','Restasis','Rexulti','Risperidone','Ritalin','Rivaroxaban','Rosiglitazone','Rosuvastatin','Rybelsus','Saxenda','Semaglutide','Senna','Seroquel','Sertraline','Simvastatin','Singulair','Sitagliptin','Skyrizi','Solifenacin','Spironolactone','Strattera','Sulfamethoxazole','Sumatriptan','Symbicort','Synthroid','Tacrolimus','Tamsulosin','Temazepam','Testosterone','Tiotropium','Tizanidine','Topamax','Topiramate','Torsemide','Toujeo','Tramadol','Tradjenta','Trazodone','Tresiba','Trulicity','Valacyclovir','Valium','Valsartan','Venlafaxine','Ventolin','Vesicare','Viberzi','Victoza','Viibryd','Vimpat','Vitamin B12','Vitamin D','Voltaren','Vraylar','Warfarin','Wegovy','Wellbutrin','Xanax','Xarelto','Xifaxan','Xolair','Zestril','Zetia','Ziprasidone','Zofran','Zoloft','Zolpidem','Zopiclone','Zyprexa','Zyrtec'];
 function getAllMeds(){return MED_LIST.concat(_customMeds).sort(function(a,b){return a.toLowerCase()<b.toLowerCase()?-1:1;});}
@@ -4535,8 +4483,10 @@ function saveMedFromRow(btn){
   var nameEl=row.querySelector('[data-field="name"]');
   var name=(nameEl&&nameEl.value||'').trim();
   if(!name){toast('Please enter a medication name first.','error');return;}
-  if(MED_LIST.indexOf(name)!==-1||_customMeds.indexOf(name)!==-1){toast('"'+name+'" is already in your library','info');return;}
-  saveCustomMed(name);
+  if(_medKnown(name)){toast('"'+name+'" is already in your library','info');return;}
+  return _listQuiet('medication',name).then(function(e){return e.hidden?_listSave(e,{hidden:false}):e;}).then(function(){_medSaved(btn,name);},function(e){toast(_carErr(e),'error');});
+}
+function _medSaved(btn,name){
   toast('"'+name+'" saved to your library','success');
   var orig=btn.innerHTML;
   btn.classList.add('copied');
@@ -4810,6 +4760,7 @@ function _uniqSorted(a){var s={};a.forEach(function(v){v=String(v||'').trim();if
 function _reportChoices(){
   var plans=[];(clients||[]).forEach(function(c){plans=plans.concat(reportPlans(c));});
   return {
+    agents:_filterNames('agent'),leadSources:_filterNames('leadSource'),
     planTypes:_uniqSorted((_settingsPlanTypes||[]).concat(plans.map(function(p){return p.coverage_type;}),plans.filter(function(p){return p.line!=='Health';}).map(function(p){return p.line;}))),
     carriers:_uniqSorted(((typeof carriers!=='undefined'&&carriers)||[]).map(function(x){return x&&(x.name||x);}).concat(plans.map(function(p){return p.carrier;}))),
     states:_uniqSorted((clients||[]).map(function(c){return c.f_resSt;})),
@@ -4824,7 +4775,7 @@ function renderReportCards(){
   var inp=function(id,label,type,ph){return '<label class="rp-f"><span>'+label+'</span><input data-rp="'+id+'" type="'+(type||'text')+'" value="'+escHtml(f[id]||'')+'"'+(ph?' placeholder="'+escHtml(ph)+'"':'')+'></label>';};
   host.innerHTML=
     '<div class="rp-row">'+sel('template','Report',_reportOptions(REPORT_TEMPLATES,null,f.template))+
-      sel('agent','Agent',_reportOptions((_settingsAgents||[]).concat([['-','Not assigned']]),'All agents',f.agent))+
+      sel('agent','Agent',_reportOptions(ch.agents.concat([['-','Not assigned']]),'All agents',f.agent))+
       sel('planType','Plan type',_reportOptions(ch.planTypes,'Any',f.planType))+
       sel('carrier','Carrier',_reportOptions(ch.carriers,'Any',f.carrier))+
       sel('state','State',_reportOptions(ch.states,'Any',f.state))+
@@ -4839,7 +4790,7 @@ function renderReportCards(){
       inp('county','County contains')+inp('zip','ZIP starts with')+
       inp('minAge','Any member age from','number')+inp('maxAge','to','number')+
       sel('renewed','Renewal',_reportOptions(_uniqSorted(['2026 Renewed','Not Renewed'].concat(_settingsRenewals||[])),'Any',f.renewed))+
-      sel('leadSource','Lead source',_reportOptions(_settingsLeadSources||[],'Any',f.leadSource))+
+      sel('leadSource','Lead source',_reportOptions(ch.leadSources,'Any',f.leadSource))+
       inp('referrer','Lead source / referrer contains')+
       (_appTrackSupported?sel('application','Application',_reportOptions([['needs_completion','Needs completion'],['complete','Complete'],['none','Not tracked']],'Any',f.application)):'')+
     '</div></details>';
@@ -6044,19 +5995,23 @@ function _carPut(c){
   _carDraw();
   return c;
 }
-// Saves only what changed. A new name asks first when clients have the old one.
-function _carSave(c,body){
-  var send=function(extra){return _carPost('/health-carriers/'+c.id,Object.assign({expected_version:c.version},body,extra));};
+// A new name asks first when something has the old one. send(extra) makes the save; extra carries the yes.
+function _askRename(send){
   return send({}).catch(function(e){
     if(!e.rename)throw e;
     return new Promise(function(yes,no){
       var modal=document.getElementById('carrierModal'),was=modal&&modal.style.display;
       if(modal)modal.style.display='none';
-      var n=e.rename.clients;
-      showConfirm('This changes "'+e.rename.from+'" to "'+e.rename.to+'" on '+n+' client'+(n===1?'':'s')+'. Past plans and history keep the old name.',
-        function(){if(modal)modal.style.display=was;send({clients:n}).then(yes,no);},
-        {title:'Change the name on clients?',okText:'Change '+n+' client'+(n===1?'':'s'),danger:false,onCancel:function(){if(modal)modal.style.display=was;no(_carSay('Not changed.'));}});
+      var n=e.rename.clients,on=e.rename.on||n+' client'+(n===1?'':'s');
+      showConfirm('This changes "'+e.rename.from+'" to "'+e.rename.to+'" on '+on+'. Past plans and history keep the old name.',
+        function(){if(modal)modal.style.display=was;send({clients:n,tasks:e.rename.tasks}).then(yes,no);},
+        {title:'Change the name on '+(n?'clients':'tasks')+'?',okText:'Change '+on,danger:false,onCancel:function(){if(modal)modal.style.display=was;no(_carSay('Not changed.'));}});
     });
+  });
+}
+// Saves only what changed.
+function _carSave(c,body){
+  return _askRename(function(extra){return _carPost('/health-carriers/'+c.id,Object.assign({expected_version:c.version},body,extra));
   }).then(function(now){
     if(now.clients_changed)loadClients();
     return _carPut(now);
@@ -6070,6 +6025,7 @@ function _carErr(e){return e&&(e.status||e.say)?e.message:'Not saved. Check your
 
 // ── The one form everything here uses ──
 // fields: [key, label, type or list of choices, hint]. save(values) returns a promise, or a message when something is wrong.
+// hide: {text, run}, a second button. note: a line under the boxes.
 var _carForm=null;
 function openCarForm(o){
   _carForm=o;
@@ -6083,15 +6039,17 @@ function openCarForm(o){
     return '<label for="'+id+'"><span>'+escHtml(f[1])+'</span>'+box+(f[3]?'<small>'+escHtml(f[3])+'</small>':'')+'</label>';
   }).join('');
   document.getElementById('cf_error').textContent='';
+  document.getElementById('cf_note').textContent=o.note||'';
   document.getElementById('cf_save').disabled=false;
-  var rm=document.getElementById('cf_remove');rm.style.display=o.remove?'':'none';rm.disabled=false;
+  var rm=document.getElementById('cf_remove');rm.style.display=o.remove?'':'none';rm.disabled=false;rm.textContent=o.removeText||'Remove';
+  var hd=document.getElementById('cf_hide');hd.style.display=o.hide?'':'none';hd.disabled=false;hd.textContent=o.hide?o.hide.text:'';
   m.style.display='flex';
   setTimeout(function(){var x=m.querySelector('#cf_fields input,#cf_fields select,#cf_fields textarea');if(x)x.focus();},30);
 }
 function closeCarForm(){var m=document.getElementById('carrierModal');if(m)m.style.display='none';_carForm=null;}
 function _carFormRun(work){
   var o=_carForm;if(!o)return;
-  var err=document.getElementById('cf_error'),btns=[document.getElementById('cf_save'),document.getElementById('cf_remove')];
+  var err=document.getElementById('cf_error'),btns=['cf_save','cf_remove','cf_hide'].map(function(id){return document.getElementById(id);});
   var busy=function(b){btns.forEach(function(x){x.disabled=b;});};
   err.textContent='';
   var p=work(o);
@@ -6106,6 +6064,7 @@ function saveCarForm(){
   });
 }
 function removeCarForm(){return _carFormRun(function(o){return o.remove();});}
+function hideCarForm(){return _carFormRun(function(o){return o.hide.run();});}
 document.addEventListener('keydown',function(e){
   var m=document.getElementById('carrierModal');
   if(!m||m.style.display==='none'||!_carForm)return;
@@ -6654,50 +6613,6 @@ function runAdvSearch(){
   });
 }
 
-// ===================== SETTINGS EXTRAS =====================
-var _settingsPlanTypes=[];
-var _settingsProjectCodes=[];
-function loadSettingsExtras(){
-  try{_settingsPlanTypes=JSON.parse(localStorage.getItem('crm_plan_types')||'["ACA/Marketplace","Medicare","Medicaid","Short Term","Ancillary"]');}catch(e){_settingsPlanTypes=["ACA/Marketplace","Medicare","Medicaid","Short Term","Ancillary"];}
-  try{_settingsProjectCodes=JSON.parse(localStorage.getItem('crm_project_codes')||'[]');}catch(e){_settingsProjectCodes=[];}
-}
-loadSettingsExtras();
-function populateDefaultAgentSelect(){
-  var sel=document.getElementById('settingsDefaultAgent');if(!sel)return;
-  var cur=localStorage.getItem('crm_default_agent')||_settingsAgents[0]||'';
-  sel.innerHTML='';
-  _settingsAgents.forEach(function(a){var o=document.createElement('option');o.value=a;o.textContent=a;if(a===cur)o.selected=true;sel.appendChild(o);});
-}
-function saveDefaultAgent(){
-  var sel=document.getElementById('settingsDefaultAgent');if(!sel)return;
-  _syncedSetItem('crm_default_agent',sel.value);
-}
-function addPlanTypeSetting(){
-  var v=document.getElementById('newPlanTypeInput').value.trim();if(!v)return;
-  if(_settingsPlanTypes.indexOf(v)!==-1){toast('Already exists.','info');return;}
-  _settingsPlanTypes.push(v);_syncedSetItem('crm_plan_types',JSON.stringify(_settingsPlanTypes));applySettingsToDropdowns();
-  document.getElementById('newPlanTypeInput').value='';renderSettings();
-}
-function removePlanTypeSetting(i){
-  var v=_settingsPlanTypes[i];
-  showConfirm('Remove this plan type?',function(){
-    if(!_removeByValue(_settingsPlanTypes,v))return;
-    _syncedSetItem('crm_plan_types',JSON.stringify(_settingsPlanTypes));renderSettings();applySettingsToDropdowns();
-  },{title:'Remove',okText:'Remove'});
-}
-function addProjectCodeSetting(){
-  var v=document.getElementById('newProjectCodeInput').value.trim();if(!v)return;
-  if(_settingsProjectCodes.indexOf(v)!==-1){toast('Already exists.','info');return;}
-  _settingsProjectCodes.push(v);_syncedSetItem('crm_project_codes',JSON.stringify(_settingsProjectCodes));
-  document.getElementById('newProjectCodeInput').value='';renderSettings();
-}
-function removeProjectCodeSetting(i){
-  var v=_settingsProjectCodes[i];
-  showConfirm('Remove this code?',function(){
-    if(!_removeByValue(_settingsProjectCodes,v))return;
-    _syncedSetItem('crm_project_codes',JSON.stringify(_settingsProjectCodes));renderSettings();
-  },{title:'Remove',okText:'Remove'});
-}
 function exportFullBackup(){
   // §164.528: a bulk export of client records is a disclosure and must leave an audit record.
   if(!clients.length){toast('No clients to export.','error');return;}
@@ -7184,14 +7099,6 @@ function migrateLegacyTodos(){
 }
 // ── Whose tasks ──
 // Everyone shares the clients; the dashboard and tasks open on the signed-in person's own.
-function _myAgent(){
-  var acc=_activeAccount();if(!acc)return '';
-  var list=_settingsAgents||[],norm=function(v){return String(v||'').toLowerCase().replace(/[.,]/g,'').replace(/\s+(jr|sr|ii|iii)$/,'').replace(/\s+/g,' ').trim();};
-  var known=SIGN_IN_AGENT[String(acc.username||'').toLowerCase()];
-  if(known&&list.indexOf(known)>=0)return known;
-  var hits=list.filter(function(n){return norm(n)&&(norm(n)===norm(acc.name)||norm(n)===norm(known));});
-  return hits.length===1?hits[0]:'';
-}
 // The choice lasts until the page is reloaded, then it is their own again. A sign-in that matches no
 // agent starts on everyone, so nothing is hidden from them, and their choice is remembered.
 var _whoPick=null;
@@ -7208,13 +7115,13 @@ function setTaskWho(v){
 // Something with no agent, or one no longer on the list, shows on everyone's own view so it can't get lost.
 function _isWhose(agent,who){
   if(!who)return true;
-  var known=!!agent&&(_settingsAgents||[]).indexOf(agent)>=0;
+  var known=!!agent&&_teamNames.indexOf(agent)>=0;
   if(who==='-')return !agent;
   return agent===who||(!known&&who===_myAgent());
 }
 function _fillWho(id){
   var sel=document.getElementById(id);if(!sel)return;
-  var who=_taskWho(),me=_myAgent(),list=(_settingsAgents||[]).slice();
+  var who=_taskWho(),me=_myAgent(),list=_teamNames.slice();
   if(who&&who!=='-'&&list.indexOf(who)<0)list.push(who);
   if(me)list=[me].concat(list.filter(function(a){return a!==me;}));
   sel.innerHTML=list.map(function(a){return '<option value="'+escHtml(a)+'">'+escHtml(a)+(a===me?' (you)':'')+'</option>';}).join('')+'<option value="">Everyone</option><option value="-">Not assigned</option>';
@@ -7222,7 +7129,7 @@ function _fillWho(id){
 }
 function _addDays(day,n){var d=new Date(day+'T12:00:00');d.setDate(d.getDate()+n);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
 function _agentOptions(sel,blank){
-  var list=(_settingsAgents||[]).slice();
+  var list=_teamNames.slice();
   if(sel&&list.indexOf(sel)<0)list.push(sel);
   return '<option value="">'+escHtml(blank)+'</option>'+list.map(function(a){return '<option'+(a===sel?' selected':'')+'>'+escHtml(a)+'</option>';}).join('');
 }
@@ -7326,7 +7233,7 @@ function _keepTaskFocus(host,draw){
   var f=to&&(Array.from(to.querySelectorAll('button,input')).filter(function(x){return x.className===cls;})[0]||to.querySelector('input'));
   if(f)f.focus();
 }
-function _taskPerson(email){var e=String(email||'').toLowerCase();return SIGN_IN_AGENT[e]||(e==='copied'?'':email)||'';}
+function _taskPerson(email){var e=String(email||'').toLowerCase();var p=_lists.person.filter(function(x){return x.sign_in&&x.sign_in.toLowerCase()===e;})[0];return p?p.name:(e==='copied'?'':email)||'';}
 function _taskStamp(v){var s=String(v||'');if(!s)return '';var d=new Date(/Z|[+-]\d\d:\d\d$/.test(s)?s:s+'Z');return isNaN(d)?'':String(d.getMonth()+1).padStart(2,'0')+'/'+String(d.getDate()).padStart(2,'0')+'/'+d.getFullYear();}
 // onClient: the row is on that client's own page, so it doesn't repeat the name.
 function _taskRowHtml(t,today,who,onClient){
@@ -7589,7 +7496,6 @@ function _panelFailed(p,t,e,calling){
   _tasksDraw(t);
 }
 // ── After a call: the result, the client's contact log and the task's next date are saved together ──
-var _CALL_RETRY_DAYS=2;
 function _callCarriers(clientId){
   var c=_taskClient(clientId),seen={};
   return (c?reportPlans(c):[]).filter(function(p){return !p.removed_at;}).map(function(p){return _rvText(p.carrier);}).filter(function(n){var k=_rlo(n);if(!k||seen[k])return false;seen[k]=1;return true;});
@@ -7615,7 +7521,7 @@ function _callLast(t){
 // The date No answer and Left voicemail give the task: one the agent just picked in the panel, else a couple of days on.
 function _callRetryDay(){
   var el=_panelField('due'),v=el?el.value:'';
-  return v>=fmtToday()&&_taskPanel&&v!==_taskPanel.base.due?v:_addDays(fmtToday(),_CALL_RETRY_DAYS);
+  return v>=fmtToday()&&_taskPanel&&v!==_taskPanel.base.due?v:_addDays(fmtToday(),_prefs.retry_days);
 }
 function _callHint(){return 'No answer or a voicemail moves this task to '+_taskDay(_callRetryDay(),fmtToday(),true).replace(/^To/,'to')+'.';}
 function _callHtml(t,s){
@@ -7825,91 +7731,200 @@ function _olderClientTasks(btn){
 }
 
 // ===================== SETTINGS =====================
-var _settingsAgents=[];
-var _settingsLeadSources=[];
-var _settingsRenewals=[];
-// The application's lead choices first (Next Gen, Datalot, Insurance Quotes, AWL), then the CRM's own.
-var _LEAD_SOURCE_DEFAULTS=["Next Gen","Datalot","Insurance Quotes","AWL","Smart Financial","Referral","Other"];
-var _LEAD_SOURCE_OLD_DEFAULTS=["Insurance Quotes","Datalot","Smart Financial","Referral","Other"];
-// An office still on the untouched old list gets the new one, once. A list someone edited is left alone.
-function _upgradeLeadSources(){
-  if(JSON.stringify(_settingsLeadSources)!==JSON.stringify(_LEAD_SOURCE_OLD_DEFAULTS))return false;
-  _settingsLeadSources=_LEAD_SOURCE_DEFAULTS.slice();
-  return true;
-}
-// A typed source matching a listed one in any case takes the listed spelling, so filters and reports agree.
+// A typed source matching a listed one, in any case or by a name it used to have, takes the listed spelling.
 function canonicalLeadSource(v){
-  var t=String(v||'').trim(),lo=t.toLowerCase();
-  for(var i=0;i<_settingsLeadSources.length;i++)if(String(_settingsLeadSources[i]).toLowerCase()===lo)return _settingsLeadSources[i];
-  return t;
+  var t=String(v||'').trim(),e=_listByName('lead_source',t);
+  return e?e.name:t;
 }
 // A new source typed on a client joins the shared list, so it can be picked and filtered on next time.
 function _rememberLeadSource(v){
   var t=String(v||'').trim();
-  if(!t||/^referral\s*:/i.test(t)||t.length>60||!_settingsLoaded)return;
-  if(canonicalLeadSource(t)!==t||_settingsLeadSources.indexOf(t)>=0)return;
-  var at=_settingsLeadSources.indexOf('Referral');
-  if(at<0)_settingsLeadSources.push(t);else _settingsLeadSources.splice(at,0,t);
-  saveSettings();
+  if(!t||/^referral\s*:/i.test(t)||t.length>60||_listsState!=='ready'||_listByName('lead_source',t))return;
+  return _listQuiet('lead_source',t).catch(function(){ /* the client is saved; only the shortcut is missing */ });
 }
-function loadSettings(){
-  try{_settingsAgents=JSON.parse(localStorage.getItem('crm_agents')||'["Thomas Jaboro","Paul Jaboro Jr."]');}catch(e){_settingsAgents=["Thomas Jaboro","Paul Jaboro Jr."];}
-  try{_settingsLeadSources=JSON.parse(localStorage.getItem('crm_lead_sources')||JSON.stringify(_LEAD_SOURCE_DEFAULTS));}catch(e){_settingsLeadSources=_LEAD_SOURCE_DEFAULTS.slice();}
-  if(!Array.isArray(_settingsLeadSources))_settingsLeadSources=_LEAD_SOURCE_DEFAULTS.slice();
-  try{_settingsRenewals=JSON.parse(localStorage.getItem('crm_renewals')||'["2026 Renewed","Not Renewed"]');}catch(e){_settingsRenewals=["2026 Renewed","Not Renewed"];}
-}
-function saveSettings(){
-  _syncedSetItem('crm_agents',JSON.stringify(_settingsAgents));
-  _syncedSetItem('crm_lead_sources',JSON.stringify(_settingsLeadSources));
-  _syncedSetItem('crm_renewals',JSON.stringify(_settingsRenewals));
-  applySettingsToDropdowns();
-}
-loadSettings();
 function applySettingsToDropdowns(){
   function repopSel(id,items,blank){var sel=document.getElementById(id);if(!sel||sel.tagName!=='SELECT')return;var cur=sel.value;sel.innerHTML=blank||'';items.forEach(function(v){var o=document.createElement('option');o.value=v;o.textContent=v;sel.appendChild(o);});if(/^f_/.test(id))_setSelectValue(sel,cur);else sel.value=cur;}
   function repopDatalist(id,items){var dl=document.getElementById(id);if(!dl)return;dl.innerHTML='';items.forEach(function(v){var o=document.createElement('option');o.value=v;dl.appendChild(o);});}
-  repopSel('f_agent',_settingsAgents,'');
-  repopDatalist('leadSourceOptions',_settingsLeadSources);
   refreshReferrerDatalist();
-  repopSel('as_leadSource',_settingsLeadSources,'<option value="">All</option>');
+  if(_listsState==='ready'){
+    repopSel('f_agent',_settingsAgents,'<option value=""></option>');
+    repopDatalist('leadSourceOptions',_settingsLeadSources);
+    repopSel('f_planType',_settingsPlanTypes,'<option value="">Select</option>');
+  }
   repopSel('f_renewed',_settingsRenewals,'<option value=""></option>');
   repopSel('as_renewed',_settingsRenewals,'<option value="">All</option>');
-  repopSel('filterAgent',_settingsAgents,'<option value="">All Agents</option>');
-  repopSel('filterLeadSource',_settingsLeadSources,'<option value="">All Lead Sources</option>');
   repopSel('filterRenewed',_settingsRenewals,'<option value="">All Renewal Status</option>');
-  repopSel('as_agent',_settingsAgents,'<option value="">All Agents</option>');
-  repopSel('f_planType',_settingsPlanTypes,'<option value="">Select</option>');
-  repopSel('filterPlan',_settingsPlanTypes,'<option value="">All Plan Types</option>');
-  repopSel('as_planType',_settingsPlanTypes,'<option value="">All</option>');
+  _fillFilters();
 }
-function renderSettingsList(arr,containerId,removeFunc){
-  var el=document.getElementById(containerId);if(!el)return;
-  el.innerHTML='';
-  if(!arr.length){el.innerHTML='<p style="font-size:12px;color:var(--text-muted);margin-bottom:6px;">None added yet.</p>';return;}
-  arr.forEach(function(item,i){
-    var div=document.createElement('div');
-    div.style.cssText='display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid var(--border-light);';
-    // Escape: `item` is operator-typed free text from six settings lists, re-rendered on every visit.
-    div.innerHTML='<span style="flex:1;font-size:13px;">'+escHtml(item)+'</span>'+
-      '<button class="quiet-remove" onclick="'+removeFunc+'('+i+')">Remove</button>';
-    el.appendChild(div);
+// What a filter offers: the list, plus anything clients still have that is hidden or not on it.
+var _FILTER_ON={agent:['f_agent',function(){return _settingsAgents;}],leadSource:['f_leadSource',function(){return _settingsLeadSources;}],planType:['f_planType',function(){return _settingsPlanTypes;}]};
+function _filterNames(what){
+  var f=_FILTER_ON[what];
+  return _uniqSorted(f[1]().concat((clients||[]).map(function(c){var v=c[f[0]]||'';return what==='leadSource'&&/^referral\s*:/i.test(v)?'Referral':v;}))).sort(_byName);
+}
+function _fillFilters(){
+  if(_listsState!=='ready')return;
+  [['filterAgent','agent','All Agents'],['as_agent','agent','All Agents'],['filterLeadSource','leadSource','All Lead Sources'],['as_leadSource','leadSource','All'],
+    ['filterPlan','planType','All Plan Types'],['as_planType','planType','All']].forEach(function(x){
+    var sel=document.getElementById(x[0]);if(!sel)return;
+    var cur=sel.value;
+    sel.innerHTML='<option value="">'+x[2]+'</option>'+_filterNames(x[1]).map(function(n){return '<option value="'+escHtml(n)+'">'+escHtml(n)+'</option>';}).join('');
+    sel.value=cur;if(sel.selectedIndex<0)sel.value='';
   });
 }
-function renderSettings(){
-  renderSettingsList(_settingsAgents,'agentSettingsList','removeAgentSetting');
-  renderSettingsList(_settingsLeadSources,'leadSourceSettingsList','removeLeadSourceSetting');
-  renderSettingsList(_customMeds,'customMedSettingsList','removeCustomMedSetting');
-  renderSettingsList(_settingsRenewals,'renewalSettingsList','removeRenewalSetting');
-  renderSettingsList(_settingsPlanTypes,'planTypeSettingsList','removePlanTypeSetting');
+
+// ── Changing a list ──
+function _listPut(e){
+  var was=_lists[e.list].filter(function(x){return x.id===e.id;})[0];
+  _listSeq++;
+  if(was&&was.name===_me)_me=e.name;
+  _lists[e.list]=_lists[e.list].filter(function(x){return x.id!==e.id;}).concat([e]);
+  _listsDerive();
+  return e;
 }
-function addAgentSetting(){var v=document.getElementById('newAgentInput').value.trim();if(!v)return;if(_settingsAgents.indexOf(v)!==-1){toast('Agent already exists.','info');return;}_settingsAgents.push(v);document.getElementById('newAgentInput').value='';saveSettings();renderSettings();populateDefaultAgentSelect();}
-function removeAgentSetting(i){var v=_settingsAgents[i];showConfirm('Remove this agent?',function(){if(!_removeByValue(_settingsAgents,v))return;saveSettings();renderSettings();populateDefaultAgentSelect();},{title:'Remove',okText:'Remove'});}
-function addLeadSourceSetting(){var v=document.getElementById('newLeadSourceInput').value.trim();if(!v)return;if(_settingsLeadSources.indexOf(v)!==-1){toast('Lead source already exists.','info');return;}_settingsLeadSources.push(v);document.getElementById('newLeadSourceInput').value='';saveSettings();renderSettings();}
-function removeLeadSourceSetting(i){var v=_settingsLeadSources[i];showConfirm('Remove this lead source?',function(){if(!_removeByValue(_settingsLeadSources,v))return;saveSettings();renderSettings();},{title:'Remove',okText:'Remove'});}
-function addCustomMedSetting(){var v=document.getElementById('newCustomMedInput').value.trim();if(!v)return;saveCustomMed(v);document.getElementById('newCustomMedInput').value='';renderSettings();}
-function removeCustomMedSetting(i){var v=_customMeds[i];showConfirm('Remove this medication?',function(){if(!_removeByValue(_customMeds,v))return;_syncedSetItem('crm_custom_meds',JSON.stringify(_customMeds));renderSettings();},{title:'Remove',okText:'Remove'});}
-function addRenewalSetting(){var v=document.getElementById('newRenewalInput').value.trim();if(!v)return;if(_settingsRenewals.indexOf(v)!==-1){toast('Already exists.','info');return;}_settingsRenewals.push(v);document.getElementById('newRenewalInput').value='';saveSettings();renderSettings();}
-function removeRenewalSetting(i){var v=_settingsRenewals[i];showConfirm('Remove this renewal option?',function(){if(!_removeByValue(_settingsRenewals,v))return;saveSettings();renderSettings();},{title:'Remove',okText:'Remove'});}
+function _listAdd(list,name,extra){return _carPost('/health-lists',Object.assign({create_key:_newOpId(),list:list,name:name},extra)).then(_listPut);}
+// A name typed on a client. If the list has it already, that entry comes back.
+function _listQuiet(list,name){return _listAdd(list,name,{quiet:true});}
+function _listSave(e,body){
+  return _askRename(function(extra){return _carPost('/health-lists/'+e.id,Object.assign({expected_version:e.version},body,extra));}).then(function(now){
+    if(now.clients_changed)loadClients();
+    if(now.tasks_changed)loadTasksAPI();
+    _listPut(now);_loadListUsage();
+    return now;
+  },function(x){
+    if(x.current){_listPut(x.current);throw _carSay('Someone else changed this just now. Close this to see their version, then make your change again.');}
+    throw x;
+  });
+}
+function _listDelete(e){
+  return _carPost('/health-lists/'+e.id+'/delete',{expected_version:e.version}).then(function(){
+    _listSeq++;_lists[e.list]=_lists[e.list].filter(function(x){return x.id!==e.id;});_listsDerive();
+  },function(x){if(x.current)_listPut(x.current);throw x;});
+}
+var _listUsage=null;   // by entry id: { clients, tasks, used }. null until it is known.
+function _loadListUsage(){
+  if(!_apiToken)return Promise.resolve();
+  var gen=_sessionGen;
+  return fetch(API_BASE+'/health-list-usage',{headers:apiHeaders()}).then(_apiOk).then(function(r){return r.json();}).then(function(d){
+    if(gen===_sessionGen){_listUsage=d.usage||{};_setDraw();}
+  }).catch(function(){if(gen===_sessionGen){_listUsage=null;_setDraw();}});
+}
+
+// ── The Settings page ──
+var _set={tab:'',hidden:false,q:''};
+var _SET_TABS=[['mine','My preferences'],['person','Team'],['lead_source','Lead sources'],['plan_type','Plan types'],['medication','Medications'],['data','Import and export'],['deleted','Deleted clients']];
+var _SET_LIST={
+  person:{one:'person',note:'An agent can be a client\u2019s agent. Staff get tasks but can\u2019t be a client\u2019s agent. Adding someone here does not let them sign in.'},
+  lead_source:{one:'lead source'},plan_type:{one:'plan type'},
+  medication:{one:'medication',note:'The CRM already knows the common medications. These are the ones you added.'}
+};
+var _ROLE_HINT='Agent: can be a client\u2019s agent. Staff: gets tasks only.';
+function openSettings(){
+  // On a phone the menu comes first, then the part picked from it.
+  _set.tab=window.matchMedia&&window.matchMedia('(max-width:720px)').matches?'':'mine';
+  _set.hidden=false;_set.q='';
+  _setDraw();loadLists();_loadListUsage();loadDeletedClients();
+}
+function _setGo(tab){
+  _set.tab=tab;_set.hidden=false;_set.q='';_setDraw();
+  var main=document.querySelector('.main');if(main)main.scrollTop=0;
+}
+function _setDraw(){
+  var page=document.getElementById('setPage'),view=document.getElementById('viewSettings');
+  if(!page||!view||view.style.display==='none')return;
+  var tab=_set.tab||'mine',at=document.activeElement&&document.activeElement.id==='setSearch'?document.activeElement.selectionStart:null;
+  page.classList.toggle('cr-menu-first',!_set.tab);
+  document.getElementById('setMenu').innerHTML=_SET_TABS.map(function(t){
+    return '<button type="button" data-set-tab="'+t[0]+'"'+(t[0]===tab?' class="on" aria-current="page"':'')+'>'+t[1]+'</button>';}).join('');
+  document.getElementById('setData').style.display=tab==='data'?'':'none';
+  document.getElementById('setDeleted').style.display=tab==='deleted'?'':'none';
+  var body=document.getElementById('setBody');
+  body.innerHTML=tab==='data'||tab==='deleted'?'':
+    _listsState==='failed'?'<p class="cr-note">Settings could not be loaded. <button type="button" class="link-btn" data-set-retry>Try again</button></p>':
+    _listsState!=='ready'?'<p class="cr-note">Loading\u2026</p>':tab==='mine'?_setMine():_setList(tab);
+  if(at!=null){var s=document.getElementById('setSearch');if(s){s.focus();s.setSelectionRange(at,at);}}
+}
+function _setMine(){
+  var row=function(key,label,choices){
+    return '<label class="set-pref"><span>'+label+'</span><select data-pref="'+key+'">'+choices.map(function(c){
+      return '<option value="'+c[0]+'"'+(String(c[0])===String(_prefs[key])?' selected':'')+'>'+c[1]+'</option>';}).join('')+'</select></label>';
+  };
+  return '<div class="cr-head"><h3>My preferences</h3></div><p class="cr-note">Only for you, on any computer you sign in on.</p><div class="cr-rows">'+
+    row('opening_page','Open the CRM on',[['dashboard','Dashboard'],['clients','Clients'],['tasks','Tasks']])+
+    row('clients_start','The Clients page starts with',[['everyone','Everyone\u2019s clients'],['mine','My clients']])+
+    row('retry_days','After no answer, try again in',[[1,'1 day'],[2,'2 days'],[3,'3 days'],[7,'7 days']])+'</div>';
+}
+function _prefSave(key,value){
+  var gen=_sessionGen,was=_prefs[key],body={};
+  body[key]=_prefs[key]=value;_listSeq++;
+  return _carPost('/health-preferences',body).then(function(){_listSeq++;if(gen===_sessionGen)toast('Saved.','success');},function(e){
+    if(gen!==_sessionGen)return;
+    if(_prefs[key]===value)_prefs[key]=was;
+    _setDraw();toast(_carErr(e),'error');
+  });
+}
+function _setUse(e){return _listUsage?_listUsage[e.id]||{clients:0,tasks:0,used:false}:null;}
+function _setCount(e){
+  var u=_setUse(e);if(!u)return '';
+  var n=function(x,w){return x+' '+w+(x===1?'':'s');};
+  return [u.clients||!u.tasks?(u.clients?n(u.clients,'client'):'No clients'):'',u.tasks?n(u.tasks,'open task'):''].filter(Boolean).join(', ');
+}
+function _setCanOpen(e){return !e.fixed&&(e.list!=='person'||_isOwner);}
+function _setList(list){
+  var L=_SET_LIST[list],title=_SET_TABS.filter(function(t){return t[0]===list;})[0][1],all=_listEntries(list),q=_rlo(_set.q);
+  var some=all.some(function(e){return e.hidden;});if(!some)_set.hidden=false;
+  var rows=all.filter(function(e){return (_set.hidden||!e.hidden)&&(!q||_rlo([e.name].concat(e.old_names||[]).join(' ')).indexOf(q)>=0);});
+  var may=list!=='person'||_isOwner;
+  return '<div class="cr-head"><h3>'+title+'</h3>'+(may?'<button type="button" class="btn btn-blue" data-set-add>Add a '+L.one+'</button>':'')+'</div>'+
+    (L.note?'<p class="cr-note">'+L.note+(may?'':' Only an owner can change the team.')+'</p>':'')+
+    (list==='medication'&&all.length?'<div class="cr-tools"><input id="setSearch" placeholder="Find a medication" aria-label="Find a medication" value="'+escHtml(_set.q)+'"></div>':'')+
+    (rows.length?'<div class="cr-rows">'+rows.map(function(e){
+      var open=_setCanOpen(e);
+      return (open?'<button type="button" class="cr-row" data-set-entry="'+e.id+'">':'<div class="cr-row set-still">')+
+        '<span class="cr-label">'+escHtml(e.name)+(e.hidden?'<span class="cr-tag">Hidden</span>':'')+'</span><span class="cr-value">'+escHtml([e.role,_setCount(e)].filter(Boolean).join(', '))+'</span>'+
+        '<span class="cr-arrow" aria-hidden="true">\u203a</span>'+(open?'</button>':'</div>');
+    }).join('')+'</div>':'<p class="cr-note">'+(all.length?(q?'Nothing matches.':'All of them are hidden.'):'None yet.')+'</p>')+
+    (some?'<label class="cr-check"><input type="checkbox" data-set-hidden'+(_set.hidden?' checked':'')+'> Show hidden</label>':'');
+}
+function _setNameProblem(list,name){
+  if(!name)return 'Type a name.';
+  return list==='medication'&&MED_LIST.some(function(m){return _rlo(m)===_rlo(name);})?'The CRM already knows '+name+'.':'';
+}
+function _setAdd(){
+  var list=_set.tab||'mine',L=_SET_LIST[list];if(!L||(list==='person'&&!_isOwner))return;
+  var key=_newOpId(),fields=[['name',list==='person'?'Full name':'Name']];
+  if(list==='person')fields.push(['role','Role',[['','Pick one'],'Agent','Staff'],_ROLE_HINT]);
+  openCarForm({title:'Add a '+L.one,fields:fields,values:{},note:list==='person'?'Adding someone here does not let them sign in.':'',save:function(v){
+    var bad=_setNameProblem(list,v.name)||(list==='person'&&!v.role?'Pick a role.':'');
+    return bad||_listAdd(list,v.name,Object.assign({create_key:key},v.role?{role:v.role}:{})).then(function(){_loadListUsage();});
+  }});
+}
+function _setOpen(id){
+  var e=(_lists[_set.tab]||[]).filter(function(x){return x.id===id;})[0];if(!e||!_setCanOpen(e))return;
+  var u=_setUse(e),owner=e.role==='Owner',fields=[['name',e.list==='person'?'Full name':'Name']];
+  if(e.list==='person'&&!owner)fields.push(['role','Role',['Agent','Staff'],_ROLE_HINT]);
+  var note=owner?'An owner can do everything, including changing the team and deleting clients for good.':
+    !u?'':!u.used?'':u.clients||u.tasks?_setCount(e)+(u.clients+u.tasks===1?' has':' have')+' this, so it can be hidden but not deleted.':'Past records have this, so it can be hidden but not deleted.';
+  openCarForm({title:'Change '+_SET_LIST[e.list].one,fields:fields,values:e,note:note,
+    save:function(v){return (v.name!==e.name&&_setNameProblem(e.list,v.name))||_listSave(e,v);},
+    hide:owner?null:{text:e.hidden?'Show again':'Hide',run:function(){return _listSave(e,{hidden:!e.hidden});}},
+    remove:owner||!u||u.used?null:function(){return _listDelete(e);},removeText:'Delete'});
+}
+document.addEventListener('click',function(ev){
+  var t=ev.target.closest&&ev.target.closest('#viewSettings button');if(!t)return;
+  var at=function(n){return t.getAttribute(n);};
+  if(at('data-set-tab'))_setGo(at('data-set-tab'));
+  else if(at('data-set-entry'))_setOpen(+at('data-set-entry'));
+  else if(t.hasAttribute('data-set-add'))_setAdd();
+  else if(t.hasAttribute('data-set-menu'))_setGo('');
+  else if(t.hasAttribute('data-set-retry')){_listsState='loading';_setDraw();loadLists();_loadListUsage();}
+});
+document.addEventListener('change',function(ev){
+  var t=ev.target;if(!t.matches||!t.closest('#viewSettings'))return;
+  if(t.matches('[data-pref]'))_prefSave(t.getAttribute('data-pref'),t.getAttribute('data-pref')==='retry_days'?+t.value:t.value);
+  else if(t.matches('[data-set-hidden]')){_set.hidden=t.checked;_setDraw();}
+});
+document.addEventListener('input',function(ev){if(ev.target.id==='setSearch'){_set.q=ev.target.value;_setDraw();}});
 
 purgeLegacyAuditLog();
-try{initMSAL();loadSettingsExtras();applySettingsToDropdowns();}catch(e){console.log('MSAL error:',e);showAuthScreen();}
+try{initMSAL();applySettingsToDropdowns();}catch(e){console.log('MSAL error:',e);showAuthScreen();}

@@ -168,7 +168,7 @@ test('opening Settings loads the deleted clients', () => {
   if (!w.document.querySelector('.main')) w.document.body.insertAdjacentHTML('beforeend', '<div class="main"></div>');
   w.eval('VIEWS').forEach((id) => { if (!w.document.getElementById(id)) w.document.body.insertAdjacentHTML('beforeend', '<div id="' + id + '"></div>'); });
   const urls = [];
-  stub(w, { renderSettings: () => {}, populateDefaultAgentSelect: () => {},
+  stub(w, {
     fetch: (url) => { urls.push(String(url)); return resp(200, { can_restore: false, clients: [] }); } });
   w.eval('_serverRecords=true');
   w.showView('settings');
