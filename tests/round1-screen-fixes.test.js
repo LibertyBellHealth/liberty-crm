@@ -182,15 +182,16 @@ test('page size "All" shows every client', () => {
   assert.strictEqual(w.document.querySelectorAll('#clientTableBody tr').length, 3);
 });
 
-test('switching clients clears the card-type autofill marker; clearing a DOB clears the age', () => {
+test('one client\'s card type never carries to the next; clearing a DOB clears the age', () => {
   const w = loadApp(); resetStorage(w); shell(w); stubs(w);
   w.clearForm();
   const cn = w.document.getElementById('f_cardNumber'), ct = w.document.getElementById('f_cardType');
   cn.value = '4111'; w.autoDetectCardType(cn);
-  assert.strictEqual(ct.dataset.autofilled, '1');
-  w.clearForm(); w.setFormData({ f_firstName: 'Kay', f_cardType: 'Amex' });
-  cn.value = ''; w.autoDetectCardType(cn);
-  assert.strictEqual(ct.value, 'Amex', 'the previous client\'s marker erased this client\'s card type');
+  assert.strictEqual(ct.value, 'Visa');
+  w.clearForm();
+  assert.strictEqual(ct.value, '');
+  w.setFormData({ f_firstName: 'Kay', f_cardType: 'Amex' });
+  assert.strictEqual(ct.value, 'Amex', 'a type saved without a number is kept');
   w.document.getElementById('f_dob').value = '1970-01-01'; w.calcAge();
   assert.notStrictEqual(w.document.getElementById('f_age').value, '');
   w.document.getElementById('f_dob').value = ''; w.calcAge();

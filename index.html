@@ -329,9 +329,9 @@
             </div>
             <div class="fg" style="grid-template-columns:0.9fr 0.9fr 0.9fr 0.9fr 1fr 1fr;gap:8px;margin-bottom:12px;">
               <div class="field"><label>Co/MOOP</label><input id="f_comoop" oninput="fmtMoney(this)" onblur="fmtMoneyBlur(this)"></div>
-              <div class="field"><label>Total Premium</label><input id="f_totalPremium" oninput="fmtMoney(this)" onblur="fmtMoneyBlur(this)"></div>
-              <div class="field"><label>Subsidy</label><input id="f_subsidy" oninput="fmtMoney(this)" onblur="fmtMoneyBlur(this)"></div>
-              <div class="field"><label>Premium</label><input id="f_premium" oninput="fmtMoney(this);calcTotalMonthly()" onblur="fmtMoneyBlur(this);calcTotalMonthly()"></div>
+              <div class="field"><label>Total Premium</label><input id="f_totalPremium" onfocus="premiumReady()" oninput="fmtMoney(this);premiumFill()" onblur="fmtMoneyBlur(this);premiumFill()"></div>
+              <div class="field"><label>Subsidy</label><input id="f_subsidy" onfocus="premiumReady()" oninput="fmtMoney(this);premiumFill()" onblur="fmtMoneyBlur(this);premiumFill()"></div>
+              <div class="field"><label>Premium</label><input id="f_premium" oninput="fmtMoney(this);premiumTyped(this);calcTotalMonthly()" onblur="fmtMoneyBlur(this);premiumLeft(this);calcTotalMonthly()"><small id="premiumNote" class="field-note" aria-live="polite"></small></div>
               <div class="field"><label>Health Pay Date</label><input type="date" id="f_healthPayDate"></div>
               <div class="field"><label>Health Effective</label><input type="date" id="f_healthEffective"></div>
             </div>
@@ -469,11 +469,11 @@
               <div class="field"><label>Account Number <button type="button" class="secret-show" data-show="f_account">Show</button></label>
                 <div class="reveal-wrap"><input id="f_account" type="password" onfocus="focusReveal(this)" onblur="blurReveal(this)" autocomplete="off" data-lpignore="true" data-1p-ignore><button class="icon-btn" onclick="copyField('f_account',this)" title="Copy" type="button"><svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
               </div>
-              <div class="field"><label>Primary Name on Account</label><input id="f_accountName" autocomplete="off" data-lpignore="true" data-1p-ignore></div>
+              <div class="field"><label>Name on Account <button type="button" class="link-btn" onclick="useApplicantName()">Use applicant</button></label><input id="f_accountName" autocomplete="off" data-lpignore="true" data-1p-ignore></div>
             </div>
-            <div class="fg" style="grid-template-columns:0.8fr 1.6fr 0.6fr 0.5fr;gap:8px;">
-              <div class="field"><label>Card Type</label><select id="f_cardType"><option></option><option>Visa</option><option>Mastercard</option><option>Amex</option><option>Discover</option></select></div>
+            <div class="fg" style="grid-template-columns:1.8fr 0.7fr 1.5fr;gap:8px;">
               <div class="field"><label>Card Number <button type="button" class="secret-show" data-show="f_cardNumber">Show</button></label>
+                <span id="cardBrands" class="card-brands" role="status"></span><select id="f_cardType" hidden><option></option><option>Visa</option><option>Mastercard</option><option>Amex</option><option>Discover</option></select>
                 <div class="reveal-wrap"><input id="f_cardNumber" type="password" placeholder="1234 5678 9012 3456" maxlength="23" oninput="formatCardNumber(this);autoDetectCardType(this)" onfocus="focusReveal(this)" onblur="blurReveal(this)" autocomplete="off" data-lpignore="true" data-1p-ignore><button class="icon-btn" onclick="copyField('f_cardNumber',this)" title="Copy" type="button"><svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
               </div>
               <div class="field"><label>Exp (MM/YY) <button type="button" class="secret-show" data-show="f_cardExp">Show</button></label>
@@ -496,7 +496,7 @@
                 <input id="f_referredBy" placeholder="Pick or add a referrer" autocomplete="off" oninput="referrerAC(this)" onfocus="referrerAC(this)" onblur="setTimeout(referrerBlur,180);">
                 <div class="autocomplete-list" id="referrerPicker"></div>
               </div>
-              <div class="field"><label>Lead Date</label><input type="date" id="f_leadDate" oninput="clampDate(this)"></div>
+              <div class="field"><label>Lead Date</label><input type="date" id="f_leadDate"></div>
             </div>
           </div>
 

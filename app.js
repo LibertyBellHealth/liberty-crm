@@ -1528,6 +1528,7 @@ function clearForm(){
     var el=document.getElementById('f_'+f);if(!el)return;
     if(el.type==='checkbox')el.checked=false;else el.value='';
   });
+  _formNotesReset();
   syncExtVisibility(); // fields are now empty, so this re-hides both Ext boxes
   try{_renderAppTrack(null);}catch(e){}
   ['membersContainer','doctorsContainer','medsContainer','ancilContainer','otherIncomeContainer'].forEach(function(id){
@@ -1632,6 +1633,7 @@ function _renderAppTrack(c){
 function setFormData(data){
   FIELDS.forEach(function(f){var el=document.getElementById('f_'+f);if(!el||data['f_'+f]===undefined)return;if(el.type==='checkbox')el.checked=data['f_'+f]===true||data['f_'+f]==='true';else if(el.tagName==='SELECT'&&f!=='resCounty'&&f!=='billCounty')_setSelectValue(el,data['f_'+f]);else if(el.type==='date')el.value=_isoDate(data['f_'+f])||data['f_'+f]||'';else el.value=data['f_'+f]||'';});
   syncExtVisibility(); // reveal the Ext box only when this client actually has one
+  _formNotesReset();
   try{_renderAppTrack(data);}catch(e){}
   _syncContactFields();
   hideSecret();
@@ -2003,7 +2005,7 @@ function removeHealthPlan(){
     hl._undo=_HEALTH_MAP.map(function(x){var e=document.getElementById('f_'+x[1]);return e?e.value:'';});
     hl._undoCovers=hl.dataset.covers==null?null:hl.dataset.covers;
     _HEALTH_MAP.forEach(function(x){var e=document.getElementById('f_'+x[1]);if(e)e.value='';});
-    hl.dataset.removed='1';
+    hl.dataset.removed='1';_premiumReset();
     markFormDirty();try{calcTotalMonthly();}catch(e){}
     _renderPlanLine(hl);
   },{title:'Remove plan',okText:'Move to Past plans',danger:false});
@@ -2012,7 +2014,7 @@ function undoRemoveHealthPlan(){
   var hl=document.getElementById('healthPlanRec');if(!hl||!hl._undo)return;
   _HEALTH_MAP.forEach(function(x,i){var e=document.getElementById('f_'+x[1]);if(!e)return;if(e.tagName==='SELECT')_setSelectValue(e,hl._undo[i]);else e.value=hl._undo[i];});
   delete hl.dataset.removed;hl._undo=null;
-  if(hl._undoCovers==null)delete hl.dataset.covers;else hl.dataset.covers=hl._undoCovers;hl._undoCovers=null;
+  if(hl._undoCovers==null)delete hl.dataset.covers;else hl.dataset.covers=hl._undoCovers;hl._undoCovers=null;_premiumReset();
   markFormDirty();try{calcTotalMonthly();}catch(e){}
   _renderPlanLine(hl);
 }
@@ -2230,11 +2232,14 @@ function importPlanSummary(){
   var sub=document.getElementById('f_subsidy'),pn=document.getElementById('f_planName'),ef=document.getElementById('f_healthEffective');
   var renewal=(got.planName&&pn&&pn.value&&_rlo(got.planName)!==_rlo(pn.value))||(got.healthEffective&&ef&&ef.value&&got.healthEffective!==ef.value);
   var oldSubsidy=renewal&&got.subsidy===undefined&&sub&&String(sub.value||'').trim()?sub.value:'';
+  premiumReady();
   Object.keys(got).forEach(function(f){
     var el=document.getElementById('f_'+f);if(!el)return;
     if(el.tagName==='SELECT')_setSelectValue(el,got[f]);else el.value=got[f];
     names.push(_PLAN_FIELD_NAMES[f]||f);
   });
+  // Not from the previous plan's subsidy: that one is flagged below instead.
+  if(got.premium===undefined&&!oldSubsidy)premiumFill();else _premiumNote();
   closePlanPasteModal();
   if(!names.length){toast('Nothing in that text was recognised. Fill in the plan by hand.','info',6000);return;}
   markFormDirty();try{calcTotalMonthly();}catch(e){}
@@ -3586,6 +3591,19 @@ function syncExtVisibility(){
 }
 function formatPhone(el){var v=_phoneDigits(el.value);if(v.length===10)el.value='('+v.substr(0,3)+') '+v.substr(3,3)+'-'+v.substr(6,4);}
 function formatDate(el){var v=el.value.replace(/\D/g,'');if(v.length>4)v=v.substr(0,2)+'/'+v.substr(2,2)+'/'+v.substr(4,4);else if(v.length>2)v=v.substr(0,2)+'/'+v.substr(2);el.value=v;}
+// The box hides the number on leaving it, so a missing digit has to be said out loud.
+function _isSsnBox(el){return !!el&&(el.id==='f_ssn'||(el.getAttribute&&el.getAttribute('data-field')==='ssn'));}
+function ssnNote(el){
+  var f=el.closest('.field')||el.parentNode,n=f.querySelector('.ssn-note');
+  var p=_sensitiveProblem('ssn',el.value),left=9-String(el.value||'').replace(/\D/g,'').length;
+  if(!p){if(n)n.remove();return;}
+  if(!n){n=document.createElement('small');n.className='field-note field-bad ssn-note';n.setAttribute('role','alert');f.appendChild(n);}
+  n.textContent=left>0?'Missing '+left+' digit'+(left===1?'':'s'):'Not a valid SSN';
+}
+document.addEventListener('focusout',function(e){if(_isSsnBox(e.target))ssnNote(e.target);});
+document.addEventListener('input',function(e){
+  if(_isSsnBox(e.target)&&(e.target.closest('.field')||e.target.parentNode).querySelector('.ssn-note'))ssnNote(e.target);
+});
 function formatSSN(el){var v=el.value.replace(/\D/g,'').substr(0,9);if(v.length>5)el.value=v.substr(0,3)+'-'+v.substr(3,2)+'-'+v.substr(5,4);else if(v.length>3)el.value=v.substr(0,3)+'-'+v.substr(3);else el.value=v;}
 function formatMedicare(el){var v=el.value.toUpperCase().replace(/[^A-Z0-9]/g,'').substr(0,11);if(v.length>7)el.value=v.substr(0,4)+'-'+v.substr(4,3)+'-'+v.substr(7,4);else if(v.length>4)el.value=v.substr(0,4)+'-'+v.substr(4);else el.value=v;}
 function calcAge(){var v=document.getElementById('f_dob').value;if(!v){document.getElementById('f_age').value='';return;}var a=ageFromDob(v);if(a!==null)document.getElementById('f_age').value=a;}
@@ -3918,6 +3936,37 @@ function updateOtherIncomeAddBtn(){
   if(!c||!b)return;
   b.style.display=c.querySelectorAll('.oi-row').length>=OTHER_INCOME_MAX?'none':'';
 }
+// Premium fills in as Total Premium minus Subsidy once both are typed. A premium typed by hand is kept;
+// emptying the box hands it back. Whether it may be filled is decided on entering Total or Subsidy.
+function _premiumMath(){
+  var v=['f_totalPremium','f_subsidy'].map(function(id){
+    var t=String((document.getElementById(id)||{}).value||'').trim();
+    return !/\d/.test(t)||(t.match(/\./g)||[]).length>1?null:moneyNum(t);
+  });
+  return v[0]===null||v[1]===null?null:Math.max(0,Math.round((v[0]-v[1])*100)/100);
+}
+function premiumReady(){
+  var p=document.getElementById('f_premium');if(!p)return;
+  var m=_premiumMath();
+  p._auto=!p.dataset.own&&(!p.value.trim()||(m!==null&&moneyNum(p.value)===m));
+}
+function premiumFill(){
+  var p=document.getElementById('f_premium');if(!p)return;
+  if(p._auto){var m=_premiumMath();p.value=m===null?'':_moneyText(m);calcTotalMonthly();}
+  _premiumNote();
+}
+function premiumTyped(p){if(p.value.trim())p.dataset.own='1';else delete p.dataset.own;_premiumNote();}
+function premiumLeft(p){if(!p.value.trim()){premiumReady();premiumFill();}else _premiumNote();}
+function _premiumNote(){
+  var p=document.getElementById('f_premium'),n=document.getElementById('premiumNote');if(!p||!n)return;
+  var m=_premiumMath(),off=m!==null&&!!p.value.trim()&&moneyNum(p.value)!==m;
+  n.textContent=off?'Total minus subsidy is '+_moneyText(m):'';
+}
+function _formNotesReset(){
+  _premiumReset();
+  _showCardBrand();
+  document.querySelectorAll('.ssn-note').forEach(function(n){n.remove();});}
+function _premiumReset(){var p=document.getElementById('f_premium');if(p){delete p.dataset.own;p._auto=false;}_premiumNote();}
 function calcTotalMonthly(){
   var pEl=document.getElementById('f_premium');
   var any=!!(pEl&&String(pEl.value||'').trim());
@@ -3931,6 +3980,11 @@ function _showTotalMonthly(totalMonthly,anyTyped){
   var hid=document.getElementById('f_totalMonthly');if(hid)hid.value=(totalMonthly>0||anyTyped)?'$'+totalMonthly.toFixed(2):'';
 }
 function checkWaiveDental(){/* no-op — waive dental is now inline in the Dental ancillary row */}
+function useApplicantName(){
+  var nm=['f_firstName','f_lastName'].map(function(id){return String((document.getElementById(id)||{}).value||'').trim();}).filter(Boolean).join(' ');
+  if(!nm){toast('Type the applicant\'s name first.','info');return;}
+  document.getElementById('f_accountName').value=nm;markFormDirty();
+}
 /* Credit card formatting: Amex (starts with 3) → 4-6-5; everything else → 4-4-4-4 */
 function formatCardNumber(el){
   var v=(el.value||'').replace(/\D/g,'');
@@ -3956,15 +4010,22 @@ function _setAutofilled(el,value){if(!el)return;el.value=value;el.dataset.autofi
 document.addEventListener('input',function(e){var t=e.target;if(t&&t.dataset&&t.dataset.autofilled==='1'&&t.id!=='f_routing'&&t.id!=='f_cardNumber')delete t.dataset.autofilled;});
 document.addEventListener('change',function(e){var t=e.target;if(t&&t.dataset&&t.dataset.autofilled==='1'&&t.id!=='f_routing'&&t.id!=='f_cardNumber')delete t.dataset.autofilled;});
 
+// The card's first digits say which kind it is, so nobody picks it from a list.
+var _CARD_BRANDS=['Visa','Mastercard','Amex','Discover'];
+function _cardBrand(num){
+  if(/•/.test(String(num||'')))return '';
+  var d=String(num||'').replace(/\D/g,'');
+  return /^4/.test(d)?'Visa':/^[25]/.test(d)?'Mastercard':/^3($|[47])/.test(d)?'Amex':/^6/.test(d)?'Discover':'';
+}
 function autoDetectCardType(el){
-  var first=(el.value||'').replace(/\D/g,'').charAt(0);
-  var brand={'3':'Amex','4':'Visa','5':'Mastercard','6':'Discover'}[first];
-  var sel=document.getElementById('f_cardType');
-  if(!sel)return;
-  // No first digit yet? Clear our previous auto-fill so the field goes empty again.
-  if(!first){if(sel.dataset.autofilled==='1'){sel.value='';delete sel.dataset.autofilled;}return;}
-  if(!brand)return;
-  if(_isSafeToAutofill(sel))_setAutofilled(sel,brand);
+  var sel=document.getElementById('f_cardType');if(!sel)return;
+  sel.value=_cardBrand(el.value);
+  _showCardBrand();
+}
+function _showCardBrand(){
+  var box=document.getElementById('cardBrands'),sel=document.getElementById('f_cardType');if(!box||!sel)return;
+  var on=sel.value,names=_CARD_BRANDS.concat(on&&_CARD_BRANDS.indexOf(on)<0?[on]:[]);
+  box.innerHTML=names.map(function(n){return '<span class="card-brand'+(n===on?' on':'')+'"'+(n===on?'':' aria-hidden="true"')+'>'+escHtml(n)+'</span>';}).join('');
 }
 // ROUTING_LOOKUP comes from routing-lookup.js (the FedACH directory, via github.com/moov-io/fed).
 // Fill the bank name from the routing number, replacing only a previous auto-fill, never a typed name.
@@ -3980,16 +4041,21 @@ function lookupBankFromRouting(rn){
     _setAutofilled(bankInput,name);
   }
 }
-/* Clamp date inputs so a 5+ digit year gets trimmed to 4 (browsers accept 6-digit years).
-   Also enforces 1900–2099 to catch obvious typos. */
-function clampDate(el){
-  var v=el.value||'';var m=v.match(/^(\d{4,})-(\d{2})-(\d{2})$/);
-  if(!m)return;
-  var y=parseInt(m[1]);
-  if(m[1].length>4||y<1900||y>2099){
-    y=Math.max(1900,Math.min(2099,parseInt(m[1].slice(0,4))||2000));
-    el.value=String(y).padStart(4,'0')+'-'+m[2]+'-'+m[3];
-  }
+/* While typing, only a 5th year digit is trimmed (browsers accept six). The year passes through 0002, 0020
+   and 0200 on its way to 2000, so the range is checked when leaving the box, not on each key. */
+function trimDateYear(el){
+  var m=String(el.value||'').match(/^(\d{4})\d+(-\d{2}-\d{2})$/);
+  if(m)el.value=m[1]+m[2];
+  el._dateTyped=true;
+}
+function checkDateYear(el){
+  if(!el._dateTyped)return;   // a date already on file is left alone
+  el._dateTyped=false;
+  var y=parseInt(el.value,10);
+  if(!el.value||(y>=1900&&y<=2099))return;
+  el.value='';
+  el.dispatchEvent(new Event('change',{bubbles:true}));
+  toast('That year doesn\'t look right, so the date was cleared. Type all four digits, like 2000.','error',7000);
 }
 /* Carrier autocomplete — filters `carriers` array by prefix + substring match.
    Populates the dropdown under the carrier input; click fills the field. */
@@ -4039,13 +4105,14 @@ function wireCopyableFields(){
     field.classList.add('field-copyable');
     var btn=document.createElement('button');
     btn.type='button';btn.className='copy-hover-btn';btn.title='Copy';
+    btn.tabIndex=-1;   // Tab goes straight to the next box
     btn.innerHTML='<svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
     btn.addEventListener('click',function(e){e.preventDefault();e.stopPropagation();if(!inp.value)return;if(_copySensitive(inp,btn))return;navigator.clipboard.writeText(inp.value);btn.classList.add('copied');btn.innerHTML='<svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';setTimeout(function(){btn.classList.remove('copied');btn.innerHTML='<svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';},1200);});
     field.appendChild(btn);
   });
 }
-/* Install a delegated input listener that auto-clamps all date fields */
-document.addEventListener('input',function(e){if(e.target&&e.target.type==='date')clampDate(e.target);});
+document.addEventListener('input',function(e){if(e.target&&e.target.type==='date')trimDateYear(e.target);});
+document.addEventListener('focusout',function(e){if(e.target&&e.target.type==='date')checkDateYear(e.target);});
 /* Show Referred By field only when the lead source contains 'referral' */
 function toggleReferredBy(){
   var v=(document.getElementById('f_leadSource')||{}).value||'';
