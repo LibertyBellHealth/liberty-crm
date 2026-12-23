@@ -61,3 +61,31 @@ test('every filter the code reads is still on the clients page', () => {
   ['searchInput', 'searchSSN4', 'filterAgent', 'filterPlan', 'filterSpecial', 'filterRenewed', 'filterLeadSource', 'filterStatus']
     .forEach((id) => assert.strictEqual(html.split('id="' + id + '"').length, 2, id));
 });
+
+test('New Client is a menu of four working choices that opens, closes and leaves nothing behind', () => {
+  const html = read('index.html');
+  const menu = html.slice(html.indexOf('id="newClientBtn"'), html.indexOf('id="appPdfInput"'));
+  const calls = Array.from(menu.matchAll(/onclick="closeKebab\(\);([^"]+);"/g), (m) => m[1]);
+  assert.deepStrictEqual(calls, ['startNewApp()', 'openQuickLead()', "document.getElementById('appPdfInput').click()", 'openDiscoveryPasteModal()']);
+  assert.match(html, /id="appPdfInput"[^>]*onchange="newClientFromPdf\(event\)"/);
+  assert.doesNotMatch(read('app.js') + html, /viewNew|showView\('new'\)/);
+  const w = loadApp().window;
+  const d = w.document;
+  ['startNewApp', 'openQuickLead', 'openDiscoveryPasteModal', 'newClientFromPdf'].forEach((f) => assert.strictEqual(typeof w[f], 'function', f));
+  ['clientKebabMenu', 'newClientMenu'].forEach((id) => { const o = d.getElementById(id); if (o) o.remove(); });
+  d.body.insertAdjacentHTML('beforeend', '<div class="kebab-wrap"><div class="kebab-menu" id="clientKebabMenu"></div></div>' +
+    '<div class="kebab-wrap"><button id="tb" aria-expanded="false"></button><div class="kebab-menu" id="newClientMenu"></div></div>');
+  const open = () => Array.from(d.querySelectorAll('.kebab-menu.open'), (m) => m.id).join();
+  const ev = { stopPropagation() {} };
+  w.toggleKebab(ev);
+  assert.strictEqual(open(), 'clientKebabMenu');
+  w.toggleKebab(ev, 'newClientMenu');
+  assert.strictEqual(open(), 'newClientMenu', 'only one menu at a time');
+  assert.strictEqual(d.getElementById('tb').getAttribute('aria-expanded'), 'true');
+  d.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.strictEqual(open(), '');
+  assert.strictEqual(d.getElementById('tb').getAttribute('aria-expanded'), 'false');
+  w.toggleKebab(ev, 'newClientMenu');
+  d.body.click();
+  assert.strictEqual(open(), '', 'a click elsewhere closes it');
+});

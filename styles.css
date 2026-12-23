@@ -217,7 +217,7 @@ button,input,select,textarea{font-family:inherit;}
 .add-row-btn{font-size:11px;padding:4px 10px;margin-top:4px;}
 .autocomplete-wrap{position:relative;}
 .autocomplete-list{position:absolute;top:100%;left:0;right:0;background:#fff;border:1px solid var(--border-strong);border-top:none;border-radius:0 0 4px 4px;z-index:100;max-height:200px;overflow-y:auto;display:none;}
-.autocomplete-list div{padding:6px 8px;font-size:12px;cursor:pointer;}
+.autocomplete-list div{padding:8px 10px;font-size:13px;cursor:pointer;}
 .autocomplete-list div:hover{background:var(--surface-hover);}
 /* ── Toast notifications ── */
 #toastContainer{position:fixed;bottom:24px;right:24px;z-index:9999;display:flex;flex-direction:column;gap:8px;pointer-events:none;}
@@ -702,14 +702,12 @@ input[type=file]{font-size:12.5px;color:var(--text-muted);}
 .dash-hint{font-size:13px;margin:0;}
 
 /* New application */
-.choices{display:grid;gap:12px;max-width:620px;padding:0 var(--gutter) 32px;}
-.choice{display:flex;flex-direction:column;gap:4px;padding:16px 20px;background:var(--surface);border:1px solid var(--border);border-radius:9px;box-shadow:var(--shadow);color:var(--text);text-align:left;cursor:pointer;}
-.choice b{font-size:15px;}
-.choice span{font-size:13px;color:var(--text-muted);}
-.choice:hover{border-color:var(--accent);}
-.choice-main{background:var(--accent);border-color:var(--accent);color:#fff;}
-.choice-main span{color:var(--brand-cream);}
-.choice-main:hover{background:var(--accent-hover);}
+.new-menu{min-width:264px;padding:6px;border-radius:9px;box-shadow:0 10px 28px rgba(34,34,34,.16);}
+.new-menu button{padding:9px 12px;border-radius:6px;}
+.new-menu b{display:block;font-size:14px;}
+.new-menu span{display:block;margin-top:1px;font-size:12.5px;color:var(--text-muted);}
+.new-menu hr{margin:6px 12px;border:0;border-top:1px solid var(--border);}
+#newClientBtn svg{margin-left:4px;vertical-align:-2px;}
 
 /* Client page */
 .rv-head{top:57px;display:grid;grid-template-columns:1fr auto;align-items:center;gap:0 16px;padding:16px var(--gutter) 0;box-shadow:none;border-bottom:1px solid var(--border);}
@@ -779,3 +777,19 @@ input[type=file]{font-size:12.5px;color:var(--text-muted);}
   .rv-head{position:static;}
   .member-medicare-fields{grid-template-columns:1fr 1fr;width:100%;}
 }
+
+/* Floats under its box, so a message appearing never moves what is about to be clicked. */
+.field:has(>.field-note){position:relative;}
+.field-note{position:absolute;top:calc(100% + 1px);left:0;z-index:2;padding:0 4px 0 0;background:var(--surface);font-size:12px;line-height:1.3;color:var(--text-muted);white-space:nowrap;}
+.field-note:empty{display:none;}
+.field-bad{color:var(--error);}
+@media (max-width:720px){
+  .field-note{position:static;margin-top:3px;white-space:normal;}
+  .field:has(>.field-note:not(:empty)) .copy-hover-btn{display:none !important;}
+}
+#viewForm .field:has(>.card-brands){position:relative;}
+.card-brands{position:absolute;top:0;right:0;display:flex;gap:4px;}
+.card-brand{font-size:11px;line-height:1.3;padding:0 6px;border:1px solid var(--border);border-radius:4px;color:var(--text-muted);background:var(--surface);}
+.card-brand.on{color:#fff;background:var(--accent);border-color:var(--accent);font-weight:600;}
+@media (max-width:720px){.card-brands{position:static;margin-bottom:4px;}}
+.field label .link-btn{margin-left:4px;font-size:11px;}
