@@ -788,7 +788,7 @@ function deleteClientAPI(id,version){
     .then(_apiOk);
 }
 
-var VIEWS=['viewDashboard','viewClients','viewNew','viewForm','viewRecord','viewImport','viewReports','viewCarriers','viewAdvSearch','viewTodo','viewSettings','viewRecent'];
+var VIEWS=['viewDashboard','viewClients','viewForm','viewRecord','viewImport','viewReports','viewCarriers','viewAdvSearch','viewTodo','viewSettings','viewRecent'];
 function showView(v){
   // Guard against leaving the edit form with unsaved changes
   var form=document.getElementById('viewForm');
@@ -804,17 +804,17 @@ function _doShowView(v){
   hideSecret();
   VIEWS.forEach(function(id){document.getElementById(id).style.display='none';});
   document.querySelectorAll('.nav-btn').forEach(function(b){b.classList.remove('active');});
-  var map={dashboard:'viewDashboard',clients:'viewClients',new:'viewNew',form_edit:'viewForm',record:'viewRecord',import:'viewImport',reports:'viewReports',carriers:'viewCarriers',advSearch:'viewAdvSearch',todo:'viewTodo',settings:'viewSettings',recent:'viewRecent'};
-  var navMap={dashboard:'navDashboard',clients:'navClients',new:'navNew',reports:'navReports',carriers:'navCarriers',advSearch:'navAdvSearch',todo:'navTodo',settings:'navSettings',recent:'navRecent'};
+  var map={dashboard:'viewDashboard',clients:'viewClients',form_edit:'viewForm',record:'viewRecord',import:'viewImport',reports:'viewReports',carriers:'viewCarriers',advSearch:'viewAdvSearch',todo:'viewTodo',settings:'viewSettings',recent:'viewRecent'};
+  var navMap={dashboard:'navDashboard',clients:'navClients',reports:'navReports',carriers:'navCarriers',advSearch:'navAdvSearch',todo:'navTodo',settings:'navSettings',recent:'navRecent'};
   var vid=map[v];if(vid)document.getElementById(vid).style.display='block';
-  // Some views (new, recent) no longer have a sidebar button — guard against null.
+  // Some views (recent) no longer have a sidebar button — guard against null.
   var nid=navMap[v];var nel=nid&&document.getElementById(nid);if(nel)nel.classList.add('active');
   if(vid)document.querySelector('.main').scrollTop=0;
   // Clear the deep-link hash when leaving the edit form so URL matches the view
   if(v!=='form_edit'&&v!=='record'&&window.location.hash){try{history.replaceState(null,'','#');}catch(e){window.location.hash='';}}
   if(_SHARED_VIEWS[v])_refreshShared(v);
   if(v==='carriers')renderCarriers();
-  if(v==='form_edit'||v==='new')setTimeout(wireCopyableFields,50);
+  if(v==='form_edit')setTimeout(wireCopyableFields,50);
   if(v==='todo')renderTodos();
   if(v==='dashboard')renderDashboard();
   if(v==='clients'&&_clientsNotReady())renderClientTable(clients);
@@ -1082,8 +1082,7 @@ function importDiscoveryPaste(){
   },80);
 }
 
-function startNewApp(type){
-  if(type==='life'){toast('Life App coming soon!','info');return;}
+function startNewApp(){
   _lockFormWhileLoading(false);
   try{clearForm();}catch(e){console.log('clearForm error:',e);}
   editingId=null;
@@ -1157,9 +1156,22 @@ function startColResize(e,col){
 }
 function clientPageSizeChange(){var s=document.getElementById('clientPageSize');var v=s.value;if(v==='all')_clientPageSize=Infinity;else _clientPageSize=parseInt(v)||25;_clientPage=1;try{localStorage.setItem('lch_client_page_size',v);}catch(e){}renderClientTable(_clientFilteredCache.slice());}
 function goToClientPage(n){_clientPage=n;renderClientTable(_clientFilteredCache.slice());}
-function toggleKebab(e){e.stopPropagation();var m=document.getElementById('clientKebabMenu');if(m)m.classList.toggle('open');}
-function closeKebab(){var m=document.getElementById('clientKebabMenu');if(m)m.classList.remove('open');}
-document.addEventListener('click',function(e){var w=document.querySelector('.kebab-wrap');if(w&&!w.contains(e.target))closeKebab();});
+function toggleKebab(e,id){
+  e.stopPropagation();
+  var m=document.getElementById(id||'clientKebabMenu'),open=m&&!m.classList.contains('open');
+  closeKebab();
+  if(!open)return;
+  m.classList.add('open');
+  var b=m.parentNode.querySelector('[aria-expanded]');if(b)b.setAttribute('aria-expanded','true');
+}
+function closeKebab(){
+  document.querySelectorAll('.kebab-menu.open').forEach(function(m){
+    m.classList.remove('open');
+    var b=m.parentNode.querySelector('[aria-expanded]');if(b)b.setAttribute('aria-expanded','false');
+  });
+}
+document.addEventListener('click',function(e){if(!e.target.closest||!e.target.closest('.kebab-wrap'))closeKebab();});
+document.addEventListener('keydown',function(e){if(e.key==='Escape')closeKebab();});
 // Phone drawer, separate from the persisted desktop collapse (toggleSidebar). Never stored: a drawer
 // left open would cover the app on the next visit.
 function toggleMobileSidebar(force){
@@ -5377,7 +5389,7 @@ function newClientFromPdf(event){
       }
       if(gen!==_sessionGen)return;
       // Moved to another screen (maybe another client's form) while it was read: fill nothing.
-      if(view!==_viewSeq){toast('Nothing was filled: you left the New Application page while the PDF was being read. Pick it again.','error',10000);return;}
+      if(view!==_viewSeq){toast('Nothing was filled: you moved to another page while the PDF was being read. Pick it again.','error',10000);return;}
       _fillNewClientFromRow(row,file.name);
     },function(err){
       toast('Could not read that PDF ('+((err&&err.message)||'unknown problem')+'). Type this client in instead.','error',12000);

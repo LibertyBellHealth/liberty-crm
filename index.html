@@ -175,7 +175,17 @@
               <button onclick="askExportAll();closeKebab();">Export all clients…</button>
             </div>
           </div>
-          <button class="btn btn-blue" onclick="showView('new')">+ New Client</button>
+          <div class="kebab-wrap">
+            <button class="btn btn-blue" id="newClientBtn" aria-haspopup="true" aria-expanded="false" onclick="toggleKebab(event,'newClientMenu')">+ New Client <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button>
+            <div class="kebab-menu new-menu" id="newClientMenu">
+              <button type="button" onclick="closeKebab();startNewApp();"><b>Full application</b><span>Opens the complete form</span></button>
+              <button type="button" onclick="closeKebab();openQuickLead();"><b>Quick lead</b><span>Name and contact, finish later</span></button>
+              <hr>
+              <button type="button" onclick="closeKebab();document.getElementById('appPdfInput').click();"><b>Upload application PDF</b><span>Fillable PDFs only, not kept</span></button>
+              <button type="button" onclick="closeKebab();openDiscoveryPasteModal();"><b>Paste call notes</b><span>Fills the form for you to check</span></button>
+            </div>
+            <input type="file" id="appPdfInput" accept="application/pdf,.pdf" style="display:none;" onchange="newClientFromPdf(event)">
+          </div>
         </div>
       </div>
       <div id="reminderBanner" class="reminder-banner calm" style="display:none;"></div>
@@ -264,18 +274,6 @@
       </div>
     </div>
 
-    <!-- NEW CLIENT TYPE PICKER -->
-    <div id="viewNew" class="view-panel" style="display:none;">
-      <div class="topbar"><h2>New Application</h2></div>
-      <div class="choices">
-        <button type="button" class="choice choice-main" onclick="startNewApp('health')"><b>Full health application</b><span>Start a new client with the complete form.</span></button>
-        <button type="button" class="choice" onclick="openQuickLead()"><b>Quick lead</b><span>A name and a way to reach them, saved as Pending. Fill in the rest later.</span></button>
-        <button type="button" class="choice" onclick="openDiscoveryPasteModal()"><b>Paste discovery notes</b><span>Paste your call notes and the form is filled in for you to check.</span></button>
-        <button type="button" class="choice" onclick="document.getElementById('appPdfInput').click()"><b>New client from application PDF</b><span>Fills the form from a fillable PDF for you to check and save. The PDF is not kept.</span></button>
-        <button type="button" class="choice" onclick="startNewApp('life')"><b>Life application</b><span>Start a life insurance application.</span></button>
-        <input type="file" id="appPdfInput" accept="application/pdf,.pdf" style="display:none;" onchange="newClientFromPdf(event)">
-      </div>
-    </div>
     <div id="quickLeadModal" class="modal-backdrop" style="display:none;">
       <div class="modal-card">
         <div class="modal-title">Quick Lead</div>
