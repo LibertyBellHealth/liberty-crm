@@ -92,7 +92,7 @@ test('leaving an SSN short of digits says how many are missing, and finishing it
   const d = w.document;
   d.body.insertAdjacentHTML('beforeend', '<div class="field" id="zzF"><input data-field="ssn" id="zz_ssn"></div>');
   const e = d.getElementById('zz_ssn');
-  const note = () => (d.querySelector('#zzF .ssn-note') || {}).textContent;
+  const note = () => (d.querySelector('#zzF .num-note') || {}).textContent;
   const type = (v) => { e.value = v; w.formatSSN(e); e.dispatchEvent(new w.Event('input', { bubbles: true })); };
   const leave = () => e.dispatchEvent(new w.Event('focusout', { bubbles: true }));
   type('12345678');
@@ -158,4 +158,20 @@ test('the card type comes from the number, and the matching name lights up', () 
   assert.strictEqual(lit(), '<b>Zz Card</b>', 'an odd saved type still shows, as text');
   ct.value = ''; cn.value = '4111'; w._formNotesReset();
   assert.strictEqual(ct.value, '', 'opening a client changes nothing');
+});
+
+test('a card or routing number that cannot be real says so on leaving the box', () => {
+  const w = loadApp(); resetStorage(w);
+  const d = w.document;
+  ['f_cardNumber', 'f_routing'].forEach((id) => { const e = d.getElementById(id); if (e) e.remove(); d.body.insertAdjacentHTML('beforeend', '<div class="field" id="zz_' + id + '"><input id="' + id + '"></div>'); });
+  const leave = (id, v) => { const e = d.getElementById(id); e.value = v; e.dispatchEvent(new w.Event('focusout', { bubbles: true })); return (d.querySelector('#zz_' + id + ' .num-note') || {}).textContent; };
+  assert.strictEqual(leave('f_cardNumber', '4111 1111 1111 1111'), undefined);
+  assert.strictEqual(leave('f_cardNumber', '4111 1111 1111 1112'), 'Not a real card number. Check for a wrong or swapped digit.');
+  assert.strictEqual(leave('f_cardNumber', '4111 1111 1111 112'), 'Missing 1 digit');
+  assert.strictEqual(leave('f_cardNumber', '3782 822463 1000'), 'Missing 1 digit', 'Amex has 15');
+  assert.strictEqual(leave('f_cardNumber', '•••• 1111'), undefined, 'a hidden number on file is not judged');
+  assert.strictEqual(leave('f_routing', '110000000'), undefined);
+  assert.strictEqual(leave('f_routing', '110000001'), 'Check the digits');
+  assert.strictEqual(leave('f_routing', '11000'), 'Missing 4 digits');
+  assert.strictEqual(leave('f_routing', ''), undefined);
 });

@@ -3591,18 +3591,27 @@ function syncExtVisibility(){
 }
 function formatPhone(el){var v=_phoneDigits(el.value);if(v.length===10)el.value='('+v.substr(0,3)+') '+v.substr(3,3)+'-'+v.substr(6,4);}
 function formatDate(el){var v=el.value.replace(/\D/g,'');if(v.length>4)v=v.substr(0,2)+'/'+v.substr(2,2)+'/'+v.substr(4,4);else if(v.length>2)v=v.substr(0,2)+'/'+v.substr(2);el.value=v;}
-// The box hides the number on leaving it, so a missing digit has to be said out loud.
-function _isSsnBox(el){return !!el&&(el.id==='f_ssn'||(el.getAttribute&&el.getAttribute('data-field')==='ssn'));}
-function ssnNote(el){
-  var f=el.closest('.field')||el.parentNode,n=f.querySelector('.ssn-note');
-  var p=_sensitiveProblem('ssn',el.value),left=9-String(el.value||'').replace(/\D/g,'').length;
-  if(!p){if(n)n.remove();return;}
-  if(!n){n=document.createElement('small');n.className='field-note field-bad ssn-note';n.setAttribute('role','alert');f.appendChild(n);}
-  n.textContent=left>0?'Missing '+left+' digit'+(left===1?'':'s'):'Not a valid SSN';
+// These boxes hide the number on leaving them, so a problem has to be said right there, not only on saving.
+function _numField(el){
+  if(!el)return '';
+  for(var i=0;i<_SENSITIVE_FORM.length;i++)if(_SENSITIVE_FORM[i][0]===el.id)return _SENSITIVE_FORM[i][1];
+  return el.getAttribute&&el.getAttribute('data-field')==='ssn'?'ssn':'';
 }
-document.addEventListener('focusout',function(e){if(_isSsnBox(e.target))ssnNote(e.target);});
+function numNote(el){
+  var field=_numField(el),f=el.closest('.field')||el.parentNode,n=f.querySelector('.num-note');
+  var p=_sensitiveProblem(field,el.value);
+  if(!p){if(n)n.remove();return;}
+  if(!n){n=document.createElement('small');n.className='field-note field-bad num-note';n.setAttribute('role','alert');f.appendChild(n);}
+  var full=field==='card_number'?(_cardBrand(el.value)==='Amex'?15:16):field==='ssn'||field==='routing'?9:0;
+  var left=full-String(el.value||'').replace(/\D/g,'').length;
+  n.textContent=left>0?'Missing '+left+' digit'+(left===1?'':'s')
+    :field==='card_number'?'Not a real card number. Check for a wrong or swapped digit.'
+    :field==='routing'?'Check the digits'
+    :field==='ssn'?'Not a valid SSN':p.charAt(0).toUpperCase()+p.slice(1);
+}
+document.addEventListener('focusout',function(e){if(_numField(e.target))numNote(e.target);});
 document.addEventListener('input',function(e){
-  if(_isSsnBox(e.target)&&(e.target.closest('.field')||e.target.parentNode).querySelector('.ssn-note'))ssnNote(e.target);
+  if(_numField(e.target)&&(e.target.closest('.field')||e.target.parentNode).querySelector('.num-note'))numNote(e.target);
 });
 function formatSSN(el){var v=el.value.replace(/\D/g,'').substr(0,9);if(v.length>5)el.value=v.substr(0,3)+'-'+v.substr(3,2)+'-'+v.substr(5,4);else if(v.length>3)el.value=v.substr(0,3)+'-'+v.substr(3);else el.value=v;}
 function formatMedicare(el){var v=el.value.toUpperCase().replace(/[^A-Z0-9]/g,'').substr(0,11);if(v.length>7)el.value=v.substr(0,4)+'-'+v.substr(4,3)+'-'+v.substr(7,4);else if(v.length>4)el.value=v.substr(0,4)+'-'+v.substr(4);else el.value=v;}
@@ -3965,7 +3974,7 @@ function _premiumNote(){
 function _formNotesReset(){
   _premiumReset();
   _showCardBrand();
-  document.querySelectorAll('.ssn-note').forEach(function(n){n.remove();});}
+  document.querySelectorAll('.num-note').forEach(function(n){n.remove();});}
 function _premiumReset(){var p=document.getElementById('f_premium');if(p){delete p.dataset.own;p._auto=false;}_premiumNote();}
 function calcTotalMonthly(){
   var pEl=document.getElementById('f_premium');
