@@ -62,7 +62,7 @@ test('the form follows the application PDF: payment, then agent, then income; ma
   assert.ok(at('id="f_agent"') < at('id="f_primaryEmployer"'));
   assert.ok(at('id="f_primaryEmployer"') < at('id="doctorsContainer"'));
   assert.ok(at('id="doctorsContainer"') < at('id="medsContainer"'));
-  assert.match(html.match(/<input id="f_mothersMaiden"[^>]*>/)[0], /type="password"/);
+  assert.match(html.match(/<input id="f_mothersMaiden"[^>]*>/)[0], /type="text" class="masked"/);
 });
 
 test('the read view shows the older date fields only where a client still has them', async () => {

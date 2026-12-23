@@ -636,6 +636,8 @@ function dbRowToClient(row){
   if(row.referred_by&&/^referral$/i.test(String(row.lead_source||'').trim()))c.f_leadSource='Referral: '+row.referred_by;
   // The client list's household summary (names, relation, birthday) and whether a bank account is on file.
   if(Array.isArray(row.household))c.household=row.household;
+  if(row.own_client_id)c.ownClientId=row.own_client_id;             // the main person has their own Medicare client
+  if(row.household_client_id)c.householdId=row.household_client_id; // this is someone's own client
   if(row.has_bank!==undefined)c.f_hasBank=!!row.has_bank;
   if(row.consent_count!==undefined)c.f_consentCount=Number(row.consent_count)||0;
   if(Array.isArray(row.plans))c.plans=row.plans;
@@ -777,6 +779,7 @@ function saveClientAPI(data,id,allowDuplicate){
   if(!id&&data._opId)body.op_id=data._opId;
   if(!id&&_moveFrom){
     body.from_member={client_id:_moveFrom.client_id,member_id:_moveFrom.member_id,expected_version:_moveFrom.expected_version};
+    if(_moveFrom.stays)body.from_member.stays=true;
     // The yes is for these exact values; the server checks them again.
     if(_moveFrom.identity_confirmed)body.from_member.identity_confirmed=_moveFrom.identity_confirmed;
   }
@@ -1224,7 +1227,7 @@ function _legacyReminderBanner(){
   var renewingSoon=0,turning65=0,turning26=0;
   clients.forEach(function(c){
     if(c.f_renewed==='Not Renewed')renewingSoon++;
-    if(turnsThisYear(c.f_dob,65))turning65++;
+    if(!c.ownClientId&&turnsThisYear(c.f_dob,65))turning65++;
     if(turnsThisYear(c.f_dob,26))turning26++;
   });
   var items=[];
@@ -1304,6 +1307,11 @@ function memberMatch(c,q){
   })[0];
   if(!hit)return null;
   return {name:((hit.first_name||'')+' '+(hit.last_name||'')).trim()||'A household member',relation:hit.relation||''};
+}
+// Told apart from the household when both carry the same name.
+function _ownNote(c){
+  var h=(clients||[]).filter(function(x){return String(x._id)===String(c.householdId);})[0];
+  return 'Medicare client'+(h?', household of '+(((h.f_firstName||'')+' '+(h.f_lastName||'')).trim()||'client '+h._id):'');
 }
 function _memberNote(c,q){var m=memberMatch(c,q);return m?'Household: '+m.name+(m.relation?' ('+m.relation+')':''):'';}
 // Optional columns on the clients list, remembered on this computer.
@@ -1401,6 +1409,7 @@ function renderClientTable(data){
     var renewedCell=renewedRaw?'<span class="status-inline"><span class="status-dot '+renewedDotClass+'"></span>'+escHtml(renewedRaw)+'</span>':'';
     tr.innerHTML='<td><input type="checkbox" class="row-cb" data-id="'+escHtml(c._id)+'" onchange="updateBulkBtn()"></td>'+
       '<td><span class="client-name-link link-plain" onclick="editClient(\''+escJsAttr(c._id)+'\')">'+escHtml(((c.f_firstName||'')+' '+(c.f_lastName||'')).trim())+'</span>'+
+        (c.householdId?'<div class="member-hit">'+escHtml(_ownNote(c))+'</div>':'')+
         (_memberNote(c,q)?'<div class="member-hit">'+escHtml(_memberNote(c,q))+'</div>':'')+'</td>'+
       '<td>'+escHtml(_rvDate(c.f_dob))+'</td>'+
       '<td>'+escHtml(phone)+(phone?'<a href="tel:'+escHtml(phone)+'" class="icon-btn" title="Call">'+SVG_PHONE+'</a><button class="icon-btn" onclick="copyText(\''+escJsAttr(phone)+'\',this)" title="Copy">'+SVG_COPY+'</button>':'')+'</td>'+
@@ -1451,7 +1460,7 @@ function filterClients(){
     }
     if(special){
       var n={turning65:65,turning64:64,turning26:26}[special];
-      if(n&&!turnsThisYear(c.f_dob,n))return false;
+      if(n&&(c.ownClientId||!turnsThisYear(c.f_dob,n)))return false;
     }
     return true;
   });
@@ -1865,11 +1874,11 @@ function _recordsFromRow(row){
   // Same split as the server's old columns: the first Health line is the health plan, the rest are rows.
   var health=null,others=[];
   row.plans.forEach(function(p){if(!health&&p.line==='Health')health=p;else others.push(p);});
-  return {health:health,others:others,past:Array.isArray(row.past_plans)?row.past_plans:[],members:row.members,
+  return {health:health,others:others,past:Array.isArray(row.past_plans)?row.past_plans:[],members:row.members,ownClients:row.own_clients||[],householdOf:row.household_of||null,
     formMembers:row.members.map(function(m){return {firstName:m.first_name||'',mi:m.middle_initial||'',lastName:m.last_name||'',
       relation:m.relation||'',married:m.married||'',gender:m.gender||'',tobacco:m.tobacco||'',height:m.height||'',weight:m.weight||'',
       dob:_isoDay(m.dob),ssn:m.ssn||'',insured:m.insured||'',hasMedicare:!!m.has_medicare,medicareNum:m.medicare_num||'',
-      medicareA:_isoDay(m.medicare_a_eff),medicareB:_isoDay(m.medicare_b_eff)};}),
+      medicareA:_isoDay(m.medicare_a_eff),medicareB:_isoDay(m.medicare_b_eff),medicareUnreadable:!!m.medicare_unreadable,ownClient:_ownClientOf(row,m.member_id)};}),
     formAncil:others.map(function(p){return {type:p.line||'Other',carrier:p.carrier||_typedVal(p,'carrier'),planName:p.plan_name||_typedVal(p,'plan_name'),
       premium:p.premium!=null?_moneyText(p.premium):_typedVal(p,'premium'),payDate:_isoDay(p.pay_date),effective:_isoDay(p.effective_date),
       waiveDental:!!p.waive_dental,prevCarrier:p.prev_carrier||'',prevMemberNum:p.prev_member_num||''};})};
@@ -1963,6 +1972,7 @@ function _refreshCoversLabels(){
 function _attachRecords(rec){
   _formRecords=rec;
   var hl=document.getElementById('healthPlanRec'),pp=document.getElementById('pastPlansForm');
+  _showOwnMedicareMain(rec);
   if(hl){hl.innerHTML='';hl._plan=null;delete hl.dataset.covers;delete hl.dataset.removed;}
   if(pp)pp.innerHTML='';
   if(!rec)return;
@@ -1971,6 +1981,7 @@ function _attachRecords(rec){
     if(m.member_id){row.dataset.memberId=m.member_id;row.dataset.mkey='id:'+m.member_id;}
     else{var ix=m.index!=null?m.index:i;row.dataset.memberIndex=ix;row.dataset.mkey='ref:idx'+ix;}
     row.dataset.ssnLoaded=m.ssn||'';
+    var oc=_ownClientOf({own_clients:rec.ownClients},m.member_id);if(oc)row.dataset.ownClient=oc;
     if(m.medicare_unreadable){
       row.dataset.medicareUnreadable='1';
       var mn=row.querySelector('[data-field="medicareNum"]');if(mn)mn.placeholder='On file, could not be read';
@@ -2281,7 +2292,7 @@ function replaceMemberRow(row){
 }
 function _memberMenuHtml(){
   return '<span class="row-menu"><button type="button" class="icon-btn" data-row-menu title="More" aria-label="More">&#8943;</button>'+
-    '<span class="row-menu-pop" hidden><button type="button" data-member-move>Move to own application</button>'+
+    '<span class="row-menu-pop" hidden><button type="button" data-own-medicare>Give them their own Medicare client</button><button type="button" data-member-move>Move to own application</button>'+
     '<button type="button" data-member-replace>Replace member</button>'+
     '<button type="button" data-member-remove>Remove</button></span></span>';
 }
@@ -2292,9 +2303,10 @@ function _openMemberMenu(btn){
   if(open)return;
   var row=btn.closest('.member-row-data'),mv=pop.querySelector('[data-member-move]');
   // Only someone saved as a household record can move; on an older server there are no records at all.
-  mv.hidden=!_formRecords;
-  mv.disabled=!(row&&row.dataset.memberId);
-  mv.title=mv.disabled?'Save this client first, then you can move this person.':'';
+  var own=pop.querySelector('[data-own-medicare]'),has=!!(row&&row.dataset.ownClient);
+  mv.hidden=!_formRecords||has;own.hidden=!_formRecords||has;
+  own.disabled=mv.disabled=!(row&&row.dataset.memberId);
+  own.title=mv.title=mv.disabled?'Save this client first, then you can do this.':'';
   pop.hidden=false;
 }
 function _memberFullName(row){
@@ -2346,11 +2358,87 @@ function moveMemberToOwn(row){
     markFormDirty();
   },{title:'Move to own application',okText:'Start application',danger:false});
 }
+// ── Their own Medicare client, still in the household ──
+// Unlike a move, nobody leaves: the family keeps its household, and the Medicare details live on the
+// person's own client. memberId null = the household's main person.
+function _ownClientOf(row,memberId){
+  var o=((row&&row.own_clients)||[]).filter(function(x){return (x.member_id==null?null:+x.member_id)===(memberId==null?null:+memberId);})[0];
+  return o?o.client_id:null;
+}
+function _stayText(m){return m.member_id==null?'the main person of their household':'in the household of '+m.household;}
+function _ownClientLink(id){return '<span class="own-client">On Medicare · <a href="#" data-open-client="'+escHtml(id)+'">Open their Medicare client</a></span>';}
+// The main person's Medicare box on the form: the tick and number, or the link once they have their own client.
+function _showOwnMedicareMain(rec){
+  var box=document.getElementById('ownMedicareMain');if(!box)return;
+  var own=rec?_ownClientOf({own_clients:rec.ownClients},null):null,others=!!(rec&&rec.members&&rec.members.length);
+  var tick=document.getElementById('f_hasMedicare');if(tick)tick.parentNode.style.display=own?'none':'';
+  box.innerHTML=own?_ownClientLink(own):(rec&&!rec.isNew&&others&&!rec.householdOf?
+    '<button type="button" class="link-btn" data-own-medicare>Give the main person their own Medicare client</button>':'');
+}
+function startOwnMedicare(memberId){
+  if(_formDirty){toast('Save your changes first, then try again.','info',8000);return;}
+  if(!editingId||_fullRecordLoading||_saveInFlight){toast('Still loading. Try again in a moment.','info');return;}
+  var ref=recordRef(),srcId=editingId,edits=_formEditSeq;
+  var same=function(){return stillOnRef(ref)&&_formEditSeq===edits;};
+  // Read fresh, with the SSN hidden: the server copies it, so it never comes to the page.
+  fetch(API_BASE+'/health-clients/'+encodeURIComponent(srcId)+'?masked=1',{headers:apiHeaders()}).then(_apiOk).then(function(r){return r.json();}).then(function(row){
+    if(!same())return;
+    var p=memberId==null?row:(row.members||[]).filter(function(m){return +m.member_id===+memberId;})[0];
+    if(!p||!row.row_version_hex||!row.records_v2){toast('Reopen this client and save it once, then try again.','info',8000);return;}
+    if(_ownClientOf(row,memberId)){toast('They already have their own Medicare client. Reopen this client to see it.','info',8000);return;}
+    _askOwnMedicare(row,p,memberId,function(docs,meds){if(same())_fillOwnMedicare(row,p,memberId,docs,meds);});
+  }).catch(function(e){if(stillOnRef(ref))toast('Could not start: '+((e&&e.message)||'check your connection')+'.','error');});
+}
+function _askOwnMedicare(row,p,memberId,go){
+  var old=document.getElementById('ownMedicareModal');if(old)old.remove();
+  var c=dbRowToClient(row),nm=_personName(p)||'this person';
+  var docs=(c.doctors||[]).filter(function(d){return _rvText(d.name);}),meds=(c.meds||[]).filter(function(m){return _rvText(m.name);});
+  var list=function(title,kind,items,text){return items.length?'<div class="own-pick"><b>'+title+'</b>'+items.map(function(it,i){
+    return '<label class="tick"><input type="checkbox" data-pick="'+kind+'" value="'+i+'"> '+escHtml(text(it))+'</label>';}).join('')+'</div>':'';};
+  var d=document.createElement('div');d.id='ownMedicareModal';d.className='modal-backdrop';
+  d.innerHTML='<div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="ownMedTitle"><div class="modal-title" id="ownMedTitle">Own Medicare client for '+escHtml(nm)+'</div>'+
+    '<div class="modal-hint">'+escHtml(nm)+' gets their own client page, filled in from here, and stays in this household'+(memberId==null?' as its main person':'')+
+    '. Their Medicare number and dates will be kept on their own page.</div>'+
+    (docs.length||meds.length?'<div class="modal-hint">Tick the doctors and medications that are theirs.</div>':'')+
+    list('Doctors','doc',docs,function(x){return [x.name,x.specialty].map(_rvText).filter(Boolean).join(' · ');})+
+    list('Medications','med',meds,function(x){return [x.name,x.mg,x.frequency].map(_rvText).filter(Boolean).join(' · ');})+
+    '<div class="modal-actions"><button type="button" class="btn" data-own-cancel>Cancel</button><button type="button" class="btn btn-blue" data-own-start>Start their page</button></div></div>';
+  var picked=function(kind,items){return Array.prototype.map.call(d.querySelectorAll('[data-pick="'+kind+'"]:checked'),function(b){return items[+b.value];});};
+  d.addEventListener('click',function(e){
+    if(e.target===d||e.target.closest('[data-own-cancel]'))d.remove();
+    else if(e.target.closest('[data-own-start]')){var a=picked('doc',docs),b=picked('med',meds);d.remove();go(a,b);}
+  });
+  d.addEventListener('keydown',function(e){if(e.key==='Escape')d.remove();});
+  document.body.appendChild(d);
+  d.querySelector('[data-own-start]').focus();
+}
+function _fillOwnMedicare(row,p,memberId,docs,meds){
+  var src=dbRowToClient(row),main=memberId==null,own={f_agent:src.f_agent};
+  _MOVE_KEEP.concat(['addressPurpose','language']).forEach(function(k){if(src['f_'+k])own['f_'+k]=src['f_'+k];});
+  Object.assign(own,{f_firstName:p.first_name||'',f_mi:p.middle_initial||'',f_lastName:p.last_name||'',f_dob:_isoDay(p.dob),f_gender:p.gender||'',
+    f_tobacco:p.tobacco||'',f_marital:(main?p.marital_status:p.married)||'',f_height:p.height||'',f_weight:p.weight||'',f_insured:'Yes',f_planType:'Medicare',
+    f_hasMedicare:true,f_medicareNum:p.medicare_num||'',f_medicareA:_isoDay(p.medicare_a_eff),f_medicareB:_isoDay(p.medicare_b_eff),doctors:docs,meds:meds});
+  startNewApp();
+  try{history.replaceState(null,'','#');}catch(e){}
+  setFormData(own);
+  var ssn=document.getElementById('f_ssn');if(ssn)ssn.placeholder='Copied from the household when you save';
+  _moveFrom={client_id:+row.id,member_id:main?null:+memberId,expected_version:row.row_version_hex,name:_personName(p)||'this person',
+    household:_personName(row)||'the household',stays:true};
+  _refreshCoversLabels();
+  _showMoveNote();
+  var t=document.getElementById('formTitle');if(t)t.textContent='New Medicare client: '+_moveFrom.name;
+  markFormDirty();
+}
 function _showMoveNote(){
   var old=document.getElementById('moveFromNote');if(old)old.remove();
   if(!_moveFrom)return;
   var card=document.querySelector('#viewForm .form-card');if(!card)return;
   var d=document.createElement('div');d.id='moveFromNote';d.className='move-note';
+  if(_moveFrom.stays){
+    d.textContent='A Medicare client of their own for '+_moveFrom.name+'. They stay '+_stayText(_moveFrom)+', and the two pages link to each other. Leave SSN blank to copy it from the household.';
+    card.insertBefore(d,card.firstChild);
+    return;
+  }
   d.textContent='Moving '+_moveFrom.name+' out of the household of '+_moveFrom.household+'. When you save, '+_moveFrom.name+
     ' leaves that household and their SSN is copied over (leave SSN blank to use it). Plans are not moved.';
   if(!_insuredCovers().applicant)d.textContent+=' Insured was "'+document.getElementById('f_insured').value+'" in that household: change it if a health plan here should cover '+_moveFrom.name+'.';
@@ -2360,7 +2448,14 @@ document.addEventListener('click',function(e){
   var t=e.target;if(!t||!t.closest)return;
   if(!t.closest('.row-menu'))document.querySelectorAll('.row-menu-pop').forEach(function(p){p.hidden=true;});
   var b=t.closest('[data-row-menu]');if(b){e.preventDefault();_openMemberMenu(b);return;}
-  var row=t.closest('.member-row-data');if(!row)return;
+  var row=t.closest('.member-row-data'),om=t.closest('[data-own-medicare]');
+  if(om){
+    e.preventDefault();var pop=t.closest('.row-menu-pop');if(pop)pop.hidden=true;
+    if(row&&!row.dataset.memberId){toast('Save this client first, then you can give '+_memberFullName(row)+' their own Medicare client.','info',8000);return;}
+    startOwnMedicare(row?+row.dataset.memberId:om.dataset.ownMedicare?+om.dataset.ownMedicare:null);
+    return;
+  }
+  if(!row)return;
   if(t.closest('[data-member-move]')){e.preventDefault();t.closest('.row-menu-pop').hidden=true;moveMemberToOwn(row);return;}
   if(t.closest('[data-member-replace]')){e.preventDefault();t.closest('.row-menu-pop').hidden=true;replaceMemberRow(row);return;}
   if(t.closest('[data-member-remove]')){e.preventDefault();t.closest('.row-menu-pop').hidden=true;confirmRemoveRow(t,'Remove this household member?',updateMemberCount);}
@@ -2368,6 +2463,10 @@ document.addEventListener('click',function(e){
 // The household's own history (who moved out, and where to) and where this client came from.
 function _rvHouseholdLinks(row){
   var out='';
+  if(row.household_of&&row.household_of.client_id){
+    out+='<p class="rv-came-from">Medicare client. Also in the household of <a href="#" data-open-client="'+escHtml(row.household_of.client_id)+'">'+
+      escHtml(row.household_of.name||('client '+row.household_of.client_id))+'</a>.</p>';
+  }
   if(row.came_from&&row.came_from.client_id){
     out+='<p class="rv-came-from">Came from the household of <a href="#" data-open-client="'+escHtml(row.came_from.client_id)+'">'+
       escHtml(row.came_from.name||('client '+row.came_from.client_id))+'</a>'+
@@ -2624,9 +2723,11 @@ function _dashDays(from,today){
   var a=dobParts(from),b=dobParts(today);if(!a||!b)return null;
   return Math.round((Date.UTC(b.y,b.m-1,b.d)-Date.UTC(a.y,a.m-1,a.d))/86400000);
 }
+var _BDAY_MONTHS=6;   // Medicare can be set up 3 months before 65, so this leaves time to plan
+function _monthsAhead(iso,n){var p=iso.split('-'),d=new Date(Date.UTC(+p[0],+p[1]-1+n,1)),last=new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+1,0)).getUTCDate();
+  d.setUTCDate(Math.min(+p[2],last));return d.toISOString().slice(0,10);}
 function dashboardGroups(today){
   today=today||fmtToday();
-  var yr=Number(today.slice(0,4));
   var byId={};(clients||[]).forEach(function(c){byId[String(c._id)]=c;});
   var who=_taskWho();
   var current=(clients||[]).filter(function(c){return _DASH_CLIENT_STATUSES.indexOf(clientStatus(c))>=0&&_isWhose(c.f_agent,who);});
@@ -2635,18 +2736,21 @@ function dashboardGroups(today){
     return {clientId:c?c._id:null,taskId:t.dbId||t.id,name:t.task||'(no text)',detail:(c?_dashName(c)+' · ':'')+'due '+_rvDate(t.due)};
   };
   var open=(_todos||[]).filter(function(t){return !t.done&&t.due&&_taskShown(t,who,false);});
+  // Only birthdays still ahead (today through the next 6 months, across New Year), soonest first.
+  var until=_monthsAhead(today,_BDAY_MONTHS);
   var milestone=function(age){
     var out=[];
     current.forEach(function(c){
-      var people=[{first:c.f_firstName,last:c.f_lastName,rel:'Applicant',dob:c.f_dob}].concat((c.household||[]).map(function(m){
-        return {first:m.first_name,last:m.last_name,rel:m.relation||'Household member',dob:m.dob};
+      var people=[{first:c.f_firstName,last:c.f_lastName,rel:'Applicant',dob:c.f_dob,own:!!c.ownClientId}].concat((c.household||[]).map(function(m){
+        return {first:m.first_name,last:m.last_name,rel:m.relation||'Household member',dob:m.dob,own:!!m.own_client_id};
       }));
       people.forEach(function(p){
         var d=dobParts(p.dob);
-        if(!d||yr-d.y!==age)return;
+        if(p.own||!d)return;   // someone with their own client is counted there
+        var on=(d.y+age)+'-'+String(d.m).padStart(2,'0')+'-'+String(d.d).padStart(2,'0');
+        if(on<today||on>until)return;
         var who=[_rvText(p.first),_rvText(p.last)].filter(Boolean).join(' ')||'A household member';
-        out.push({clientId:c._id,name:_dashName(c),detail:who+' ('+p.rel+') turns '+age+' on '+_rvDate(yr+'-'+String(d.m).padStart(2,'0')+'-'+String(d.d).padStart(2,'0')),
-          sort:String(d.m).padStart(2,'0')+String(d.d).padStart(2,'0')});
+        out.push({clientId:c._id,name:_dashName(c),detail:who+' ('+p.rel+') turns '+age+' on '+_rvDate(on),sort:on});
       });
     });
     return out.sort(function(a,b){return a.sort<b.sort?-1:a.sort>b.sort?1:0;});
@@ -2671,8 +2775,8 @@ function dashboardGroups(today){
       return {clientId:c._id,name:_dashName(c),detail:'no Marketplace consent or Scope of Appointment recorded'};})}:null,
     {key:'renew',label:'Not renewed',tone:'info',items:current.filter(function(c){return c.f_renewed==='Not Renewed';}).map(function(c){
       return {clientId:c._id,name:_dashName(c),detail:[_rvText(c.f_planCarrier),_rvText(c.f_planName)].filter(Boolean).join(' · ')||'no health plan on file'};})},
-    {key:'turn26',label:'Turning 26 in '+yr,tone:'info',items:milestone(26)},
-    {key:'turn65',label:'Turning 65 in '+yr,tone:'info',items:milestone(65)}
+    {key:'turn26',label:'Turning 26 soon',tone:'info',items:milestone(26)},
+    {key:'turn65',label:'Turning 65 soon',tone:'info',items:milestone(65)}
   ].filter(Boolean);
 }
 var _dashOpen=null;
@@ -3025,6 +3129,10 @@ function renderRecordView(row){
   var cov=[];
   cov.push('<h4 class="rv-sub-title">Health plan</h4>');
   cov.push(health?_rvPlan(health,true,po):'<p class="rv-none">No health plan on file.</p>');
+  // Kept on the family's plan until Medicare starts, so this is a reminder, not an error.
+  var both=health&&health.covers?(row.own_clients||[]).filter(function(o){return o.member_id==null?health.covers.applicant:(health.covers.member_ids||[]).indexOf(o.member_id)>=0;})
+    .map(function(o){return o.member_id==null?name:names[o.member_id];}).filter(Boolean):[];
+  if(both.length)cov.push('<p class="rv-own-note">Still on this health plan and also on Medicare: '+escHtml(both.join(', '))+'. Once their Medicare starts, take them off this plan (Edit application, Covers).</p>');
   if(c.f_hasMedicare||c.f_medicareNum||c.f_hasMedicaid||c.f_medicaid){
     cov.push('<h4 class="rv-sub-title">Medicare / Medicaid</h4>'+_rvGrid([
       _rvField('Medicare #',c.f_medicareNum),_rvField('Part A effective',_rvDate(c.f_medicareA)),_rvField('Part B effective',_rvDate(c.f_medicareB)),
@@ -3046,10 +3154,11 @@ function renderRecordView(row){
   out.push(_rvSection('coverage','Coverage',cov.join('')));
 
   // Household: the applicant first, then each member, the same fields for everyone.
-  var people=[{name:[c.f_firstName,c.f_mi,c.f_lastName],relation:c.f_relation||'Applicant',married:c.f_marital,gender:c.f_gender,tobacco:c.f_tobacco,
+  var canOwn=row.members.length>0&&!!row.records_v2&&Array.isArray(row.own_clients)&&!row.household_of;
+  var people=[{id:null,med:!!(c.f_hasMedicare||c.f_medicareNum),name:[c.f_firstName,c.f_mi,c.f_lastName],relation:c.f_relation||'Applicant',married:c.f_marital,gender:c.f_gender,tobacco:c.f_tobacco,
     dob:c.f_dob,height:c.f_height,weight:c.f_weight,insured:c.f_insured,ssn:row.ssn,secret:' data-who="applicant"'}];
   row.members.forEach(function(m,i){
-    people.push({name:[m.first_name,m.middle_initial,m.last_name],relation:m.relation,married:m.married,gender:m.gender,tobacco:m.tobacco,
+    people.push({id:m.member_id,med:!!(m.has_medicare||m.medicare_num),name:[m.first_name,m.middle_initial,m.last_name],relation:m.relation,married:m.married,gender:m.gender,tobacco:m.tobacco,
       dob:m.dob,height:m.height,weight:m.weight,insured:m.insured,ssn:m.ssn,
       // Copied by member id only; a member without one (not saved as a record yet) has no copy button.
       secret:m.member_id?' data-member-id="'+escHtml(m.member_id)+'"':null});
@@ -3059,7 +3168,11 @@ function renderRecordView(row){
       var a=ageFromDob(p.dob);
       var cell=function(v){v=_rvText(v);return '<td>'+(v?'<span class="rv-val" data-copy="'+escHtml(v)+'" title="Click to copy">'+escHtml(v)+'</span>':RV_DASH)+'</td>';};
       var ssnCell=_rvText(p.ssn)&&!p.secret?'<span class="rv-masked">'+escHtml(p.ssn)+'</span>':_rvText(p.ssn)?'<span class="rv-masked">'+escHtml(p.ssn)+'</span> <button type="button" class="rv-secure" data-field="'+(p.secret.indexOf('applicant')>=0?'ssn':'member_ssn')+'"'+p.secret+' title="Copies the full SSN. Each copy is logged.">Copy securely</button>'+_rvShowBtn(p.secret.indexOf('applicant')>=0?'ssn':'member_ssn',p.secret):RV_DASH;
-      return '<tr>'+cell(p.name.filter(function(x){return _rvText(x);}).join(' '))+cell(p.relation)+cell(_rvDate(p.dob))+'<td>'+(a!=null?a:RV_DASH)+'</td>'+
+      var ownId=p.id===undefined?null:_ownClientOf(row,p.id);
+      // Offered to someone on Medicare or close to 65; the menu on the application offers it to anyone.
+      var under=ownId?'<div class="rv-own">'+_ownClientLink(ownId)+'</div>':canOwn&&p.id!==undefined&&(p.med||a>=64)?
+        '<div class="rv-own"><button type="button" class="link-btn" data-own-medicare="'+(p.id==null?'':escHtml(p.id))+'">Give own Medicare client</button></div>':'';
+      return '<tr>'+cell(p.name.filter(function(x){return _rvText(x);}).join(' ')).replace(/<\/td>$/,function(){return under+'</td>';})+cell(p.relation)+cell(_rvDate(p.dob))+'<td>'+(a!=null?a:RV_DASH)+'</td>'+
         cell(p.gender)+cell(p.married)+cell(p.tobacco)+cell(p.height)+cell(p.weight)+cell(p.insured)+'<td class="rv-nowrap">'+ssnCell+'</td></tr>';
     }).join('')+'</tbody></table></div>';
   out.push(_rvSection('household','Household ('+people.length+')',_rvHouseholdLinks(row)+hh+_rvMemberHistory(row.members||[],row.removed_members)+_rvGrid([_rvSecret("Mother's maiden name",row.mothers_maiden,'mothers_maiden')])));
@@ -3390,7 +3503,8 @@ function saveClient(onSuccess,allowDuplicate){
     // looking at somebody else, and "Client saved!" would be about the wrong person.
     if(moving){
       var lnc=res&&res.last_name_changed;
-      toast('Saved. '+moving.name+' now has their own application and has left the household of '+moving.household+'.'+
+      if(moving.stays)toast('Saved. '+moving.name+' now has their own Medicare client and is still '+_stayText(moving)+'.','success',8000);
+      else toast('Saved. '+moving.name+' now has their own application and has left the household of '+moving.household+'.'+
         (lnc?' Note: the last name was '+(lnc.was||'different')+' in the household and is now '+(data.f_lastName||'')+'.':''),'success',lnc?12000:8000);
       return;
     }
@@ -3622,10 +3736,11 @@ function formatSSN(el){var v=el.value.replace(/\D/g,'').substr(0,9);if(v.length>
 function formatMedicare(el){var v=el.value.toUpperCase().replace(/[^A-Z0-9]/g,'').substr(0,11);if(v.length>7)el.value=v.substr(0,4)+'-'+v.substr(4,3)+'-'+v.substr(7,4);else if(v.length>4)el.value=v.substr(0,4)+'-'+v.substr(4);else el.value=v;}
 function calcAge(){var v=document.getElementById('f_dob').value;if(!v){document.getElementById('f_age').value='';return;}var a=ageFromDob(v);if(a!==null)document.getElementById('f_age').value=a;}
 function calcMemberAge(dobEl,ageId){var v=dobEl.value;if(!v){var a0=document.getElementById(ageId);if(a0)a0.value='';return;}var a=ageFromDob(v);var el=document.getElementById(ageId);if(el&&a!==null)el.value=a;}
-function toggleReveal(id,btn){var el=document.getElementById(id);if(el.type==='password'){el.type='text';btn.textContent='Hide';}else{el.type='password';btn.textContent='Show';}}
-function focusReveal(el){el.type='text';if(_isMaskedVal(el.value))try{el.select();}catch(e){}}
+// Masked with CSS, not type=password: Chrome offered to save the account number as a password.
+function toggleReveal(id,btn){btn.textContent=document.getElementById(id).classList.toggle('masked')?'Show':'Hide';}
+function focusReveal(el){el.classList.remove('masked');if(_isMaskedVal(el.value))try{el.select();}catch(e){}}
 function _isMaskedVal(v){return /•/.test(String(v||''));}
-function blurReveal(el){el.type='password';}
+function blurReveal(el){el.classList.add('masked');}
 // Card and bank numbers as loaded are copied through the server, which logs each copy (owner decision 4).
 // A number typed in this form and not saved yet is the agent's own: copied here. An older server has no
 // logged copy, so there the form copies as before.
@@ -4302,18 +4417,23 @@ function fetchCountiesForPlaces(places,prefix,saved,forRef,zip){
 }
 
 // Medicare for a household member, on its own line under the row: a tick box, and the details once ticked.
+// The number and dates live on the person's own Medicare client; the boxes show here only while a household
+// still holds some from before.
 function _memberMedicareHtml(d){
   d=d||{};
-  var on=!!(d.hasMedicare||d.medicareNum);
+  if(d.ownClient)return '<div class="member-medicare">'+_ownClientLink(d.ownClient)+'</div>';
+  var stored=!!(d.medicareNum||d.medicareA||d.medicareB||d.medicareUnreadable),on=!!d.hasMedicare||stored;
   return '<div class="member-medicare"><label class="member-medicare-tick"><input type="checkbox" data-medicare-toggle'+(on?' checked':'')+'> Medicare</label>'+
-    '<div class="member-medicare-fields"'+(on?'':' hidden')+'>'+
+    '<div class="member-medicare-fields'+(stored?'':' member-medicare-note')+'"'+(on?'':' hidden')+'>'+(stored?
     '<div class="field"><label>Medicare #</label><input data-field="medicareNum" value="'+escHtml(d.medicareNum||'')+'" oninput="formatMedicare(this)" maxlength="13" placeholder="1EG4-TE5-MK72"></div>'+
     '<div class="field"><label>Part A Effective</label><input type="date" data-field="medicareA" value="'+escHtml(d.medicareA||'')+'"></div>'+
-    '<div class="field"><label>Part B Effective</label><input type="date" data-field="medicareB" value="'+escHtml(d.medicareB||'')+'"></div></div></div>';
+    '<div class="field"><label>Part B Effective</label><input type="date" data-field="medicareB" value="'+escHtml(d.medicareB||'')+'"></div>'
+    :'Their number and dates go on their own Medicare client. <button type="button" class="link-btn" data-own-medicare>Give them one</button>')+'</div></div>';
 }
 function _toggleMemberMedicare(cb){
   var row=cb.closest('.member-row-data'),box=row.querySelector('.member-medicare-fields');
   var ins=Array.prototype.slice.call(box.querySelectorAll('input'));
+  if(!ins.length){box.hidden=!cb.checked;return;}
   if(!cb.checked&&(ins.some(function(i){return i.value;})||row.dataset.medicareUnreadable==='1')){
     showConfirm('Remove the Medicare details for '+_memberFullName(row)+' too?',function(){
       ins.forEach(function(i){i.value='';});box.hidden=true;markFormDirty();
@@ -4339,7 +4459,7 @@ function addMemberRow(data){
     '<div class="field"><label>Weight</label><input data-field="weight" value="'+escHtml(data&&data.weight||'')+'" placeholder="lbs"></div>'+
     '<div class="field"><label>DOB</label><input type="date" data-field="dob" id="'+uid+'_dob" value="'+escHtml(data&&data.dob||'')+'" onchange="calcMemberAge(this,\''+uid+'_age\')"></div>'+
     '<div class="field"><label>Age</label><input data-field="age" id="'+uid+'_age" readonly style="background:var(--surface-alt);" value="'+escHtml(data&&(ageFromDob(data.dob)!==null?ageFromDob(data.dob):data.age)||'')+'"></div>'+
-    '<div class="field"><label>SSN <button type="button" class="secret-show" data-show="'+uid+'_ssn">Show</button></label><input data-field="ssn" id="'+uid+'_ssn" type="password" placeholder="XXX-XX-XXXX" value="'+escHtml(data&&data.ssn||'')+'" oninput="formatSSN(this)" onfocus="focusReveal(this)" onblur="blurReveal(this)" maxlength="11"></div>'+
+    '<div class="field"><label>SSN <button type="button" class="secret-show" data-show="'+uid+'_ssn">Show</button></label><input data-field="ssn" id="'+uid+'_ssn" type="text" class="masked" autocomplete="off" spellcheck="false" placeholder="XXX-XX-XXXX" value="'+escHtml(data&&data.ssn||'')+'" oninput="formatSSN(this)" onfocus="focusReveal(this)" onblur="blurReveal(this)" maxlength="11"></div>'+
     mkSel('Insured','insured',['','Yes','No','CHIP'],data)+
     _memberMenuHtml()+_memberMedicareHtml(data);
   if(_formRecords)div.dataset.mkey='ref:new'+(++_memberRefSeq);
@@ -4524,13 +4644,14 @@ function reportPlans(c){
 function _isoDay(v){var p=dobParts(v);return p?p.y+'-'+String(p.m).padStart(2,'0')+'-'+String(p.d).padStart(2,'0'):'';}
 function _currentHealth(c){return reportPlans(c).filter(function(p){return !p.removed_at&&p.line==='Health';})[0]||null;}
 function _reportPeople(c){
-  return [{name:((c.f_firstName||'')+' '+(c.f_lastName||'')).trim(),rel:'Applicant',dob:c.f_dob}].concat((c.household||[]).map(function(m){
-    return {name:((m.first_name||'')+' '+(m.last_name||'')).trim()||'A household member',rel:m.relation||'Household member',dob:m.dob};
+  return [{name:((c.f_firstName||'')+' '+(c.f_lastName||'')).trim(),rel:'Applicant',dob:c.f_dob,own:!!c.ownClientId}].concat((c.household||[]).map(function(m){
+    return {name:((m.first_name||'')+' '+(m.last_name||'')).trim()||'A household member',rel:m.relation||'Household member',dob:m.dob,own:!!m.own_client_id};
   }));
 }
 function _milestones(c,today){
   var yr=+String(today).slice(0,4),out=[];
   _reportPeople(c).forEach(function(p){
+    if(p.own)return;   // counted on their own client
     var d=dobParts(p.dob);if(!d)return;
     [26,65].forEach(function(n){if(yr-d.y===n)out.push({age:n,text:p.name+' ('+p.rel+') turns '+n+' on '+_rvDate(yr+'-'+String(d.m).padStart(2,'0')+'-'+String(d.d).padStart(2,'0'))});});
   });
@@ -6250,7 +6371,7 @@ function runAdvSearch(){
     if((createStart||createEnd)&&!_inDateRange(c.f_date,createStart,createEnd))return false;
     if(ageGroup){
       var age=calcClientAge(c);if(age===null)return false;
-      if(ageGroup==='turning65'&&!turnsThisYear(c.f_dob,65))return false;
+      if(ageGroup==='turning65'&&(c.ownClientId||!turnsThisYear(c.f_dob,65)))return false;
       if(ageGroup==='turning64'&&!turnsThisYear(c.f_dob,64))return false;
       if(ageGroup==='turning26'&&!turnsThisYear(c.f_dob,26))return false;
       if(ageGroup==='under18'&&age>=18)return false;
