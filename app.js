@@ -1618,7 +1618,8 @@ function getFormData(){
   return data;
 }
 // "Application complete" tracker, apart from status: needs_completion (imports start here) or complete.
-// Who marked it complete, and whether a PDF is attached, are set by the server.
+// Who marked it complete, and whether a PDF is attached, are set by the server. A PDF is optional: the
+// record here is the application, so one is mentioned only when it is there.
 var _appTrackSupported=false;
 var APP_STATES={needs_completion:'Needs completion',complete:'Complete'};
 function _renderAppTrack(c){
@@ -1627,7 +1628,7 @@ function _renderAppTrack(c){
   if(!_appTrackSupported||!c||c._id==null&&!c.f_appState){n.textContent='';return;}
   var parts=[];
   if(c.f_appState==='complete'&&c.f_appReviewedBy)parts.push('Marked complete by '+c.f_appReviewedBy+(c.f_appReviewedAt?' on '+_rvDate(String(c.f_appReviewedAt).slice(0,10)):''));
-  parts.push(c.f_appPdfAt?'PDF attached':'No PDF attached yet');
+  if(c.f_appPdfAt)parts.push('PDF attached');
   n.textContent=parts.join(' · ');
 }
 function setFormData(data){
@@ -2661,7 +2662,7 @@ function dashboardGroups(today){
     {key:'pending',label:'Pending leads',tone:'info',items:pending},
     {key:'needs',label:'Needs information',tone:'warn',items:needs},
     _appTrackSupported?{key:'appfinish',label:'Applications to finish',tone:'warn',items:current.filter(function(c){return c.f_appState==='needs_completion';}).map(function(c){
-      return {clientId:c._id,name:_dashName(c),detail:c.f_appPdfAt?'PDF attached':'no PDF yet'};})}:null,
+      return {clientId:c._id,name:_dashName(c),detail:_needsFrom(_needsFactsList(c)).map(function(x){return x.label;}).join(', ')||'nothing missing, ready to mark complete'};})}:null,
     // Only where the server sends the count.
     (clients||[]).some(function(c){return c.f_consentCount!==undefined;})?{key:'consent',label:'No consent on file',tone:'warn',items:current.filter(function(c){return c.f_consentCount===0;}).map(function(c){
       return {clientId:c._id,name:_dashName(c),detail:'no Marketplace consent or Scope of Appointment recorded'};})}:null,
@@ -2991,7 +2992,7 @@ function renderRecordView(row){
   var head='<div class="rv-head">'+
     '<div class="rv-title"><h2>'+escHtml(name)+'</h2>'+
       '<span class="rv-status rv-status-'+escHtml(status.toLowerCase())+'">'+escHtml(status)+'</span>'+
-      (_appTrackSupported&&APP_STATES[c.f_appState]?'<span class="rv-app rv-app-'+escHtml(c.f_appState)+'">Application: '+escHtml(APP_STATES[c.f_appState])+(c.f_appPdfAt?' · PDF attached':' · no PDF')+'</span>':'')+
+      (_appTrackSupported&&APP_STATES[c.f_appState]?'<span class="rv-app rv-app-'+escHtml(c.f_appState)+'">Application: '+escHtml(APP_STATES[c.f_appState])+(c.f_appPdfAt?' · PDF attached':'')+'</span>':'')+
       '<span class="rv-sub">'+[age!=null?('Age '+age):'',_rvText(c.f_phone),_rvText(c.f_agent)?('Agent: '+c.f_agent):''].filter(Boolean).map(escHtml).join(' · ')+'</span></div>'+
     '<div class="rv-actions"><button class="btn btn-blue" onclick="editRecord()">Edit application</button>'+
       '<button class="btn" onclick="printRecord()" title="Prints without SSNs or bank and card details">Print / Save PDF</button>'+
@@ -4571,7 +4572,7 @@ function _ageOk(c,f,today){
 }
 function _appFilterOk(c,want){
   if(want==='none')return !c.f_appState;
-  if(want==='nopdf')return !c.f_appPdfAt;
+  if(want==='nopdf')return true;   // an old saved report; the choice is gone and shows as Any
   return c.f_appState===want;
 }
 function reportSpecDefaults(){
@@ -4634,7 +4635,7 @@ function reportCell(key,r){
     case 'subsidy':return h&&h.subsidy!=null?moneyShow(h.subsidy):'';
     case 'agent':return c.f_agent||'';
     case 'status':return clientStatus(c);
-    case 'application':return (APP_STATES[c.f_appState]||'')+(c.f_appState?(c.f_appPdfAt?' (PDF attached)':' (no PDF)'):'');
+    case 'application':return (APP_STATES[c.f_appState]||'')+(c.f_appState&&c.f_appPdfAt?' (PDF attached)':'');
     case 'renewal':return c.f_renewed||'';
     case 'effective':return h&&h.effective_date?_rvDate(h.effective_date):'';
     case 'city':return c.f_resCity||'';
@@ -4696,7 +4697,7 @@ function renderReportCards(){
       sel('renewed','Renewal',_reportOptions(_uniqSorted(['2026 Renewed','Not Renewed'].concat(_settingsRenewals||[])),'Any',f.renewed))+
       sel('leadSource','Lead source',_reportOptions(_settingsLeadSources||[],'Any',f.leadSource))+
       inp('referrer','Lead source / referrer contains')+
-      (_appTrackSupported?sel('application','Application',_reportOptions([['needs_completion','Needs completion'],['complete','Complete'],['none','Not tracked'],['nopdf','No PDF attached']],'Any',f.application)):'')+
+      (_appTrackSupported?sel('application','Application',_reportOptions([['needs_completion','Needs completion'],['complete','Complete'],['none','Not tracked']],'Any',f.application)):'')+
     '</div></details>';
   _renderSavedReportsBar();
   runReportScreen();

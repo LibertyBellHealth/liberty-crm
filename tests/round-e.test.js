@@ -117,7 +117,7 @@ test('the tracker stays hidden and unsent until the server has it', () => {
   assert.strictEqual(J(w.clientToDbRow({ f_firstName: 'Zz', f_appState: '' })).app_state, null);
   w._renderAppTrack(c);
   assert.strictEqual(w.document.getElementById('appStateField').style.display, '');
-  assert.match(w.document.getElementById('appTrackNote').textContent, /^Marked complete by zz@example\.com on .*20.* · No PDF attached yet$/);
+  assert.match(w.document.getElementById('appTrackNote').textContent, /^Marked complete by zz@example\.com on .*20.*$/);
 });
 
 test('the dashboard lists applications to finish, and a report can filter on the tracker', () => {
@@ -127,13 +127,15 @@ test('the dashboard lists applications to finish, and a report can filter on the
     row({ id: 5, app_state: 'needs_completion', notes: '[STATUS:Cancelled]\n' })].map((r) => w.dbRowToClient(r));
   w.clients = cs; w.eval('clients=window.clients');
   const g = w.dashboardGroups('2026-12-21').find((x) => x.key === 'appfinish');
-  assert.deepStrictEqual(J(g.items.map((i) => [i.clientId, i.detail])), [[1, 'no PDF yet'], [2, 'PDF attached']], 'Active and Pending only, like every card');
+  assert.deepStrictEqual(J(g.items.map((i) => i.clientId)), [1, 2], 'Active and Pending only, like every card');
+  assert.match(g.items[0].detail, /Date of birth.*Health plan/, 'what is left to fill in');
+  g.items.forEach((i) => assert.doesNotMatch(i.detail, /PDF/, 'a PDF is optional'));
   const ids = (a) => J(w.runReportSpec({ application: a }).rows.map((r) => r.client._id));
   assert.deepStrictEqual(ids('needs_completion'), [1, 2, 5]);
   assert.deepStrictEqual(ids('complete'), [3]);
   assert.deepStrictEqual(ids('none'), [4]);
-  assert.deepStrictEqual(ids('nopdf'), [1, 4, 5]);
-  assert.strictEqual(w.reportCell('application', { client: cs[0] }), 'Needs completion (no PDF)');
+  assert.strictEqual(w.reportCell('application', { client: cs[0] }), 'Needs completion');
+  assert.strictEqual(w.reportCell('application', { client: cs[2] }), 'Complete (PDF attached)');
 });
 
 test('without the tracker the dashboard has no such card', () => {
