@@ -166,6 +166,27 @@ test('preferences: saved one at a time, put back when the save fails', async () 
   assert.strictEqual(t.$('[data-pref="opening_page"]').value, 'dashboard');
 });
 
+test('no answer moves a task by the days this person picked', () => {
+  const t = setup();
+  stub(t.w, { fmtToday: () => '2026-06-15', _panelField: () => null });
+  const days = [1, 3, 7].map((n) => { t.w.eval('_prefs.retry_days=' + n); return t.w._callRetryDay(); });
+  assert.deepStrictEqual(days, ['2026-06-16', '2026-06-18', '2026-06-22']);
+});
+
+test('an older answer that arrives after a save does not undo it', async () => {
+  const t = setup(); await t.load();
+  const send = t.w.fetch; let late, first = true;
+  stub(t.w, { fetch: (u, o) => {
+    const r = send(u, o);
+    if (!first || (o && o.method === 'POST') || !/health-lists$/.test(u)) return r;
+    first = false; return r.then((x) => x.json()).then((old) => new Promise((go) => { late = () => go({ ok: true, status: 200, headers: { get: () => null }, json: () => Promise.resolve(old) }); }));
+  } });
+  const asked = t.w.loadLists(); await settle();
+  await t.w._listAdd('lead_source', 'Zz Just Added');
+  late(); await asked;
+  assert.ok(t.w._settingsLeadSources.includes('Zz Just Added'));
+});
+
 test('signing in opens their page with their clients, once, and never over a page already opened', async () => {
   const start = async (seq, x) => {
     const t = setup(Object.assign({ prefs: { opening_page: 'tasks', clients_start: 'mine' } }, x)), went = [];

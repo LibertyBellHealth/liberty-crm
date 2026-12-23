@@ -473,17 +473,8 @@ input.masked{-webkit-text-security:disc;}
 .rp-none{color:var(--text-muted);text-align:center;padding:18px;}
 
 /* Deleted clients (Settings): scrolls sideways on a narrow window instead of cutting off the buttons. */
-.deleted-wrap{overflow-x:auto;}
-.deleted-table{width:100%;font-size:12px;}
-.deleted-table td,.deleted-table th{padding:6px 8px;text-align:left;}
-.deleted-table td{white-space:normal;}
-.deleted-table td:nth-child(2),.deleted-table td:nth-child(3){white-space:nowrap;}
-.deleted-table td:nth-child(4){overflow-wrap:anywhere;}
-.deleted-actions{text-align:right !important;white-space:nowrap !important;}
-.deleted-actions .btn{margin-left:6px;padding:6px 11px;font-size:12.5px;}
-.deleted-table th:first-child,.deleted-table td:first-child{text-align:left;}
-.deleted-table th:last-child{width:275px;}
-.deleted-table{min-width:720px;}
+.deleted-actions{white-space:nowrap;}
+.deleted-actions .btn{margin-right:6px;padding:6px 11px;font-size:12.5px;}
 
 /* After sign-out, nothing of the last screen stays visible while the sign-out page loads. */
 body.signed-out .sidebar,body.signed-out .main,body.signed-out .modal-backdrop,body.signed-out .task-panel,body.signed-out .task-undo{visibility:hidden;}
@@ -908,8 +899,13 @@ button.task-when:hover{text-decoration:underline;}
 .cr-row.set-still{cursor:default;}
 .cr-row.set-still:hover .cr-label{color:inherit;}
 .set-still .cr-arrow{visibility:hidden;}
-.set-pref{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:11px 0;border-bottom:1px solid var(--border);font-size:13.5px;color:var(--text);}
-.set-pref select{flex:0 0 190px;min-height:0;font:inherit;font-size:13.5px;}
+.set-pref{display:flex;align-items:center;flex-wrap:wrap;gap:6px 16px;padding:11px 0;border-bottom:1px solid var(--border);font-size:13.5px;color:var(--text);}
+.set-pref span{flex:1 0 auto;}
+.set-pref select{flex:0 1 190px;min-height:0;font:inherit;font-size:13.5px;}
+.set-del{display:flex;align-items:center;flex-wrap:wrap;gap:10px 16px;padding:13px 0;border-bottom:1px solid var(--border);font-size:13.5px;color:var(--text);}
+.set-del-who{flex:1 1 220px;overflow-wrap:anywhere;}
+.set-del-who div{margin-top:3px;}
+.set-del .deleted-actions .btn:last-child{margin-right:0;}
 .set-buttons{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:34px;}
 .cr-tools #setSearch{flex:0 1 300px;}
 .cr-foot{display:flex;gap:10px;margin-top:30px;}
@@ -949,6 +945,8 @@ button.task-when:hover{text-decoration:underline;}
   .cr-menu-first .cr-menu{display:flex;}
   .cr-menu-first .cr-body{display:none;}
   .cr-menu button,.cr-menu button.on{padding:14px 2px;border-bottom:1px solid var(--border);border-radius:0;background:none;font-weight:400;}
+  .set-pref span{flex-basis:100%;}
+  .set-pref select{flex:1 1 auto;}
   .cr-to-menu{display:block;margin-bottom:14px;font-size:13.5px;}
   .cr-list td,.cr-table td,.cr-list th,.cr-table th{padding:11px 6px;}
 }

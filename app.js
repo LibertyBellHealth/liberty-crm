@@ -3566,13 +3566,12 @@ function loadDeletedClients(){
 function _renderDeletedClients(list,canRestore){
   var host=document.getElementById('deletedClientsList');if(!host)return;
   if(!list.length){host.innerHTML='<p class="muted-note">No deleted clients.</p>';return;}
-  host.innerHTML='<div class="deleted-wrap"><table class="entity-table deleted-table"><thead><tr><th>Name</th><th>DOB</th><th>Deleted</th><th>By</th>'+(canRestore?'<th></th>':'')+'</tr></thead><tbody>'+
-    list.map(function(c){
-      var nm=[c.first_name,c.last_name].filter(Boolean).join(' ')||'(no name)';
-      return '<tr><td>'+escHtml(nm)+'</td><td>'+escHtml(_rvDate(String(c.dob||'').slice(0,10)))+'</td><td>'+escHtml(_rvStamp(c.deleted_at))+'</td><td>'+escHtml(c.deleted_by||'')+'</td>'+
-        (canRestore?'<td class="deleted-actions"><button type="button" class="btn btn-blue" data-restore="'+escHtml(c.id)+'" data-version="'+escHtml(c.row_version||'')+'">Restore</button> '+
-          '<button type="button" class="btn btn-red" data-purge="'+escHtml(c.id)+'" data-name="'+escHtml(nm)+'" data-version="'+escHtml(c.row_version||'')+'">Delete permanently</button></td>':'')+'</tr>';
-    }).join('')+'</tbody></table></div>';
+  host.innerHTML=list.map(function(c){
+    var nm=[c.first_name,c.last_name].filter(Boolean).join(' ')||'(no name)',dob=_rvDate(String(c.dob||'').slice(0,10));
+    return '<div class="set-del"><div class="set-del-who"><b>'+escHtml(nm)+'</b>'+(dob?'<div>Born '+escHtml(dob)+'</div>':'')+'<div>Deleted '+escHtml(_rvStamp(c.deleted_at))+(c.deleted_by?' by '+escHtml(c.deleted_by):'')+'</div></div>'+
+      (canRestore?'<div class="deleted-actions"><button type="button" class="btn btn-blue" data-restore="'+escHtml(c.id)+'" data-version="'+escHtml(c.row_version||'')+'">Restore</button> '+
+        '<button type="button" class="btn btn-red" data-purge="'+escHtml(c.id)+'" data-name="'+escHtml(nm)+'" data-version="'+escHtml(c.row_version||'')+'">Delete permanently</button></div>':'')+'</div>';
+  }).join('');
 }
 // version: as shown in the list; the server refuses if the client changed since.
 function restoreDeletedClient(id,version,allowDuplicate){
@@ -7904,7 +7903,8 @@ function _setOpen(id){
   var u=_setUse(e),owner=e.role==='Owner',fields=[['name',e.list==='person'?'Full name':'Name']];
   if(e.list==='person'&&!owner)fields.push(['role','Role',['Agent','Staff'],_ROLE_HINT]);
   var note=owner?'An owner can do everything, including changing the team and deleting clients for good.':
-    !u?'':!u.used?'':u.clients||u.tasks?_setCount(e)+(u.clients+u.tasks===1?' has':' have')+' this, so it can be hidden but not deleted.':'Past records have this, so it can be hidden but not deleted.';
+    !u||!u.used?'':e.list==='person'?(u.clients||u.tasks?'They have '+_setCount(e).replace(', ',' and '):'Past records name them')+', so they can be hidden but not deleted.':
+      (u.clients?_setCount(e)+(u.clients===1?' has':' have'):'Past records have')+' this, so it can be hidden but not deleted.';
   openCarForm({title:'Change '+_SET_LIST[e.list].one,fields:fields,values:e,note:note,
     save:function(v){return (v.name!==e.name&&_setNameProblem(e.list,v.name))||_listSave(e,v);},
     hide:owner?null:{text:e.hidden?'Show again':'Hide',run:function(){return _listSave(e,{hidden:!e.hidden});}},
