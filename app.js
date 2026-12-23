@@ -2560,7 +2560,8 @@ function _todayLocal(){var d=new Date();return d.getFullYear()+'-'+String(d.getM
 function _clItem(x){
   var dir=x.direction==='In'?' (incoming)':x.direction==='Out'?' (outgoing)':'';
   return '<li><b>'+escHtml(_rvStamp(x.contacted_at))+'</b> · '+escHtml(x.kind||'')+escHtml(dir)+
-    (x.created_by?' · '+escHtml(x.created_by):'')+'<div class="cl-note">'+escHtml(x.note||'')+'</div>'+
+    (x.result?' · '+escHtml(_callResult(x.result)):'')+(_calledWho(x.called,x.called_name)?' · With '+escHtml(_calledWho(x.called,x.called_name)):'')+
+    (x.created_by?' · '+escHtml(x.created_by):'')+(x.about?'<div class="cl-about">About: '+escHtml(x.about)+'</div>':'')+(x.note?'<div class="cl-note">'+escHtml(x.note)+'</div>':'')+
     '<button type="button" class="link-btn cl-remove" data-cl-remove="'+escHtml(x.contact_id)+'">Remove</button></li>';
 }
 function _rvContactLog(row){
@@ -2576,6 +2577,16 @@ function _rvContactLog(row){
       '<button type="submit" class="btn btn-blue">Add</button></form>'+
     '<ul class="rv-list cl-list">'+row.contacts.map(_clItem).join('')+'</ul>'+
     (row.contacts.length?'':'<p class="rv-none cl-empty">Nothing logged yet.</p>');
+}
+function _callResult(v){return v==='Spoke'?'Spoke with them':v||'';}
+// Who a call was with, when it wasn't the client.
+function _calledWho(called,name){return called==='Carrier'?name||'the carrier':called==='Marketplace'?'the Marketplace':called==='Someone else'?'someone else':'';}
+// A call logged from a task shows at once if that client's page is the one open.
+function _showCallInLog(clientId,contact){
+  if(!_recordViewRow||!Array.isArray(_recordViewRow.contacts)||String(editingId)!==String(clientId))return;
+  if(_recordViewRow.contacts.some(function(x){return x.contact_id===contact.contact_id;}))return;
+  _recordViewRow.contacts.unshift(contact);
+  _clRefresh();
 }
 function _clRefresh(){
   var row=_recordViewRow,sec=document.getElementById('rv-contact-log');
@@ -6713,6 +6724,7 @@ function _taskFill(t,r){
   t.deleted=!!r.deleted_at;t.deletedAt=r.deleted_at||'';t.deletedBy=r.deleted_by||'';
   t.created=r.created_at||'';t.createdBy=r.created_by||'';t.updated=r.updated_at||'';t.updatedBy=r.updated_by||'';
   t.version=r.version||'';t._unsaved=false;
+  t.last=r.last_at?{at:r.last_at,kind:r.last_kind||'',result:r.last_result||'',called:r.last_called||'',name:r.last_called_name||'',by:r.last_by||''}:null;   // the client's latest contact
   return t;
 }
 function _taskBody(fields){
@@ -6811,11 +6823,11 @@ function _hideUndo(){
   _taskUndo=null;clearTimeout(_taskUndoTimer);
   var el=document.getElementById('taskUndo');if(el){el.hidden=true;el.innerHTML='';}
 }
-function _offerUndo(say,t,before){
+function _offerUndo(say,t,before,label,after){
   _hideUndo();
   var el=document.getElementById('taskUndo');if(!el)return;
-  _taskUndo={id:t.id,t:t,before:before,version:t.version};
-  el.innerHTML='<span>'+escHtml(say)+'</span> <button type="button" data-task-undo>Undo</button>';
+  _taskUndo={id:t.id,t:t,before:before,version:t.version,after:after};
+  el.innerHTML='<span>'+escHtml(say)+'</span> <button type="button" data-task-undo>'+escHtml(label||'Undo')+'</button>';
   el.hidden=false;
   _undoLater();
 }
@@ -6823,7 +6835,7 @@ function _undoLater(){clearTimeout(_taskUndoTimer);_taskUndoTimer=setTimeout(_hi
 function undoTask(){
   var u=_taskUndo;if(!u)return;
   _hideUndo();
-  return changeTask(_taskById(u.id)||u.t,u.before,null,u.version);
+  return changeTask(_taskById(u.id)||u.t,u.before,null,u.version).then(function(row){if(row&&u.after)toast(u.after,'info',6000);return row;});
 }
 // ── Loading ──
 function loadTasksAPI(){
@@ -7151,11 +7163,12 @@ function openTaskWhen(btn){
   btn.parentNode.appendChild(p);
   p.querySelector('button').focus();
 }
+function _movedTo(day,time){return 'Moved to '+_taskDay(day,fmtToday(),true).replace(/^To/,'to')+(time?' at '+_taskTime(time):'')+'.';}
 function _moveTask(id,day,time){
   var t=_taskById(id);_closeTaskWhen();if(!t)return;
   if(!day)time='';
   if(day===t.due&&time===(t.time||''))return;
-  return changeTask(t,{due:day,time:time},day?'Moved to '+_taskDay(day,fmtToday()).replace(/^To/,'to')+(time?' at '+_taskTime(time):'')+'.':'Date removed.');
+  return changeTask(t,{due:day,time:time},day?_movedTo(day,time):'Date removed.');
 }
 // ── The panel: everything about one task, next to the list ──
 var _taskPanel=null;   // { id, base, version }: the task as the panel last knew it
@@ -7174,7 +7187,7 @@ function _panelTyped(){
 function _taskPanelDirty(){
   if(!_taskPanel||!_panelField('task'))return false;
   var now=_panelTyped();
-  return Object.keys(_PANEL).some(function(k){return now[k]!==_taskPanel.base[k];});
+  return _callTyped()||Object.keys(_PANEL).some(function(k){return now[k]!==_taskPanel.base[k];});
 }
 function openTaskPanel(id){
   var t=_taskById(id);if(!t||!t.dbId||t.deleted)return;
@@ -7195,6 +7208,7 @@ function _drawTaskPanel(t){
     '<div class="field"><label for="tpTask">Task</label><textarea id="tpTask" data-task-field="task" rows="2" maxlength="500">'+escHtml(b.task)+'</textarea></div>'+
     '<div class="field"><label for="tpClient">Client</label><div class="autocomplete-wrap"><input id="tpClient" data-task-field="clientId" data-task-ac data-client-id="'+escHtml(b.clientId)+'" value="'+escHtml(_taskClientName(b.clientId))+'" placeholder="None"><div class="autocomplete-list"></div></div>'+
       (c?'<p class="tp-client"><button type="button" class="link-btn" data-task-client="'+escHtml(b.clientId)+'">Open client</button>'+(c.f_phone?'<a href="tel:'+escHtml(String(c.f_phone).replace(/[^\d+]/g,''))+'">'+escHtml(c.f_phone)+'</a>':'')+'</p>':'')+'</div>'+
+    '<div id="tpCall">'+(t.done?'':_callHtml(t,{who:_callGuess(t)}))+'</div>'+
     '<div class="tp-two"><div class="field"><label for="tpDue">Date</label><input type="date" id="tpDue" data-task-field="due" value="'+escHtml(b.due)+'"></div>'+
     '<div class="field"><label for="tpTime">Time</label><input type="time" id="tpTime" data-task-field="time" value="'+escHtml(b.time)+'"></div></div>'+
     '<div class="field"><label for="tpWait">Waiting on</label><select id="tpWait" data-task-field="waitingOn">'+opt('','Nobody',b.waitingOn)+_TASK_WAITING.map(function(w){return opt(w[0],w[0],b.waitingOn);}).join('')+'</select><p class="tp-hint">The date is when to follow up.</p></div>'+
@@ -7211,7 +7225,7 @@ function _panelWaitHint(){var el=_panelField('waitingOn');if(el)el.parentNode.qu
 // Returns the fields changed in both places.
 function _panelRebase(t){
   if(!_panelField('task')){_taskPanel.base=_panelOf(t);_taskPanel.version=t.version;return [];}
-  var was=_taskPanel.base,now=_panelOf(t),typed=_panelTyped(),clash=[];
+  var was=_taskPanel.base,now=_panelOf(t),typed=_panelTyped(),clash=[],call=_callState();
   Object.keys(_PANEL).forEach(function(k){
     if(now[k]===was[k])return;
     if(typed[k]!==was[k]){if(typed[k]!==now[k])clash.push(k);return;}
@@ -7223,6 +7237,8 @@ function _panelRebase(t){
   _taskPanel.base=now;_taskPanel.version=t.version;
   document.querySelector('#taskPanel [data-task-finish]').textContent=t.done?'Reopen':'Mark done';
   _panelWaitHint();
+  // Whoever was being called, it was about the client this task had then: ask again who it was.
+  if(call){if(now.clientId!==was.clientId){call.who='';call.moved=true;}_taskEl('tpCall').innerHTML=_callHtml(t,call);}
   return clash;
 }
 function _panelNote(text){var n=document.querySelector('#taskPanel .tp-note');if(n){n.textContent=text||'';n.hidden=!text;}}
@@ -7232,39 +7248,132 @@ function _panelValue(k,v){
 }
 function saveTaskPanel(extra){
   var p=_taskPanel,t=p&&_taskById(p.id);if(!t)return;
-  var clientId=_taskClientIn(_panelField('clientId'));if(clientId===null)return;
-  var typed=_panelTyped();typed.clientId=clientId;
-  if(!typed.due){typed.time=typed.time&&typed.time===p.base.time?'':typed.time;}
-  var stop=!typed.task?['task','Say what needs to be done.']:typed.time&&!typed.due?['due','Pick a date to go with the time.']:
-    typed.waitingOn&&!typed.due?['due','Pick a date to follow up on when the task is waiting on someone.']:null;
-  if(stop){_panelNote(stop[1]);_panelField(stop[0]).focus();return;}
-  var fields=Object.assign({},extra||{});
-  Object.keys(_PANEL).forEach(function(k){if(typed[k]!==p.base[k])fields[k]=typed[k];});
-  if(p.restore)fields.deleted=false;
+  if(_callTyped()){_panelNote('The call is not saved yet. Press Save call, or Cancel next to it.');return;}
+  var fields=_panelEdits();if(!fields)return;
+  Object.assign(fields,extra||{});
   if(!Object.keys(fields).length){closeTaskPanel(true);return;}
-  var form=document.querySelector('#taskPanel form'),busy=function(on){form.querySelectorAll('fieldset,footer button').forEach(function(x){x.disabled=on;});};
-  busy(true);_hideUndo();
+  _panelBusy(true);_hideUndo();
   return saveTaskAPI(t,fields,p.version).then(function(){
     _taskKeep(t);
     if(_taskPanel===p)closeTaskPanel(true);
     _tasksDraw(t);
     toast(!_taskShown(t,_taskWho(),false)&&fields.assignedTo?'Moved to '+t.assignedTo+'\'s tasks.':extra&&extra.done?'Task done.':extra?'Task reopened.':'Task saved.','success');
-  },function(e){
-    var mine=_taskPanel===p;
-    if(mine)busy(false);
-    if(!(e&&e.status===409&&e.current&&mine)){
-      if(mine&&!(e&&e.status===404)){_panelNote('Not saved: '+((e&&e.message)||e)+'. What you typed is still here.');return;}
-      if(mine)closeTaskPanel(true);
-      _taskNotSaved(t,e);_tasksDraw(t);return;
-    }
-    _taskFill(t,e.current);
-    var clash=_panelRebase(t);
-    p.restore=t.deleted;
-    _panelNote((t.deleted?'Someone else deleted this task while you had it open. What you typed is still here. Save will bring the task back.':
-      'Someone else changed this task while you had it open. What you typed is kept. Look it over, then save again.')+
-      (clash.length?' Theirs: '+clash.map(function(k){return _PANEL[k]+' '+_panelValue(k,t[k]);}).join('; ')+'.':''));
+  },function(e){_panelFailed(p,t,e,false);});
+}
+function _panelBusy(on){document.querySelectorAll('#taskPanel fieldset,#taskPanel footer button').forEach(function(x){x.disabled=on;});}
+// What the panel changes, or null with the reason shown. moveTo: the date a call result gives the task.
+function _panelEdits(moveTo){
+  var p=_taskPanel,clientId=_taskClientIn(_panelField('clientId'));if(clientId===null)return null;
+  var typed=Object.assign(_panelTyped(),{clientId:clientId},moveTo||{});
+  if(!typed.due){typed.time=typed.time&&typed.time===p.base.time?'':typed.time;}
+  var stop=!typed.task?['task','Say what needs to be done.']:typed.time&&!typed.due?['due','Pick a date to go with the time.']:
+    typed.waitingOn&&!typed.due?['due','Pick a date to follow up on when the task is waiting on someone.']:null;
+  if(stop){_panelNote(stop[1]);_panelField(stop[0]).focus();return null;}
+  var fields={};
+  Object.keys(_PANEL).forEach(function(k){if(typed[k]!==p.base[k])fields[k]=typed[k];});
+  if(p.restore)fields.deleted=false;
+  return fields;
+}
+function _panelFailed(p,t,e,calling){
+  var mine=_taskPanel===p;
+  if(mine)_panelBusy(false);
+  if(!(e&&e.status===409&&e.current&&mine)){
+    if(mine&&!(e&&e.status===404)){_panelNote('Not saved: '+((e&&e.message)||e)+'. What you typed is still here.');return;}
+    if(mine)closeTaskPanel(true);
+    _taskNotSaved(t,e);_tasksDraw(t);return;
+  }
+  _taskFill(t,e.current);
+  var clash=_panelRebase(t);
+  p.restore=t.deleted;
+  _panelNote((t.deleted?'Someone else deleted this task while you had it open. What you typed is still here. Save will bring the task back.':
+    'Someone else changed this task while you had it open. '+(calling?'The call is not logged yet. Look it over, then press it again.':'What you typed is kept. Look it over, then save again.'))+
+    (clash.length?' Theirs: '+clash.map(function(k){return _PANEL[k]+' '+_panelValue(k,t[k]);}).join('; ')+'.':''));
+  _tasksDraw(t);
+}
+// ── After a call: the result, the client's contact log and the task's next date are saved together ──
+var _CALL_RETRY_DAYS=2;
+function _callCarriers(clientId){
+  var c=_taskClient(clientId),seen={};
+  return (c?reportPlans(c):[]).filter(function(p){return !p.removed_at;}).map(function(p){return _rvText(p.carrier);}).filter(function(n){var k=_rlo(n);if(!k||seen[k])return false;seen[k]=1;return true;});
+}
+// Who the call most likely was with. More than one carrier: the agent picks.
+function _callGuess(t){
+  if(t.waitingOn==='Marketplace')return 'Marketplace';
+  if(t.waitingOn!=='Carrier')return 'Client';
+  var all=_callCarriers(t.clientId);
+  return all.length>1?'':'Carrier|'+(all[0]||'');
+}
+function _callQ(s){return document.querySelector('#tpCall '+s);}
+function _callState(){
+  var who=_callQ('[data-call-who]'),v=function(s){return (_callQ(s)||{}).value||'';};if(!who)return null;
+  return {who:who.value,open:!!_callQ('.tp-spoke'),note:v('#tpCallNote'),next:(_callQ('[name=tpNext]:checked')||{}).value||'',due:v('#tpCallDue'),time:v('#tpCallTime')};
+}
+function _callTyped(){var s=_callState();return !!(s&&s.open&&(s.note.trim()||s.next||s.due||s.time));}
+function _callLast(t){
+  var l=t.last;if(!l)return 'No contact logged for this client yet.';
+  var who=_calledWho(l.called,l.name),by=_taskPerson(l.by);
+  return 'Last contact '+_rvStamp(l.at)+': '+[(l.kind||'contact').toLowerCase()+(who?' with '+who:''),_callResult(l.result).toLowerCase(),by&&'by '+by].filter(Boolean).join(', ')+'.';
+}
+// The date No answer and Left voicemail give the task: one the agent just picked in the panel, else a couple of days on.
+function _callRetryDay(){
+  var el=_panelField('due'),v=el?el.value:'';
+  return v>=fmtToday()&&_taskPanel&&v!==_taskPanel.base.due?v:_addDays(fmtToday(),_CALL_RETRY_DAYS);
+}
+function _callHint(){return 'No answer or a voicemail moves this task to '+_taskDay(_callRetryDay(),fmtToday(),true).replace(/^To/,'to')+'.';}
+function _callHtml(t,s){
+  if(!t.clientId&&!s.open&&!s.moved)return '';
+  var name=_taskClientName(t.clientId)||'the client',carriers=_callCarriers(t.clientId);
+  var opts=[['','Pick who you called'],['Client',name]].concat((carriers.length?carriers:['']).map(function(n){return ['Carrier|'+n,n||'The carrier'];}),[['Marketplace','The Marketplace'],['Someone else','Someone else']]);
+  var can=!!t.clientId;
+  return '<div class="tp-call"><h4>After a call</h4>'+
+    (s.moved?'<p class="tp-note">'+escHtml(can?'This task is now about '+name+'. Pick who you really called. A call about someone else goes on their own page.':'This task no longer has a client, so the call can\'t be logged here.')+'</p>':'<p class="tp-hint">'+escHtml(_callLast(t))+'</p>')+
+    '<div class="field"><label for="tpCalled">Who you called</label><select id="tpCalled" data-call-who'+(can?'':' disabled')+'>'+opts.map(function(o){return '<option value="'+escHtml(o[0])+'"'+(o[0]===s.who?' selected':'')+'>'+escHtml(o[1])+'</option>';}).join('')+'</select></div>'+
+    '<div class="tp-results">'+[['No answer','No answer'],['Left voicemail','Left voicemail'],['Spoke','Spoke with them']].map(function(b){return '<button type="button" class="btn" data-call-result="'+b[0]+'"'+(b[0]==='Spoke'?' aria-expanded="'+!!s.open+'"':'')+(can?'':' disabled')+'>'+b[1]+'</button>';}).join('')+'</div>'+
+    (s.open?'<div class="tp-spoke"><div class="field"><label for="tpCallNote">What was said (optional)</label><textarea id="tpCallNote" rows="3" maxlength="2000">'+escHtml(s.note||'')+'</textarea></div>'+
+      '<div class="tp-next" role="radiogroup" aria-label="What is next"><label><input type="radio" name="tpNext" value="done"'+(s.next==='done'?' checked':'')+'> The task is done</label>'+
+      '<label><input type="radio" name="tpNext" value="follow"'+(s.next==='follow'?' checked':'')+'> Follow up on</label>'+
+      '<div class="tp-two"><input type="date" id="tpCallDue" aria-label="Follow-up date" min="'+fmtToday()+'" value="'+escHtml(s.due||'')+'"><input type="time" id="tpCallTime" aria-label="Follow-up time (optional)" value="'+escHtml(s.time||'')+'"></div></div>'+
+      '<p class="tp-call-save"><button type="button" class="btn btn-blue" data-call-save'+(can?'':' disabled')+'>Save call</button><button type="button" class="link-btn" data-call-cancel>Cancel</button></p></div>':
+      '<p class="tp-hint" data-call-hint>'+escHtml(_callHint())+'</p>')+'</div>';
+}
+function _callOpen(on){
+  var t=_taskPanel&&_taskById(_taskPanel.id),s=_callState();if(!t||!s)return;
+  _taskEl('tpCall').innerHTML=_callHtml(t,{who:s.who,open:on});
+  var el=on?_callQ('#tpCallNote'):_callQ('[data-call-result=Spoke]');if(el)el.focus();
+}
+function logTaskCall(result){
+  var p=_taskPanel,t=p&&_taskById(p.id),s=_callState();if(!t||!s)return;
+  var stop=function(text,el){_panelNote(text);if(el)el.focus();};
+  if(!s.who)return stop('Pick who you called.',_callQ('[data-call-who]'));
+  if(_panelTyped().clientId!==p.base.clientId)return stop('Save the change of client first, then log the call.',_panelField('clientId'));
+  var spoke=result==='Spoke',done=spoke&&s.next==='done';
+  if(!spoke&&_callTyped())return stop('You started writing up a conversation. Save call, or Cancel next to it.');
+  if(spoke&&!s.next)return stop('Say what is next: the task is done, or a day to follow up.',_callQ('[name=tpNext]'));
+  if(spoke&&!done&&(!s.due||s.due<fmtToday()))return stop('Pick a day to follow up, today or later.',_callQ('#tpCallDue'));
+  var move=done?{}:spoke?{due:s.due,time:s.time}:{due:_callRetryDay()};
+  var fields=_panelEdits(move);if(!fields)return;
+  fields.done=done;
+  if(!done)fields.due=move.due;
+  var before={};
+  ['due','time','done'].forEach(function(k){if(k in fields&&fields[k]!==t[k])before[k]=t[k];});
+  var who=s.who.split('|'),body=Object.assign({result:result,called:who[0],called_name:who[1]||'',call_note:spoke?s.note.trim():''},_taskBody(fields));
+  // The same call tried again after a lost reply keeps its key, so it is logged once.
+  var same=JSON.stringify([p.version,body]);
+  if(!p.call||p.call.same!==same)p.call={same:same,key:_newOpId()};
+  _panelBusy(true);_panelNote('');_hideUndo();
+  var contact=null,clientId=t.clientId;
+  return _taskQueue(t,function(){
+    return _taskPost('/'+t.dbId+'/call',Object.assign({expected_version:p.version,call_key:p.call.key},body)).then(function(x){contact=x.contact;return x.task;});
+  }).then(function(){
+    _taskKeep(t);
+    _todos.forEach(function(o){if(o.clientId===clientId)o.last=t.last;});
+    if(_taskPanel===p)closeTaskPanel(true);
     _tasksDraw(t);
-  });
+    _showCallInLog(clientId,contact);
+    var said=(spoke?'Call':result==='No answer'?'No answer':'Voicemail')+' logged. '+(done?'Task done.':_movedTo(t.due,t.time));
+    if(Object.keys(before).length)_offerUndo(said,t,before,done?'Reopen task':'Undo move','The call stays in the contact log.');
+    else toast(said,'success');
+  },function(e){_panelFailed(p,t,e,true);});
 }
 function closeTaskPanel(sure){
   if(!_taskPanel)return;
@@ -7306,6 +7415,9 @@ document.addEventListener('click',function(e){
   else if((b=hit('[data-task-older]')))_olderClientTasks(b);
   else if(hit('[data-task-retry-load]')){_tasksState='';renderTodos();loadTasksAPI();}
   else if(hit('[data-task-undo]'))undoTask();
+  else if((b=hit('[data-call-result]'))){var res=b.getAttribute('data-call-result');if(res!=='Spoke')logTaskCall(res);else if(!_callQ('.tp-spoke'))_callOpen(true);}
+  else if(hit('[data-call-save]'))logTaskCall('Spoke');
+  else if(hit('[data-call-cancel]')){_panelNote('');_callOpen(false);}
   else if(hit('[data-task-close]'))closeTaskPanel();
   else if(hit('[data-task-finish]')){var x=_taskPanel&&_taskById(_taskPanel.id);if(x)saveTaskPanel({done:!x.done});}
   else if(hit('[data-task-delete]')){if(_taskPanel){var id=_taskPanel.id;closeTaskPanel(true);deleteTodo(id);}}
@@ -7322,6 +7434,8 @@ document.addEventListener('change',function(e){
   else if(el.id==='taskHighOnly')renderTodos();
   else if(el.id==='todoDueInput')_taskAddNote();
   else if(el.getAttribute('data-task-field')==='waitingOn')_panelWaitHint();
+  else if(el.getAttribute('data-task-field')==='due'){var h=_callQ('[data-call-hint]');if(h)h.textContent=_callHint();}
+  else if((el.id==='tpCallDue'||el.id==='tpCallTime')&&el.value)_callQ('[value=follow]').checked=true;
 });
 document.addEventListener('input',function(e){
   var el=e.target;if(!el||!el.hasAttribute)return;

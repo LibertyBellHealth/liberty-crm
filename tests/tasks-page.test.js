@@ -18,7 +18,7 @@ function setup(tasks, now) {
   ['viewTodo', 'taskPanel', 'taskUndo', 'todoListContainer', 'todoTaskInput', 'todoClientInput', 'todoDueInput', 'todoAssignInput', 'taskWho', 'taskHighOnly'].forEach((id) => { let e; while ((e = d.getElementById(id))) e.remove(); });
   ['viewTodo', 'taskPanel', 'taskUndo'].forEach((id) => d.body.appendChild(d.importNode(page.getElementById(id), true)));
   d.getElementById('viewTodo').style.display = 'block';
-  const srv = { rows: [], v: 1, calls: [], fail: null, lose: false, by: 'zza@example.com' };
+  const srv = { log: [], rows: [], v: 1, calls: [], fail: null, lose: false, by: 'zza@example.com' };
   const stamp = () => String(srv.v++).padStart(16, '0');
   const KEYS = { text: 'task_text', note: 'note', due: 'due_date', time: 'due_time', priority: 'priority', waiting_on: 'waiting_on', assigned_to: 'assigned_to', client_id: 'client_id' };
   srv.put = (row, b) => {
@@ -42,9 +42,16 @@ function setup(tasks, now) {
       else if (p === '/health-tasks') { const had = srv.rows.find((r) => r.key === b.create_key); const row = had || srv.add(b); row.key = b.create_key; res = [had ? 200 : 201, row]; }
       else {
         const row = srv.rows.find((r) => r.id === Number(p.split('/')[2]));
-        if (!row) res = [404, { error: 'gone' }];
+        const made = /\/call$/.test(p) && srv.log.find((c) => c.key === b.call_key);
+        if (made) res = [200, { task: row, contact: made }];
+        else if (!row) res = [404, { error: 'gone' }];
         else if (row.version !== b.expected_version) res = [409, { error: 'changed', current: row }];
-        else res = [200, srv.put(row, b)];
+        else if (/\/call$/.test(p)) {
+          const c = { contact_id: srv.log.length + 1, key: b.call_key, client_id: row.client_id, kind: 'Call', direction: 'Out', contacted_at: '2026-06-15T15:00:00.000Z', result: b.result, called: b.called, called_name: b.called_name || null, about: row.task_text, note: b.call_note, created_by: srv.by };
+          srv.log.push(c); srv.put(row, b);
+          Object.assign(row, { last_at: c.contacted_at, last_kind: 'Call', last_result: c.result, last_called: c.called, last_called_name: c.called_name, last_by: c.created_by });
+          res = [201, { task: row, contact: c }];
+        } else res = [200, srv.put(row, b)];
       }
       if (srv.lose) { srv.lose = false; return Promise.reject(new TypeError('Failed to fetch')); }
       return reply(res[0], res[1]);
@@ -343,4 +350,118 @@ test('tasks still on this device from before are moved to the server; only the o
   await s.w.migrateLegacyTodos();
   assert.strictEqual(s.w.localStorage.getItem('crm_todos'), null);
   assert.deepStrictEqual(s.srv.rows.map((r) => [r.task_text, !!r.done_at]), [['Zz two', true], ['Zz one', false]]);
+});
+
+// ── After a call ──
+const CALL = (s, r) => s.click('#tpCall [data-call-result="' + r + '"]');
+const pick = (s, sel, v) => { const e = s.$(sel); e.value = v; e.dispatchEvent(new s.w.Event('change', { bubbles: true })); };
+
+test('no answer: one press logs it on the client and moves the task two days; undo moves the task back and keeps the call', async () => {
+  const s = setup([{ text: 'Zz call', due: T, time: '14:30', client_id: 7 }, { text: 'Zz also theirs', due: T, client_id: 7 }]); await s.load();
+  await s.click('[data-task-open="1"]');
+  assert.match(s.$('#tpCall').textContent, /No contact logged for this client yet.*moves this task to Wednesday 06\/17\./);
+  await CALL(s, 'No answer');
+  assert.deepStrictEqual(s.srv.log.map((c) => [String(c.client_id), c.result, c.called, c.about, c.note]), [['7', 'No answer', 'Client', 'Zz call', '']]);
+  assert.deepStrictEqual([s.row(1).due_date, s.row(1).due_time], ['2026-06-17', '14:30']);
+  assert.ok(s.$('#taskPanel').hidden);
+  assert.match(s.$('#taskUndo').textContent, /No answer logged\. Moved to Wednesday 06\/17 at 2:30 PM\. Undo move/);
+  await s.click('[data-task-undo]');
+  assert.strictEqual(s.row(1).due_date, T); assert.strictEqual(s.srv.log.length, 1);
+  assert.match(s.said.pop(), /stays in the contact log/);
+  await s.click('[data-task-open="2"]');
+  assert.match(s.$('#tpCall').textContent, /Last contact 06\/15\/2026: call, no answer, by Zz Ann\./, 'seen from their other task too');
+});
+
+test('a day picked in the panel is used instead, and other edits are saved with the call', async () => {
+  const s = setup([{ text: 'Zz call', client_id: 7 }]); await s.load();
+  await s.click('[data-task-view="upcoming"]'); await s.click('[data-task-open="1"]');
+  s.type('#tpDue', '2026-06-19'); s.type('#tpNote', 'Zz note');
+  assert.match(s.$('[data-call-hint]').textContent, /Friday 06\/19/);
+  await CALL(s, 'Left voicemail');
+  assert.deepStrictEqual([s.row(1).due_date, s.row(1).note, s.srv.log[0].result], ['2026-06-19', 'Zz note', 'Left voicemail']);
+  assert.strictEqual(s.srv.calls.filter((c) => c.b).length, 1, 'in one save');
+});
+
+test('spoke with them: says what is next, then done or a follow-up day', async () => {
+  const s = setup([{ text: 'Zz one', due: T, time: '14:30', client_id: 7 }, { text: 'Zz two', due: T, client_id: 7 }]); await s.load();
+  await s.click('[data-task-open="1"]'); await CALL(s, 'Spoke');
+  s.type('#tpCallNote', ' Zz they will send it ');
+  await s.click('[data-call-save]');
+  assert.match(s.$('.tp-note').textContent, /Say what is next/);
+  s.type('#tpCallDue', '2026-06-20');
+  assert.ok(s.$('#tpCall [value=follow]').checked, 'picking a day picks Follow up');
+  await s.click('[data-call-save]');
+  assert.deepStrictEqual([s.row(1).due_date, s.row(1).due_time, s.srv.log[0].note], ['2026-06-20', null, 'Zz they will send it'], "the old call's time does not follow");
+  await s.click('[data-task-open="2"]'); await CALL(s, 'Spoke');
+  s.$('#tpCall [value=done]').checked = true; await s.click('[data-call-save]');
+  assert.ok(s.row(2).done_at); assert.match(s.$('#taskUndo').textContent, /Call logged\. Task done\. Reopen task/);
+  await s.click('[data-task-undo]');
+  assert.strictEqual(s.row(2).done_at, null); assert.strictEqual(s.srv.log.length, 2);
+});
+
+test('who was called: the carrier when the task waits on it, and a choice when there are two', async () => {
+  const s = setup([{ text: 'Zz a', due: T, waiting_on: 'Carrier', client_id: 7 }, { text: 'Zz b', due: T, waiting_on: 'Carrier', client_id: 8 }, { text: 'Zz none', due: T }]);
+  s.w.eval('clients[0].plans=[{line:"Health",carrier:"Zz Carrier"},{line:"Dental",carrier:"zz carrier"},{line:"Vision",carrier:"Zz Old",removed_at:"2026-01-01"}];clients[1].plans=[{line:"Health",carrier:"Zz One"},{line:"Dental",carrier:"Zz Two"}]');
+  await s.load();
+  await s.click('[data-task-open="1"]');
+  assert.deepStrictEqual(s.$$('#tpCalled option').map((o) => o.textContent), ['Pick who you called', 'Zzcara Zzone', 'Zz Carrier', 'The Marketplace', 'Someone else']);
+  await CALL(s, 'No answer');
+  assert.deepStrictEqual([s.srv.log[0].called, s.srv.log[0].called_name], ['Carrier', 'Zz Carrier']);
+  await s.click('[data-task-open="2"]'); await CALL(s, 'No answer');
+  assert.match(s.$('.tp-note').textContent, /Pick who you called/); assert.strictEqual(s.srv.log.length, 1);
+  pick(s, '#tpCalled', 'Client'); await CALL(s, 'No answer'); assert.strictEqual(s.srv.log[1].called, 'Client');
+  await s.click('[data-task-open="3"]'); assert.strictEqual(s.$('#tpCall').innerHTML, '', 'no client, no contact log');
+});
+
+test('moved to another client during the call: nothing is logged until the agent says who they called', async () => {
+  const s = setup([{ text: 'Zz call', due: T, client_id: 7 }]); await s.load();
+  await s.click('[data-task-open="1"]'); await CALL(s, 'Spoke'); s.type('#tpCallNote', 'Zz said'); s.$('#tpCall [value=done]').checked = true;
+  s.srv.put(s.row(1), { client_id: 8 });
+  await s.click('[data-call-save]');
+  assert.strictEqual(s.srv.log.length, 0);
+  assert.match(s.$('#tpCall').textContent, /now about Zztwin Zzsame\. Pick who you really called/);
+  assert.deepStrictEqual([s.$('#tpCalled').value, s.$('#tpCallNote').value], ['', 'Zz said']);
+  await s.click('[data-call-save]'); assert.strictEqual(s.srv.log.length, 0, 'still nobody picked');
+  pick(s, '#tpCalled', 'Client'); await s.click('[data-call-save]');
+  assert.deepStrictEqual([String(s.srv.log[0].client_id), s.srv.log[0].note], ['8', 'Zz said']);
+  // The same when the list refreshes by itself with nothing typed.
+  s.srv.add({ text: 'Zz next', due: T, client_id: 7 }); await s.load();
+  await s.click('[data-task-open="2"]'); s.srv.put(s.row(2), { client_id: 9 }); await s.w.loadTasksAPI(); await settle();
+  await CALL(s, 'No answer'); assert.strictEqual(s.srv.log.length, 1);
+});
+
+test('a call whose reply was lost is logged once when pressed again; a failed one keeps what was typed', async () => {
+  const s = setup([{ text: 'Zz call', due: T, client_id: 7 }]); await s.load();
+  await s.click('[data-task-open="1"]');
+  s.srv.lose = true; await CALL(s, 'No answer');
+  assert.match(s.$('.tp-note').textContent, /Not saved/); assert.ok(!s.$('#taskPanel fieldset').disabled);
+  await CALL(s, 'No answer');
+  assert.strictEqual(s.srv.log.length, 1); assert.ok(s.$('#taskPanel').hidden);
+  await s.click('[data-task-view="upcoming"]'); await s.click('[data-task-open="1"]'); await CALL(s, 'Spoke'); s.type('#tpCallNote', 'Zz said'); s.$('#tpCall [value=done]').checked = true;
+  s.srv.fail = () => s.reply(500, { error: 'down' });
+  await s.click('[data-call-save]');
+  assert.strictEqual(s.$('#tpCallNote').value, 'Zz said'); assert.strictEqual(s.srv.log.length, 1);
+});
+
+test('a half-written call is not lost to Save, another result, or closing', async () => {
+  const s = setup([{ text: 'Zz call', due: T, client_id: 7 }]); await s.load();
+  await s.click('[data-task-open="1"]'); await CALL(s, 'Spoke'); s.type('#tpCallNote', 'Zz said');
+  await s.submit('#taskPanel form'); assert.match(s.$('.tp-note').textContent, /call is not saved yet/);
+  await s.click('[data-task-finish]'); await CALL(s, 'No answer');
+  assert.ok(!s.srv.calls.some((c) => c.b)); assert.strictEqual(s.$('#tpCallNote').value, 'Zz said');
+  await s.click('[data-task-close]'); assert.ok(!s.$('#taskPanel').hidden, 'asks first');
+  await s.click('[data-call-cancel]'); assert.ok(!s.$('#tpCallNote'));
+  s.type('#tpClient', 'zztw'); await CALL(s, 'No answer');
+  assert.match(s.$('.tp-note').textContent, /change of client first/); assert.strictEqual(s.srv.log.length, 0);
+});
+
+test("the client's contact log shows the call, who it was with and what it was about, as typed", async () => {
+  const s = setup([{ text: 'Zz <b>call</b>', due: T, client_id: 7, waiting_on: 'Marketplace' }]); await s.load();
+  s.d.body.insertAdjacentHTML('beforeend', '<div id="rv-contact-log"></div>');
+  s.w.eval('editingId=7;_recordViewRow={id:7,contacts:[]};document.getElementById("rv-contact-log").innerHTML=_rvContactLog(_recordViewRow)');
+  await s.click('[data-task-open="1"]'); await CALL(s, 'Left voicemail');
+  const li = s.$('#rv-contact-log .cl-list li');
+  assert.match(li.textContent, /06\/15\/2026 · Call \(outgoing\) · Left voicemail · With the Marketplace · zza@example\.com.*About: Zz <b>call<\/b>/);
+  assert.ok(!li.querySelector('.cl-note') && !li.querySelector('.cl-about b'));
+  s.w.eval('editingId=null;_recordViewRow=null'); s.d.getElementById('rv-contact-log').remove();
 });
