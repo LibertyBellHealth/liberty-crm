@@ -37,7 +37,9 @@ function setup(x) {
       if (!(o && o.method === 'POST')) {
         if (/health-list-usage$/.test(u)) return reply(200, { usage: srv.usage });
         const lists = {}; ['person', 'lead_source', 'plan_type', 'medication'].forEach((k) => { lists[k] = srv.all.filter((e) => e.list === k); });
-        return reply(200, { lists, me: srv.me, owner: srv.owner, preferences: srv.prefs });
+        const ans = J({ lists, me: srv.me, owner: srv.owner, preferences: srv.prefs });
+        if (srv.hold) { const h = srv.hold; srv.hold = null; return new Promise((go) => h(() => go(reply(200, ans)))); }
+        return reply(200, ans);
       }
       const b = JSON.parse(o.body); srv.posts.push([u, b]);
       if (/preferences$/.test(u)) { Object.assign(srv.prefs, b); return reply(200, srv.prefs); }
@@ -175,12 +177,7 @@ test('no answer moves a task by the days this person picked', () => {
 
 test('an older answer that arrives after a save does not undo it', async () => {
   const t = setup(); await t.load();
-  const send = t.w.fetch; let late, first = true;
-  stub(t.w, { fetch: (u, o) => {
-    const r = send(u, o);
-    if (!first || (o && o.method === 'POST') || !/health-lists$/.test(u)) return r;
-    first = false; return r.then((x) => x.json()).then((old) => new Promise((go) => { late = () => go({ ok: true, status: 200, headers: { get: () => null }, json: () => Promise.resolve(old) }); }));
-  } });
+  let late; t.srv.hold = (go) => { late = go; };
   const asked = t.w.loadLists(); await settle();
   await t.w._listAdd('lead_source', 'Zz Just Added');
   late(); await asked;
