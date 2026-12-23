@@ -159,6 +159,21 @@ test('with no state on the client yet, the plan box says what is missing instead
   assert.strictEqual(t.sent.length, 0);
 });
 
+test('the plan box says it is looking, says when more match, and says when the list could not be reached', async () => {
+  const w = loadApp();
+  let answer = [200, { plans: [PLAN()], more: true, county: true }];
+  const t = setup(w, () => answer), pn = t.d.getElementById('f_planName'), list = t.d.getElementById('planNameACList');
+  w.eval('clients=[{f_planName:"Zz Other Silver"}]');
+  t.d.getElementById('f_resSt').value = 'MI';
+  await new Promise((r) => setTimeout(r, 40));   // an earlier form's own focus is done
+  const look = async () => { pn.focus(); pn.value = 'silver'; w.planNameAC(pn, { inputType: 'insertText' }); const first = list.textContent; await new Promise((r) => setTimeout(r, 260)); return first; };
+  assert.strictEqual(await look(), 'Looking up plans…', 'nothing to pick yet');
+  assert.match(list.textContent, /^Zz Blue Silver 1.*Zz Other Silver.*More plans match/);
+  answer = [500, { error: 'x' }];
+  await look();
+  assert.match(list.textContent, /^Zz Other Silver.*could not be reached/);
+});
+
 test('plan names other clients have still show without the server, never on a paste, and always as text', () => {
   const w = loadApp(), t = setup(w);
   w.eval('clients=[{f_planName:"Zz Other"},{f_planName:"<img src=x> Plan"}]');

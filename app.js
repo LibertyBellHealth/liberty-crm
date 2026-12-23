@@ -2168,17 +2168,17 @@ function planNameAC(el,ev){
   var q=(el.value||'').toLowerCase().trim(),v=function(id){return String((document.getElementById(id)||{}).value||'').trim();};
   if(q.length<2||(ev&&/^insertFrom(Paste|Drop)/.test(ev.inputType||'')))return;
   var own=_knownPlanNames().filter(function(n){var x=String(n).toLowerCase();return x!==q&&x.indexOf(q)!==-1;}).slice(0,10);
-  _drawPlanFinds(list,own,[]);
-  if(!_apiToken)return;
-  if(!/^[A-Za-z]{2}$/.test(v('f_resSt'))){
-    list.insertAdjacentHTML('beforeend','<div class="pl-ask">Fill in the client\'s ZIP below to see the plans sold there.</div>');
-    list.style.display='block';return;
-  }
+  if(!_apiToken){_drawPlanFinds(list,own,[]);return;}
+  if(!/^[A-Za-z]{2}$/.test(v('f_resSt'))){_drawPlanFinds(list,own,[],'Fill in the client\'s ZIP below to see the plans sold there.');return;}
+  // Nothing to pick until the answer is in, so no row moves under the mouse.
+  _drawPlanFinds(list,[],[],'Looking up plans…');
   var seq=_planFindSeq,car=_carrierByName(v('f_planCarrier'));
   _planFindTimer=setTimeout(function(){
     _carPost('/health-plan-catalog-search',{text:q,year:_planLookupYear(),state:v('f_resSt'),county:v('f_resCounty'),carrier:car?car.name:''}).then(function(d){
-      if(seq===_planFindSeq&&document.activeElement===el)_drawPlanFinds(list,own,d.plans||[]);
-    }).catch(function(){/* the name can always be typed */});
+      if(seq===_planFindSeq&&document.activeElement===el)_drawPlanFinds(list,own,d.plans||[],d.more?'More plans match. Keep typing to narrow the list.':'');
+    }).catch(function(){
+      if(seq===_planFindSeq&&document.activeElement===el)_drawPlanFinds(list,own,[],'The plan list could not be reached. You can still type the name.');
+    });
   },200);
 }
 // Copied names often carry stray spaces, which would make one plan look like two.
@@ -6427,7 +6427,7 @@ function _askSilver(list,p){
     _planListRow(list,'<b>'+(s[0]?'Silver '+s[1]:'Regular Silver')+'</b><small>Deductible '+(_money0(x.ded)||'?')+', MOOP '+(_money0(x.moop)||'?')+'</small>',function(){pickPlan(p,s[0]);_hidePlanList();});
   });
 }
-function _drawPlanFinds(list,own,found){
+function _drawPlanFinds(list,own,found,note){
   list.innerHTML='';
   var gov={};found.forEach(function(p){gov[_rlo(p.plan_name)]=1;});
   found.forEach(function(p){
@@ -6437,6 +6437,7 @@ function _drawPlanFinds(list,own,found){
   own.filter(function(n){return !gov[_rlo(n)];}).forEach(function(n){
     _planListRow(list,'<b>'+escHtml(n)+'</b>'+(found.length?'<small>On another client</small>':''),function(){document.getElementById('f_planName').value=n;_hidePlanList();markFormDirty();planCarrierMemory();_showPlanPick();});
   });
+  if(note)list.insertAdjacentHTML('beforeend','<div class="pl-ask">'+escHtml(note)+'</div>');
   list.style.display=list.children.length?'block':'none';
 }
 
