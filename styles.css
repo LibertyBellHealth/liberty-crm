@@ -873,6 +873,8 @@ button.task-when:hover{text-decoration:underline;}
 .cr-list td,.cr-table td{padding:11px 10px;border-bottom:1px solid var(--border);vertical-align:top;}
 .cr-list th:first-child,.cr-list td:first-child,.cr-table th:first-child,.cr-table td:first-child{padding-left:0;}
 .cr-list th:last-child,.cr-list td:last-child,.cr-table th:last-child,.cr-table td:last-child{padding-right:0;}
+.cr-list tbody tr{cursor:pointer;}
+.cr-list tbody tr:hover .cr-name{color:var(--accent);text-decoration:underline;}
 .cr-login,.cr-end{text-align:right !important;white-space:nowrap;}
 .cr-table .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;}
 .cr-list a,.cr-table a{white-space:nowrap;}

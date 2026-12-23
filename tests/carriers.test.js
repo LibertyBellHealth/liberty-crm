@@ -151,13 +151,21 @@ test('typing a plan name offers the plans for that year and county; Silver asks 
   assert.strictEqual(line.textContent, '');
 });
 
+test('with no state on the client yet, the plan box says what is missing instead of offering nothing', () => {
+  const w = loadApp(), t = setup(w), pn = t.d.getElementById('f_planName'), list = t.d.getElementById('planNameACList');
+  pn.value = 'silver'; w.planNameAC(pn, { inputType: 'insertText' });
+  assert.match(list.textContent, /ZIP below/);
+  assert.strictEqual(list.style.display, 'block');
+  assert.strictEqual(t.sent.length, 0);
+});
+
 test('plan names other clients have still show without the server, never on a paste, and always as text', () => {
   const w = loadApp(), t = setup(w);
   w.eval('clients=[{f_planName:"Zz Other"},{f_planName:"<img src=x> Plan"}]');
   const pn = t.d.getElementById('f_planName'), list = t.d.getElementById('planNameACList');
   const type = (v, how) => { pn.value = v; w.planNameAC(pn, { inputType: how || 'insertText' }); return list.style.display; };
   assert.deepStrictEqual([type('o'), type('oth'), type('Zz Oth', 'insertFromPaste')], ['none', 'block', 'none']);
-  type('oth'); list.firstChild.onmousedown();
+  type('oth'); list.children[0].onmousedown();
   assert.deepStrictEqual([pn.value, list.style.display], ['Zz Other', 'none']);
   pn.value = '  Zz   Pasted Plan '; w.planNameDone(pn);
   assert.strictEqual(pn.value, 'Zz Pasted Plan');

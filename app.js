@@ -2169,7 +2169,11 @@ function planNameAC(el,ev){
   if(q.length<2||(ev&&/^insertFrom(Paste|Drop)/.test(ev.inputType||'')))return;
   var own=_knownPlanNames().filter(function(n){var x=String(n).toLowerCase();return x!==q&&x.indexOf(q)!==-1;}).slice(0,10);
   _drawPlanFinds(list,own,[]);
-  if(!_apiToken||!/^[A-Za-z]{2}$/.test(v('f_resSt')))return;
+  if(!_apiToken)return;
+  if(!/^[A-Za-z]{2}$/.test(v('f_resSt'))){
+    list.insertAdjacentHTML('beforeend','<div class="pl-ask">Fill in the client\'s ZIP below to see the plans sold there.</div>');
+    list.style.display='block';return;
+  }
   var seq=_planFindSeq,car=_carrierByName(v('f_planCarrier'));
   _planFindTimer=setTimeout(function(){
     _carPost('/health-plan-catalog-search',{text:q,year:_planLookupYear(),state:v('f_resSt'),county:v('f_resCounty'),carrier:car?car.name:''}).then(function(d){
@@ -4386,6 +4390,7 @@ function lookupZip(el,prefix,forRef){
     if(!stillOnRef(forRef))return;
     if(untouched('City'))box('City').value=data.places[0]['place name']||'';
     if(untouched('St'))box('St').value=data.places[0]['state abbreviation']||'';
+    showAppointmentNote();
     var sel=document.getElementById('f_'+prefix+'County');
     var bundled=bundledCounties(zip);
     if(bundled&&bundled.length&&sel){populateCountySel(sel,bundled,untouched('County')?null:sel.value);}
@@ -6155,7 +6160,7 @@ function _carDraw(){
   _carLooseDraw();
   if(!rows.length){box.innerHTML='<p class="cr-none">'+((carriers||[]).length?'No carriers match.':'No carriers yet.')+'</p>';return;}
   box.innerHTML='<table class="cr-list"><thead><tr><th>Carrier</th><th>Agent support</th><th></th></tr></thead><tbody>'+rows.map(function(x){
-    return '<tr><td><button type="button" class="cr-name" data-car="'+x.id+'">'+escHtml(x.name)+'</button>'+(x.hidden?'<span class="cr-tag">Hidden</span>':'')+'</td>'+
+    return '<tr data-car="'+x.id+'"><td><button type="button" class="cr-name">'+escHtml(x.name)+'</button>'+(x.hidden?'<span class="cr-tag">Hidden</span>':'')+'</td>'+
       '<td>'+_carTel(x.support_phone)+'</td><td class="cr-login">'+_webLink(x.portal_url,'Log in')+'</td></tr>';
   }).join('')+'</tbody></table>';
 }
@@ -6335,7 +6340,7 @@ function editShownPlan(){var p=_planShown;closePlanInfo();if(p)_carPlanForm(_car
 document.addEventListener('click',function(e){
   var view=document.getElementById('viewCarriers');if(!view||!view.contains(e.target))return;
   var hit=function(a){var el=e.target.closest('['+a+']');return el&&view.contains(el)?el:null;},el,c=_carNow();
-  if((el=hit('data-car')))openCarrier(+el.dataset.car);
+  if((el=hit('data-car'))){if(!e.target.closest('a'))openCarrier(+el.dataset.car);}
   else if(hit('data-car-retry')){_carriersState='';loadCarriers();_carDraw();}
   else if(hit('data-loose-open')){_car.loose=!_car.loose;_carDraw();}
   else if((el=hit('data-loose-add')))_carLooseAdd(_carriersLoose[+el.dataset.looseAdd]);
