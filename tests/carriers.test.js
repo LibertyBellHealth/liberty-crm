@@ -1,149 +1,197 @@
 'use strict';
-// Phase 4 slice 5: the carrier directory (unique names, https-only portal links, deactivate rather than
-// delete once used, active policy counts, View policies) and every Settings list wired to its pickers.
-// Made-up data only.
+// Carriers: the list, one carrier's page, saving under a version, the appointment reminder, and picking a
+// plan on a client. Made-up data only.
 const { test } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const { loadApp, resetStorage, stub } = require('./harness');
 
-const H = (x) => Object.assign({ line: 'Health', carrier: '', plan_name: '', coverage_type: '', removed_at: '', covered: [] }, x);
-function setup(w) {
+const tick = () => new Promise((r) => setTimeout(r, 0));
+const plain = (x) => JSON.parse(JSON.stringify(x));
+const CAR = (id, name, x) => Object.assign({ id, name, version: '000000000000000' + id, hidden: false, old_names: [], states: [], contacts: [], appointments: [], support_phone: null, support_email: null, portal_url: null, website: null, notes: null }, x);
+const BLUE = () => CAR(1, 'Zz Blue', { support_phone: '1-555-010-0001', portal_url: 'https://zz.example/agents', old_names: ['Zz Azure'],
+  states: [{ state: 'MI', member_phone: '1-555-010-0002', local_name: 'Zz Blue of Mich', note: null }, { state: 'OH', member_phone: null, local_name: null, note: null }],
+  contacts: [{ name: 'Zz Rep', role: 'Manager', phone: '555', email: 'rep@example.com', states: null, note: null }],
+  appointments: [{ agent: 'Zz Agent', state: 'MI', writing_number: '007', status: 'Active' }] });
+const PLAN = (x) => Object.assign({ id: 9, carrier_id: 1, carrier: 'Zz Blue', source: 'gov', plan_year: 2027, state: 'MI', gov_plan_id: '12345MI0010001', plan_name: 'Zz Blue Silver 1', plan_type: 'HMO', metal_level: 'Silver',
+  deductible: 5000, moop: 9000, family_deductible: 10000, family_moop: 18000, drug_deductible: null, benefits_url: 'https://zz.example/sbc.pdf', brochure_url: null, formulary_url: null, network_url: 'javascript:alert(1)',
+  hidden: false, version: '00000000000000AA', variants: { 73: { ded: 4000, moop: 7000 }, 87: { ded: 800, moop: 3000 }, 94: { ded: 0, moop: 1500 } } }, x);
+
+function setup(w, answer) {
   resetStorage(w);
-  if (!w.document.getElementById('carrierModal')) {
+  const d = w.document;
+  if (!d.getElementById('carrierModal')) {
     const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
-    const pick = (start, end) => html.slice(html.indexOf(start), html.indexOf(end));
-    w.document.body.insertAdjacentHTML('beforeend', pick('<div id="viewCarriers"', '<!-- RECENT RECORDS VIEW -->'));
-    w.document.body.insertAdjacentHTML('beforeend', '<div id="confirmModal"><div id="confirmTitle"></div><div id="confirmMessage"></div><button id="confirmCancelBtn"></button><button id="confirmExtraBtn"></button><button id="confirmOkBtn"></button></div>');
+    d.body.insertAdjacentHTML('beforeend', html.slice(html.indexOf('<div id="viewCarriers"'), html.indexOf('<!-- RECENT RECORDS VIEW -->')));
+    ['planCarrier', 'planName', 'type', 'level', 'deductible', 'comoop', 'planType', 'healthEffective', 'resSt', 'resCounty', 'agent'].forEach((k) => { if (!d.getElementById('f_' + k)) d.body.insertAdjacentHTML('beforeend', '<input id="f_' + k + '">'); });
+    d.body.insertAdjacentHTML('beforeend', '<div id="carrierACList"></div><div id="planNameACList"></div><div id="appointmentNote"></div><div id="planPicked"></div>');
   }
-  w.document.getElementById('carrierSearch').value = '';
-  w.document.getElementById('carrierShowInactive').checked = false;
-  w.__rows = [
-    { id: 1, first_name: 'Zzone', status: 'Active', plans: [H({ carrier: 'Zz Blue' }), H({ line: 'Dental', carrier: 'zz  blue', removed_at: '2026-01-01' })] },
-    { id: 2, first_name: 'Zztwo', status: 'Lost', plans: [H({ carrier: 'Zz Blue' })] },
-    { id: 3, first_name: 'Zzthree', status: 'Active', plans: [H({ carrier: 'Zz Old', removed_at: '2025-01-01' })] },
-  ];
-  w.eval('clients=__rows.map(dbRowToClient);carriers=[{name:"Zz Blue",contact:"Zz Rep",phone:"555",email:"rep@example.com",portal:"https://zz.example/agents",states:["MI","OH"],notes:"Zz note",active:true,plans:["Zz Gold","Zz Silver"]},{name:"Zz Old",active:false},{name:"Zz Unused"}];');
-  w.localStorage.setItem('crm_carriers_seed_purged', '1');
-  const saved = [];
-  stub(w, { saveCarriers: () => saved.push(JSON.parse(JSON.stringify(w.carriers))) });
-  return saved;
+  d.querySelectorAll('input[id^="f_"]').forEach((el) => { el.value = ''; });
+  const sent = [];
+  stub(w, { fetch: (url, o) => {
+    const body = o && o.body ? JSON.parse(o.body) : null, path_ = String(url).replace(/^.*\/api/, '');
+    sent.push({ path: path_, body });
+    const [status, out] = (answer && answer(path_, body)) || [200, {}];
+    return Promise.resolve({ ok: status < 400, status, json: () => Promise.resolve(plain(out)) });
+  }, loadClients: () => sent.push({ path: 'clients again' }) });
+  w.__cars = [BLUE(), CAR(2, 'Zz Hid', { hidden: true }), CAR(3, 'Zz Plain')];
+  w.eval('_apiToken="fake";clients=[];carriers=__cars;_carriersState="ready";_carriersLoose=[];_settingsAgents=["Zz Agent","Zz Two"];Object.assign(_car,{id:null,tab:"overview",q:"",hidden:false,loose:false,plans:null,year:null,st:"",pq:""});_planPick=null;');
+  d.getElementById('carrierModal').style.display = 'none';
+  w.renderCarriers();
+  return { d, sent, click: (s) => { const el = d.querySelector(s); assert.ok(el, 'no ' + s); el.dispatchEvent(new w.MouseEvent('click', { bubbles: true })); },
+    names: () => Array.from(d.querySelectorAll('#carrierList .cr-name'), (b) => b.textContent),
+    type: (id, v) => { const el = d.getElementById(id); el.value = v; el.dispatchEvent(new w.Event('input', { bubbles: true })); },
+    form: (v) => Object.keys(v).forEach((k) => { d.getElementById('cf_' + k).value = v[k]; }) };
 }
-const rows = (w) => Array.from(w.document.querySelectorAll('#carrierList tbody tr'), (tr) => Array.from(tr.children, (td) => td.textContent.trim()));
-const fill = (w, vals) => Object.keys(vals).forEach((k) => { const el = w.document.getElementById('cm_' + k); if (el.type === 'checkbox') el.checked = vals[k]; else el.value = vals[k]; });
 
-test('the directory lists active carriers with support, states, plan and active-policy counts', () => {
-  const w = loadApp(); setup(w);
-  w.renderCarriers();
-  const r = rows(w);
-  assert.deepStrictEqual(r.map((x) => x[0].split('Zz note')[0]), ['Zz Blue', 'Zz Unused'], 'inactive hidden');
-  assert.deepStrictEqual(r[0].slice(1, 7), ['Zz Rep · 555 · rep@example.com', 'Open', 'MI, OH', '2', '1', 'Active'],
-    'one Active client with a current Zz Blue plan; the Lost client and the removed plan do not count');
-  w.document.getElementById('carrierShowInactive').checked = true;
-  w.renderCarriers();
-  assert.strictEqual(rows(w).length, 3);
-  assert.strictEqual(rows(w)[1][6], 'Inactive');
+test('the list is the name, the agent line and the login page; hidden ones stay out until asked for', () => {
+  const w = loadApp(), t = setup(w);
+  assert.deepStrictEqual(t.names(), ['Zz Blue', 'Zz Plain']);
+  const row = t.d.querySelector('#carrierList tbody tr');
+  assert.deepStrictEqual(Array.from(row.querySelectorAll('a'), (a) => a.getAttribute('href')), ['tel:15550100001', 'https://zz.example/agents']);
+  assert.ok(!/client/i.test(t.d.getElementById('carrierList').textContent), 'no client counts');
+  for (const q of ['azure', 'mich', 'rep@example', '0001']) { t.type('carrierSearch', q); assert.deepStrictEqual(t.names(), ['Zz Blue'], q); }
+  t.type('carrierSearch', '');
+  const tick_ = t.d.getElementById('carrierShowHidden'); tick_.checked = true; tick_.dispatchEvent(new w.Event('change', { bubbles: true }));
+  assert.deepStrictEqual(t.names(), ['Zz Blue', 'Zz Hid', 'Zz Plain']);
 });
 
-test('search covers name, contact, email, phone, states, notes and plans', () => {
-  const w = loadApp(); setup(w);
-  const find = (q) => { w.document.getElementById('carrierSearch').value = q; w.renderCarriers(); return rows(w).map((x) => x[0].split('Zz note')[0]); };
-  for (const q of ['blue', 'zz rep', 'rep@example', '555', 'oh', 'zz note', 'silver']) assert.deepStrictEqual(find(q), ['Zz Blue'], q);
-  assert.deepStrictEqual(find('nothing-like-this'), []);
+test('one carrier: four parts, and a change sends only itself with the version it was made on', async () => {
+  const w = loadApp();
+  const t = setup(w, (p, b) => [200, Object.assign(BLUE(), { version: 'BB', contacts: b.contacts || [] })]);
+  t.click('[data-car="1"]');
+  assert.deepStrictEqual(Array.from(t.d.querySelectorAll('.cr-menu button'), (b) => b.textContent), ['Overview', 'Contacts', 'Appointments', 'Plans']);
+  assert.ok(/Not confirmed/.test(t.d.querySelector('.cr-table').textContent), 'a missing phone says so');
+  t.click('[data-car-tab="contacts"]');
+  t.click('[data-car-add="contacts"]');
+  t.form({ name: 'Zz New' });
+  await w.saveCarForm();
+  assert.strictEqual(t.sent[0].path, '/health-carriers/1');
+  assert.deepStrictEqual([t.sent[0].body.expected_version, Object.keys(t.sent[0].body), t.sent[0].body.contacts.map((c) => c.name)], ['0000000000000001', ['expected_version', 'contacts'], ['Zz Rep', 'Zz New']]);
+  assert.strictEqual(t.d.getElementById('carrierModal').style.display, 'none');
+  assert.ok(/Zz New/.test(t.d.querySelector('.cr-body').textContent));
 });
 
-test('adding checks the name is new (ignoring case and spaces), the portal is https, and the email', () => {
-  const w = loadApp(); const saved = setup(w);
-  w.openCarrierModal(null);
-  const err = () => w.document.getElementById('cm_error').textContent;
-  fill(w, { name: '  zz   BLUE ' }); w.saveCarrierModal();
-  assert.match(err(), /already a carrier called "Zz Blue"/);
-  fill(w, { name: 'Zz New', portal: 'http://zz.example' }); w.saveCarrierModal();
-  assert.match(err(), /https:\/\//);
-  fill(w, { portal: 'javascript:alert(1)' }); w.saveCarrierModal();
-  assert.match(err(), /https:\/\//);
-  fill(w, { portal: 'https://zz.example/p', email: 'nope' }); w.saveCarrierModal();
-  assert.match(err(), /email/);
-  fill(w, { email: '', states: 'mi, Oh; xx  MI', plans: 'Zz A\n\nzz a\nZz B' }); w.saveCarrierModal();
-  assert.strictEqual(saved.length, 1);
-  const added = saved[0].find((c) => c.name === 'Zz New');
-  assert.deepStrictEqual(added.states, ['MI', 'OH', 'XX']);
-  assert.deepStrictEqual(added.plans, ['Zz A', 'Zz B'], 'blank and repeated plans dropped');
-  assert.strictEqual(added.active, true);
-  assert.strictEqual(w.document.getElementById('carrierModal').style.display, 'none');
+test('one appointment form can cover several states', async () => {
+  const w = loadApp(), t = setup(w, () => [200, BLUE()]);
+  w.openCarrier(1, 'appointments');
+  t.click('[data-car-add="appointments"]');
+  t.form({ agent: 'Zz Two', state: 'mi, oh', writing_number: '9' });
+  await w.saveCarForm();
+  assert.deepStrictEqual(t.sent[0].body.appointments.map((a) => a.agent + a.state + a.writing_number), ['Zz AgentMI007', 'Zz TwoMI9', 'Zz TwoOH9']);
 });
 
-test('a carrier clients use can be edited and deactivated, not renamed or removed', () => {
-  const w = loadApp(); const saved = setup(w);
-  const confirms = [];
-  stub(w, { showConfirm: (m, ok) => { confirms.push(m); ok(); } });
-  w.openCarrierModal(0);
-  assert.strictEqual(w.document.getElementById('cm_plans').value, 'Zz Gold\nZz Silver');
-  fill(w, { name: 'Zz Blue Cross' }); w.saveCarrierModal();
-  assert.match(w.document.getElementById('cm_error').textContent, /mark this one inactive/);
-  w.removeCarrierFromModal();
-  assert.match(w.document.getElementById('cm_error').textContent, /can't be removed/);
-  assert.strictEqual(saved.length, 0);
-  fill(w, { name: 'Zz Blue', active: false, contact: 'Zz New Rep' }); w.saveCarrierModal();
-  const blue = saved[0].find((c) => c.name === 'Zz Blue');
-  assert.strictEqual(blue.active, false);
-  assert.strictEqual(blue.contact, 'Zz New Rep');
-  const unused = w.carriers.findIndex((c) => c.name === 'Zz Unused');
-  w.openCarrierModal(unused);
-  w.removeCarrierFromModal();
-  assert.match(confirms[0], /Remove carrier "Zz Unused"/);
-  assert.ok(!w.carriers.some((c) => c.name === 'Zz Unused'));
+test('a new name says how many clients change, and only a yes sends that number', async () => {
+  const w = loadApp();
+  let t = setup(w, (p, b) => (b.clients === 4 ? [200, Object.assign(BLUE(), { name: 'Zz Sky', clients_changed: 4 })] : [409, { error: 'x', rename: { clients: 4, from: 'Zz Blue', to: 'Zz Sky' } }]));
+  const said = [];
+  stub(w, { showConfirm: (m, ok, o) => { said.push(m); (said.length === 1 ? o.onCancel : ok)(); } });
+  w.openCarrier(1); t.click('[data-car-edit="name"]'); t.form({ name: 'Zz Sky' });
+  await w.saveCarForm();
+  assert.match(said[0], /"Zz Blue" to "Zz Sky" on 4 clients/);
+  assert.strictEqual(t.sent.length, 1, 'a no sends nothing more');
+  assert.strictEqual(t.d.getElementById('carrierModal').style.display, 'flex', 'what was typed is still there');
+  await w.saveCarForm();
+  assert.strictEqual(t.sent[2].body.clients, 4);
+  assert.ok(t.sent.some((s) => s.path === 'clients again'), 'the client list shows the new name');
+  assert.strictEqual(w.carriers.find((c) => c.id === 1).name, 'Zz Sky');
 });
 
-test('View clients opens Reports on the clients the count shows; inactive carriers are not suggested on the client form', () => {
-  const w = loadApp(); setup(w);
-  const opened = [];
-  stub(w, { openReport: (f) => opened.push(JSON.parse(JSON.stringify(f))) });
-  w.viewCarrierPolicies(0);
-  assert.deepStrictEqual(opened, [{ template: 'active', carrier: 'Zz Blue' }]);
-  w.eval('clients.push(Object.assign({}, clients[0], {_id: 991, f_status: "Cancelled"}))');
-  assert.strictEqual(w.carrierPolicyCount('Zz Blue'), w.runReportSpec(opened[0]).rows.length, 'the count and the list agree (Round E)');
-  w.document.body.insertAdjacentHTML('beforeend', '<input id="f_planCarrier"><div id="carrierACList"></div><input id="f_planName"><div id="planNameACList"></div>');
-  const inp = w.document.getElementById('f_planCarrier');
-  inp.value = 'zz'; w.carrierAC(inp);
-  const names = w.document.getElementById('carrierACList').textContent;
-  assert.ok(names.includes('Zz Blue') && !names.includes('Zz Old'));
-  inp.value = 'Zz Blue';
-  w.eval('clients[0].f_planName="Zz Other"');
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(w._knownPlanNames())), ['Zz Gold', 'Zz Silver', 'Zz Other'], 'known plans first');
+test('a carrier someone else changed first: nothing is overwritten and their version shows', async () => {
+  const w = loadApp(), t = setup(w, () => [409, { error: 'changed', current: Object.assign(BLUE(), { version: 'CC', notes: 'Zz theirs' }) }]);
+  w.openCarrier(1); t.click('[data-car-edit="notes"]'); t.form({ notes: 'Zz mine' });
+  await w.saveCarForm();
+  assert.match(t.d.getElementById('cf_error').textContent, /Someone else changed/);
+  assert.strictEqual(w.carriers.find((c) => c.id === 1).notes, 'Zz theirs');
+});
 
-  // Plan Name suggests while typing, stays out of the way of a paste, and a pick fills the box.
-  const pn = w.document.getElementById('f_planName');
-  const list = w.document.getElementById('planNameACList');
+test('names on clients that are not on the list are shown, and only a person joins them to a carrier', async () => {
+  const w = loadApp(), t = setup(w, () => [200, BLUE()]);
+  w.eval('_carriersLoose=["Zz Bleu"]'); w.renderCarriers();
+  t.click('[data-loose-open]');
+  const pick = t.d.querySelector('[data-loose-same]'); pick.value = '1'; pick.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await tick(); await tick(); await tick();
+  assert.strictEqual(t.sent[0].body.also_called, 'Zz Bleu');
+  assert.strictEqual(t.d.getElementById('carrierLoose').textContent, '');
+});
+
+test('the appointment reminder: only with appointments filled in, only when none is active there', () => {
+  const w = loadApp(), t = setup(w);
+  assert.strictEqual(w.appointmentNote('zz azure', 'Zz Agent', 'mi'), '', 'an old name, and a good appointment');
+  assert.strictEqual(w.appointmentNote('Zz Blue', 'Zz Agent', 'OH'), 'Zz Agent has no active appointment with Zz Blue in OH.');
+  assert.ok(w.appointmentNote('Zz Blue', 'Zz Two', 'MI'));
+  w.eval('carriers[0].appointments[0].status="Pending"');
+  assert.ok(w.appointmentNote('Zz Blue', 'Zz Agent', 'MI'));
+  for (const x of [['Zz Plain', 'Zz Agent', 'MI'], ['Zz Unknown', 'Zz Agent', 'MI'], ['Zz Blue', '', 'MI'], ['Zz Blue', 'Zz Agent', '']]) assert.strictEqual(w.appointmentNote(...x), '');
+  t.d.getElementById('f_planCarrier').value = 'Zz Blue'; t.d.getElementById('f_agent').value = 'Zz Agent'; t.d.getElementById('f_resSt').value = 'OH';
+  w.showAppointmentNote();
+  assert.ok(t.d.getElementById('appointmentNote').textContent);
+});
+
+test('typing a plan name offers the plans for that year and county; Silver asks which version; everything fills', async () => {
+  const w = loadApp(), t = setup(w, () => [200, { plans: [PLAN()], county: true }]);
+  const pn = t.d.getElementById('f_planName'), list = t.d.getElementById('planNameACList');
+  t.d.getElementById('f_resSt').value = 'MI'; t.d.getElementById('f_resCounty').value = 'Wayne'; t.d.getElementById('f_healthEffective').value = '2027-02-01';
+  await new Promise((r) => setTimeout(r, 40));   // an earlier form's own focus is done
+  pn.focus(); pn.value = 'silv'; w.planNameAC(pn, { inputType: 'insertText' });
+  await new Promise((r) => setTimeout(r, 260));
+  assert.deepStrictEqual(t.sent[0], { path: '/health-plan-catalog-search', body: { text: 'silv', year: 2027, state: 'MI', county: 'Wayne', carrier: '' } });
+  list.children[0].onmousedown();
+  assert.deepStrictEqual(Array.from(list.querySelectorAll('b'), (b) => b.textContent), ['Regular Silver', 'Silver 73', 'Silver 87', 'Silver 94']);
+  list.children[4].onmousedown();
+  const v = (k) => t.d.getElementById('f_' + k).value;
+  assert.deepStrictEqual([v('planName'), v('planCarrier'), v('type'), v('level'), v('deductible'), v('comoop'), v('planType')], ['Zz Blue Silver 1', 'Zz Blue', 'HMO', 'Silver', '$0.00', '$1500.00', 'ACA/Marketplace']);
+  const line = t.d.getElementById('planPicked');
+  assert.match(line.textContent, /healthcare.gov plan for 2027, Silver 94, ID 12345MI0010001/);
+  assert.deepStrictEqual(Array.from(line.querySelectorAll('a'), (a) => a.getAttribute('href')), ['https://zz.example/sbc.pdf'], 'only web links');
+  assert.strictEqual(w._planPickNow().info.silver, '94');
+  pn.value = 'Something else'; w.planNameDone(pn);
+  assert.strictEqual(w._planPickNow(), null, 'another plan does not keep this one\'s ID');
+  assert.strictEqual(line.textContent, '');
+});
+
+test('plan names other clients have still show without the server, never on a paste, and always as text', () => {
+  const w = loadApp(), t = setup(w);
+  w.eval('clients=[{f_planName:"Zz Other"},{f_planName:"<img src=x> Plan"}]');
+  const pn = t.d.getElementById('f_planName'), list = t.d.getElementById('planNameACList');
   const type = (v, how) => { pn.value = v; w.planNameAC(pn, { inputType: how || 'insertText' }); return list.style.display; };
-  assert.strictEqual(type('g'), 'none', 'one letter is too little to go on');
-  assert.strictEqual(type('gol'), 'block');
-  assert.strictEqual(list.textContent, 'Zz Gold');
-  assert.strictEqual(type('zz gold', 'insertFromPaste'), 'none');
-  assert.strictEqual(type('Zz Go', 'insertFromPaste'), 'none', 'nothing pops up on a paste');
-  type('oth');
-  list.firstChild.onmousedown();
-  assert.strictEqual(pn.value, 'Zz Other');
-  assert.strictEqual(list.style.display, 'none');
-  pn.value = '  Zz   Pasted Plan ';
-  w.planNameDone(pn);
-  assert.strictEqual(pn.value, 'Zz Pasted Plan', 'stray spaces from a copy are dropped');
-  w.eval('clients[0].f_planName="<img src=x> Plan"');
+  assert.deepStrictEqual([type('o'), type('oth'), type('Zz Oth', 'insertFromPaste')], ['none', 'block', 'none']);
+  type('oth'); list.firstChild.onmousedown();
+  assert.deepStrictEqual([pn.value, list.style.display], ['Zz Other', 'none']);
+  pn.value = '  Zz   Pasted Plan '; w.planNameDone(pn);
+  assert.strictEqual(pn.value, 'Zz Pasted Plan');
   type('img');
-  assert.ok(!list.querySelector('img') && list.textContent.includes('<img src=x> Plan'), 'names are shown as text');
+  assert.ok(!list.querySelector('img') && list.textContent.includes('<img src=x> Plan'));
 });
 
-test('carrier text is escaped; the portal link only ever opens https', () => {
-  const w = loadApp(); setup(w);
-  w.eval('carriers[0].name="<img src=x>";carriers[0].notes="<b>n</b>";carriers[0].contact="<img src=c>";carriers[0].portal="https://zz.example/\\"><img src=y>"');
-  w.renderCarriers();
-  assert.ok(!w.document.querySelector('#carrierList img, #carrierList b b'));
-  assert.ok(w.document.querySelector('#carrierList a').getAttribute('href').startsWith('https://'));
+test('the Plans part: a year at a time, off-market marked, and a healthcare.gov plan can only be hidden', async () => {
+  const w = loadApp();
+  const t = setup(w, (p) => (/catalog\?carrier=1$/.test(p) ? [200, { plans: [PLAN(), PLAN({ id: 10, plan_name: 'Zz Own', source: 'own', gov_plan_id: null, state: null, variants: null }), PLAN({ id: 11, plan_name: 'Zz Older', plan_year: 2026 })] }] : [200, {}]));
+  w.openCarrier(1, 'plans');
+  await tick(); await tick(); await tick();
+  const names = () => Array.from(t.d.querySelectorAll('.cr-plans .cr-name'), (b) => b.textContent);
+  assert.deepStrictEqual(names(), ['Zz Blue Silver 1', 'Zz Own']);
+  assert.ok(/Off-market/.test(t.d.querySelector('.cr-plans').textContent));
+  t.click('[data-plan="9"]');
+  assert.match(t.d.getElementById('planInfoBody').textContent, /Silver 94\$0\$1,500/);
+  assert.strictEqual(t.d.getElementById('planInfoEdit').style.display, 'none');
+  t.click('[data-plan-year="2026"]');
+  assert.deepStrictEqual(names(), ['Zz Older']);
+});
+
+test('carrier text is escaped, and hidden carriers are not suggested on a client', () => {
+  const w = loadApp(), t = setup(w);
+  w.eval('carriers[0].name="Zz <img src=x>";carriers[0].notes="<img src=n>";carriers[0].portal_url="javascript:alert(1)";carriers[0].contacts[0].name="<img src=c>"');
+  w.renderCarriers(); assert.ok(!t.d.querySelector('#carrierList img') && !t.d.querySelector('#carrierList .cr-login a'));
+  for (const tab of ['overview', 'contacts', 'appointments']) { w.openCarrier(1, tab); assert.ok(!t.d.querySelector('#carrierPage img'), tab); }
+  const inp = t.d.getElementById('f_planCarrier'); inp.value = 'zz'; w.carrierAC(inp);
+  assert.ok(!/Zz Hid/.test(t.d.getElementById('carrierACList').textContent));
 });
 
 test('Settings lists feed every picker: plan types and agents included; a synced list reloads', () => {
   const w = loadApp(); resetStorage(w);
+  ['f_planType', 'f_agent'].forEach((id) => { const el = w.document.getElementById(id); if (el) el.remove(); });
   w.document.body.insertAdjacentHTML('beforeend', '<select id="f_planType"></select><select id="filterPlan"></select><select id="as_planType"></select><select id="as_agent"></select>');
   w.eval('_settingsPlanTypes=["Zz Group"];_settingsAgents=["Zz Agent"];');
   w.applySettingsToDropdowns();

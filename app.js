@@ -186,7 +186,7 @@ function clearCRMStorage() {
   } catch (e) { /* storage unavailable — nothing to wipe */ }
   // PHI also sits in memory: the roster, and decrypted ssn/card/bank in the open form. Clear it
   // explicitly rather than relying on the logout redirect to discard the page.
-  try { clients = []; carriers = []; } catch (e) {}
+  try { clients = []; carriers = []; _carriersState = ''; _carriersLoose = []; _planPick = null; closeCarForm(); } catch (e) {}
   try { closeTaskPanel(true); _hideUndo(); _todos = []; _taskFound = null; _tasksState = ''; } catch (e) {}
   try {
     document.querySelectorAll('#viewForm input, #viewForm textarea, #viewTodo input').forEach(function(el){
@@ -280,7 +280,7 @@ function onSignedIn(account){
   // errors / usage to a specific person when debugging.
   try{window._aiUser=email;if(window.appInsights&&window.appInsights.setAuthenticatedUserContext)window.appInsights.setAuthenticatedUserContext(email);}catch(e){}
   refreshApiToken().then(function(){
-    try{loadSettingsAPI();}catch(e){} resetSessionTimer(); loadClients(); routeFromHash();
+    try{loadSettingsAPI();}catch(e){} try{loadCarriers();}catch(e){} resetSessionTimer(); loadClients(); routeFromHash();
     // Migrate first, THEN load: anything still on this device has to reach the server before the
     // server's list replaces the in-memory one, or it is lost.
     try{migrateLegacyTodos().then(loadTasksAPI);}catch(e){} });
@@ -377,7 +377,6 @@ var _SYNCED_SETTINGS=[
   ['crm_plan_types','plan_types',false],
   ['crm_project_codes','project_codes',false],
   ['crm_custom_meds','custom_meds',false],
-  ['crmCarriers','carriers',false],
   ['crm_default_agent','default_agent',true],
   ['crm_display_name','display_name',true]
 ];
@@ -445,7 +444,6 @@ function _takeServerSettings(conflicts){
     labels.push(e[1].replace(/_/g,' '));
   });
   try{loadSettings();}catch(err){}
-  try{loadCarriers();}catch(err){}
   try{loadCustomMeds();}catch(err){}
   try{if(typeof renderSettings==='function')renderSettings();}catch(err){}
   toast('Someone else changed the '+labels.join(', ')+' list just now. Their version is showing — please make your change again.','error',15000);
@@ -472,9 +470,7 @@ function loadSettingsAPI(){
       if(!changed)return;
       // Re-read into memory and repaint, or the running page keeps the pre-sync values.
       try{loadSettings();}catch(err){}
-      try{loadCarriers();}catch(err){}
       try{loadSettingsExtras();}catch(err){}
-      try{if(document.getElementById('viewCarriers').style.display!=='none')renderCarriers();}catch(err){}
       try{loadCustomMeds();}catch(err){}
       try{applySettingsToDropdowns();}catch(err){}
       try{if(document.getElementById('viewSettings').style.display!=='none')renderSettings();}catch(err){}
@@ -483,7 +479,7 @@ function loadSettingsAPI(){
     .catch(function(e){
       // Leaves _settingsLoaded false so defaults can never overwrite a server copy we failed to read.
       // Loud, because the lists on screen are now defaults rather than the agency's.
-      toast('Could not load your saved settings ('+((e&&e.message)||'network error')+'). Agent, carrier and plan lists may be incomplete, and changes will not sync until you reload.','error',15000);
+      toast('Could not load your saved settings ('+((e&&e.message)||'network error')+'). Agent and plan lists may be incomplete, and changes will not sync until you reload.','error',15000);
     });
 }
 
@@ -757,6 +753,7 @@ function _apiOk(r){
     err.status=r.status;
     if(body&&body.current_version)err.currentVersion=body.current_version;
     if(body&&body.current)err.current=body.current;
+    if(body&&body.rename)err.rename=body.rename;
     if(body&&body.duplicate_of)err.duplicateOf=body.duplicate_of;
     if(body&&Array.isArray(body.duplicates))err.duplicates=body.duplicates;
     if(body&&Array.isArray(body.row_errors))err.rowErrors=body.row_errors;
@@ -820,7 +817,7 @@ function _doShowView(v){
   // Clear the deep-link hash when leaving the edit form so URL matches the view
   if(v!=='form_edit'&&v!=='record'&&window.location.hash){try{history.replaceState(null,'','#');}catch(e){window.location.hash='';}}
   if(_SHARED_VIEWS[v])_refreshShared(v);
-  if(v==='carriers')renderCarriers();
+  if(v==='carriers'){_car.id=null;loadCarriers();renderCarriers();}
   if(v==='form_edit')setTimeout(wireCopyableFields,50);
   if(!_taskPanelDirty())closeTaskPanel(true);
   _closeTaskWhen();
@@ -1101,7 +1098,6 @@ function startNewApp(){
   _fullRecordLoading=false;
   try{addDoctorRow();}catch(e){}
   try{addMedRow();}catch(e){}
-  try{loadCarriersToSelect();}catch(e){}
   // Shows who each plan covers from the start, so it is decided before the first save.
   try{_attachRecords({health:null,others:[],past:[],members:[],isNew:true});}catch(e){}
   document.getElementById('formTitle').textContent='New Health Application';
@@ -1775,7 +1771,6 @@ function _openClient(id,opts){
   _fullRecordLoading=true;   // cleared by whichever branch of the fetch below lands
   _rowVersion=null; // cleared until the full record arrives with the real token
   try{clearForm();}catch(e){console.log('clearForm err:',e);}
-  try{loadCarriersToSelect();}catch(e){}
   // Fill from the list row so the form isn't blank, then overwrite with the full record. The list
   // omits SSN/card/bank, so the real values must load before any save.
   try{setFormData(c);}catch(e){console.log('setFormData err:',e);}
@@ -1975,6 +1970,9 @@ function _refreshCoversLabels(){
 }
 function _attachRecords(rec){
   _formRecords=rec;
+  var from=rec&&rec.health,info=_planInfoOf(from);
+  _planPick=info?{id:from.gov_plan_id||'',info:info}:null;
+  _showPlanPick();showAppointmentNote();
   var hl=document.getElementById('healthPlanRec'),pp=document.getElementById('pastPlansForm');
   _showOwnMedicareMain(rec);
   if(hl){hl.innerHTML='';hl._plan=null;delete hl.dataset.covers;delete hl.dataset.removed;}
@@ -2140,6 +2138,8 @@ function _collectRecords(){
     var hp=_planPayload(removed?null:rec.health,'Health',hv,'Health plan',errs);
     // Exactly what the Covers line shows, also for a replacement plan.
     hp.covers=_coversPayload(_coversOf(hl),sent);
+    var pick=_planPickNow();
+    if(pick){hp.gov_plan_id=pick.id;hp.plan_info=JSON.stringify(pick.info);}
     plans.push(hp);
   }
   document.querySelectorAll('#ancilContainer .ancil-row-wrap').forEach(function(wrap){
@@ -2158,31 +2158,27 @@ function _collectRecords(){
 function _knownPlanNames(){
   var seen={};
   (clients||[]).forEach(function(c){var n=String(c.f_planName||'').trim();if(n)seen[n.toLowerCase()]=n;});
-  // The chosen carrier's known plans come first, then plans other clients have.
-  var k=_carrierKey((document.getElementById('f_planCarrier')||{}).value);
-  var car=(carriers||[]).filter(function(x){return k&&_carrierKey(x.name)===k;})[0];
-  var known=(car&&car.plans||[]).slice();
-  known.forEach(function(p){delete seen[String(p).toLowerCase()];});
-  return known.concat(Object.keys(seen).sort().map(function(x){return seen[x];}));
+  return Object.keys(seen).sort().map(function(x){return seen[x];});
 }
-// Suggests while typing. A pasted name is already whole, so nothing pops up over the form.
+// Offers the year's plans for the client's county while typing, then names other clients have.
+// A pasted name is already whole, so nothing pops up over the form.
 function planNameAC(el,ev){
   var list=document.getElementById('planNameACList');if(!list)return;
-  list.style.display='none';
-  var q=(el.value||'').toLowerCase().trim();
+  _hidePlanList();_showPlanPick();
+  var q=(el.value||'').toLowerCase().trim(),v=function(id){return String((document.getElementById(id)||{}).value||'').trim();};
   if(q.length<2||(ev&&/^insertFrom(Paste|Drop)/.test(ev.inputType||'')))return;
-  var m=_knownPlanNames().filter(function(n){var x=String(n).toLowerCase();return x!==q&&x.indexOf(q)!==-1;}).slice(0,10);
-  if(!m.length)return;
-  list.innerHTML='';
-  m.forEach(function(n){
-    var d=document.createElement('div');d.textContent=n;
-    d.onmousedown=function(){el.value=n;list.style.display='none';markFormDirty();planCarrierMemory();};
-    list.appendChild(d);
-  });
-  list.style.display='block';
+  var own=_knownPlanNames().filter(function(n){var x=String(n).toLowerCase();return x!==q&&x.indexOf(q)!==-1;}).slice(0,10);
+  _drawPlanFinds(list,own,[]);
+  if(!_apiToken||!/^[A-Za-z]{2}$/.test(v('f_resSt')))return;
+  var seq=_planFindSeq,car=_carrierByName(v('f_planCarrier'));
+  _planFindTimer=setTimeout(function(){
+    _carPost('/health-plan-catalog-search',{text:q,year:_planLookupYear(),state:v('f_resSt'),county:v('f_resCounty'),carrier:car?car.name:''}).then(function(d){
+      if(seq===_planFindSeq&&document.activeElement===el)_drawPlanFinds(list,own,d.plans||[]);
+    }).catch(function(){/* the name can always be typed */});
+  },200);
 }
 // Copied names often carry stray spaces, which would make one plan look like two.
-function planNameDone(el){el.value=String(el.value||'').replace(/\s+/g,' ').trim();planCarrierMemory();}
+function planNameDone(el){el.value=String(el.value||'').replace(/\s+/g,' ').trim();planCarrierMemory();_showPlanPick();}
 function planCarrierMemory(){
   var nm=document.getElementById('f_planName'),ca=document.getElementById('f_planCarrier');
   if(!nm||!ca||ca.value.trim())return;
@@ -3286,6 +3282,8 @@ function _rvPlan(p,isHealth,opts){
   if(!isHealth&&(p.prev_carrier||p.prev_member_num))f.push(_rvField('Previous carrier',p.prev_carrier),_rvField('Previous member #',p.prev_member_num));
   var typed=p.unreadable_values&&typeof p.unreadable_values==='object'?Object.keys(p.unreadable_values):[];
   if(typed.length)f.push(_rvField('Kept as typed',typed.map(function(k){return k.replace(/_/g,' ')+': '+String(p.unreadable_values[k]);}).join('; '),{wide:true}));
+  var from=_planInfoOf(p);
+  if(from&&_rlo(from.name)===_rlo(p.plan_name))f.push('<div class="rv-plan-from">'+_planInfoLine(from,p.gov_plan_id)+'</div>');
   var h=_rvHistory(p,opts.names||{});
   var btn=!opts.canChange?'':'<button type="button" class="link-btn rv-plan-change" data-plan-change="'+escHtml(p.plan_id!=null?p.plan_id:'')+'" data-plan-line="'+escHtml(p.line||'')+'">Record renewal / change plan</button>';
   return '<div class="rv-plan'+(isHealth?' rv-plan-health':'')+'">'+_rvGrid(f)+btn+h+'</div>';
@@ -4208,7 +4206,7 @@ function carrierAC(el){
   var q=(el.value||'').toLowerCase().trim();
   var list=document.getElementById('carrierACList');if(!list)return;
   if(!q){list.style.display='none';return;}
-  var matches=carriers.filter(function(c){return carrierActive(c)&&(c.name||'').toLowerCase().indexOf(q)!==-1;}).slice(0,10);
+  var matches=carriers.filter(function(c){return carrierActive(c)&&[c.name].concat(c.old_names||[]).some(function(n){return String(n||'').toLowerCase().indexOf(q)!==-1;});}).slice(0,10);
   if(!matches.length){list.style.display='none';return;}
   // Rank: exact prefix first, then substring
   matches.sort(function(a,b){
@@ -4218,7 +4216,7 @@ function carrierAC(el){
   list.innerHTML=matches.map(function(c){
     // Carrier names are operator-editable free text: escape the text with escHtml and the onclick
     // argument with escJsAttr (entities decode before the JS runs, so escHtml alone is not enough).
-    return '<div onmousedown="document.getElementById(\'f_planCarrier\').value=\''+escJsAttr(c.name||'')+'\';document.getElementById(\'carrierACList\').style.display=\'none\';markFormDirty();">'+escHtml(c.name||'')+'</div>';
+    return '<div onmousedown="document.getElementById(\'f_planCarrier\').value=\''+escJsAttr(c.name||'')+'\';document.getElementById(\'carrierACList\').style.display=\'none\';markFormDirty();showAppointmentNote();">'+escHtml(c.name||'')+'</div>';
   }).join('');
   list.style.display='block';
 }
@@ -5719,8 +5717,8 @@ function toggleImportSwitch(){
 // What a full-application import will add, in counts.
 // The longest carrier on file that the plan name starts with (same rule as the server's import).
 function _carrierFromPlanName(planName){
-  var pn=_carrierKey(planName),best='';
-  (carriers||[]).forEach(function(c){var k=_carrierKey(c&&c.name);if(k&&(pn===k||pn.indexOf(k+' ')===0)&&k.length>_carrierKey(best).length)best=c.name;});
+  var pn=_carrierKey(planName),best='',len=0;
+  (carriers||[]).forEach(function(c){[c.name].concat(c.old_names||[]).forEach(function(n){var k=_carrierKey(n);if(k&&(pn===k||pn.indexOf(k+' ')===0)&&k.length>len){best=c.name;len=k.length;}});});
   return best;
 }
 function _fullAppSummary(rows,mapping){
@@ -5839,15 +5837,6 @@ function _writeImport(batches,mapping,allowDuplicates,total,run){
   });
 }
 
-// CARRIER MANAGEMENT
-function loadCarriers(){
-  var saved=localStorage.getItem('crmCarriers');
-  carriers=saved?JSON.parse(saved):[];
-}
-function saveCarriers(){
-  _syncedSetItem('crmCarriers',JSON.stringify(carriers));
-}
-function addCarrier(){openCarrierModal(null);}
 /* Universal quick-search modal (Cmd+K / Ctrl+K). Fuzzy-searches clients by name,
    phone, email, DOB, plan carrier. Keyboard nav + Enter to open. */
 var _quickSearchIdx=0;
@@ -6011,136 +6000,439 @@ function showPrompt(title,message,defaultVal,onOk,opts){
   modal.style.display='flex';
   setTimeout(function(){input.focus();input.select();},50);
 }
-// ── Carrier directory (Phase 4, slice 5) ─────────────────────────────────────────────────────────
-// Kept in the shared "carriers" setting. A carrier is deactivated rather than deleted once clients use
-// it, so old plans keep their name. No portal passwords here, ever.
+// ── Carriers ─────────────────────────────────────────────────────────────────────────────────────
+// Each carrier is its own record on the server, with a version. No portal passwords here, ever.
+var _carriersState='';            // '' not asked yet, 'loading', 'ready', 'failed'
+var _carriersLoose=[];            // carrier names on clients that are not on the list
+var _carrierSeq=0;
+var _car={id:null,tab:'overview',q:'',hidden:false,loose:false,plans:null,year:null,st:'',pq:''};
+var _CAR_TABS=[['overview','Overview'],['contacts','Contacts'],['appointments','Appointments'],['plans','Plans']];
 function _carrierKey(n){return _rlo(n);}
-function _carrierStates(v){return String(v||'').toUpperCase().split(/[^A-Z]+/).filter(function(s){return s.length===2;}).filter(function(s,i,a){return a.indexOf(s)===i;});}
-function carrierActive(c){return c&&c.active!==false;}
-function carrierPolicyCount(name){
-  var k=_carrierKey(name);
-  return (clients||[]).filter(function(c){
-    return clientStatus(c)==='Active'&&reportPlans(c).some(function(p){return !p.removed_at&&_carrierKey(p.carrier)===k;});
-  }).length;
+function carrierActive(c){return !!c&&!c.hidden;}
+// By its name today or one it used to have.
+function _carrierByName(name){
+  var k=_carrierKey(name);if(!k)return null;
+  var all=carriers||[];
+  return all.filter(function(c){return _carrierKey(c.name)===k;})[0]||all.filter(function(c){return (c.old_names||[]).some(function(n){return _carrierKey(n)===k;});})[0]||null;
 }
-function _carrierUsed(name){
-  var k=_carrierKey(name);
-  return (clients||[]).some(function(c){return reportPlans(c).some(function(p){return _carrierKey(p.carrier)===k;});});
+function loadCarriers(){
+  if(!_apiToken)return Promise.resolve();
+  var gen=_sessionGen,seq=_carrierSeq;
+  if(_carriersState!=='ready')_carriersState='loading';
+  return fetch(API_BASE+'/health-carriers',{headers:apiHeaders()}).then(_apiOk).then(function(r){return r.json();}).then(function(d){
+    if(gen!==_sessionGen)return;
+    if(seq!==_carrierSeq)return loadCarriers();   // something was saved meanwhile: this answer is older
+    carriers=d.carriers||[];_carriersLoose=d.not_listed||[];_carriersState='ready';
+    _carDraw();showAppointmentNote();
+  }).catch(function(){
+    if(gen!==_sessionGen)return;
+    if(_carriersState!=='ready')_carriersState='failed';
+    _carDraw();
+  });
 }
+function _carPost(path,body){
+  return fetch(API_BASE+path,{method:'POST',headers:apiHeaders(),body:JSON.stringify(body)}).then(_apiOk).then(function(r){return r.json();});
+}
+function _carPut(c){
+  _carrierSeq++;
+  carriers=(carriers||[]).filter(function(x){return x.id!==c.id;}).concat([c]).sort(function(a,b){return String(a.name).localeCompare(String(b.name));});
+  _carDraw();
+  return c;
+}
+// Saves only what changed. A new name asks first when clients have the old one.
+function _carSave(c,body){
+  var send=function(extra){return _carPost('/health-carriers/'+c.id,Object.assign({expected_version:c.version},body,extra));};
+  return send({}).catch(function(e){
+    if(!e.rename)throw e;
+    return new Promise(function(yes,no){
+      var modal=document.getElementById('carrierModal'),was=modal&&modal.style.display;
+      if(modal)modal.style.display='none';
+      var n=e.rename.clients;
+      showConfirm('This changes "'+e.rename.from+'" to "'+e.rename.to+'" on '+n+' client'+(n===1?'':'s')+'. Past plans and history keep the old name.',
+        function(){if(modal)modal.style.display=was;send({clients:n}).then(yes,no);},
+        {title:'Change the name on clients?',okText:'Change '+n+' client'+(n===1?'':'s'),danger:false,onCancel:function(){if(modal)modal.style.display=was;no(_carSay('Not changed.'));}});
+    });
+  }).then(function(now){
+    if(now.clients_changed)loadClients();
+    return _carPut(now);
+  },function(e){
+    if(e.current){_carPut(e.current);throw _carSay('Someone else changed this carrier just now. Close this to see their version, then make your change again.');}
+    throw e;
+  });
+}
+function _carSay(m){var e=new Error(m);e.say=true;return e;}
+function _carErr(e){return e&&(e.status||e.say)?e.message:'Not saved. Check your connection and try again.';}
+
+// ── The one form everything here uses ──
+// fields: [key, label, type or list of choices, hint]. save(values) returns a promise, or a message when something is wrong.
+var _carForm=null;
+function openCarForm(o){
+  _carForm=o;
+  var m=document.getElementById('carrierModal');if(!m)return;
+  document.getElementById('carrierModalTitle').textContent=o.title;
+  document.getElementById('cf_fields').innerHTML=o.fields.map(function(f){
+    var v=o.values&&o.values[f[0]]!=null?o.values[f[0]]:'',id='cf_'+f[0],box;
+    if(Array.isArray(f[2]))box='<select id="'+id+'">'+f[2].map(function(x){var p=Array.isArray(x)?x:[x,x];return '<option value="'+escHtml(p[0])+'"'+(String(p[0])===String(v)?' selected':'')+'>'+escHtml(p[1])+'</option>';}).join('')+'</select>';
+    else if(f[2]==='long')box='<textarea id="'+id+'" rows="4">'+escHtml(v)+'</textarea>';
+    else box='<input id="'+id+'" type="'+(f[2]||'text')+'" value="'+escHtml(v)+'" autocomplete="off">';
+    return '<label for="'+id+'"><span>'+escHtml(f[1])+'</span>'+box+(f[3]?'<small>'+escHtml(f[3])+'</small>':'')+'</label>';
+  }).join('');
+  document.getElementById('cf_error').textContent='';
+  document.getElementById('cf_save').disabled=false;
+  var rm=document.getElementById('cf_remove');rm.style.display=o.remove?'':'none';rm.disabled=false;
+  m.style.display='flex';
+  setTimeout(function(){var x=m.querySelector('#cf_fields input,#cf_fields select,#cf_fields textarea');if(x)x.focus();},30);
+}
+function closeCarForm(){var m=document.getElementById('carrierModal');if(m)m.style.display='none';_carForm=null;}
+function _carFormRun(work){
+  var o=_carForm;if(!o)return;
+  var err=document.getElementById('cf_error'),btns=[document.getElementById('cf_save'),document.getElementById('cf_remove')];
+  var busy=function(b){btns.forEach(function(x){x.disabled=b;});};
+  err.textContent='';
+  var p=work(o);
+  if(typeof p==='string'){err.textContent=p;return;}
+  busy(true);
+  return p.then(function(){if(_carForm===o)closeCarForm();},function(e){if(_carForm===o){busy(false);err.textContent=_carErr(e);}});
+}
+function saveCarForm(){
+  return _carFormRun(function(o){
+    var v={};o.fields.forEach(function(f){v[f[0]]=String(document.getElementById('cf_'+f[0]).value||'').trim();});
+    return o.save(v);
+  });
+}
+function removeCarForm(){return _carFormRun(function(o){return o.remove();});}
+document.addEventListener('keydown',function(e){
+  var m=document.getElementById('carrierModal');
+  if(!m||m.style.display==='none'||!_carForm)return;
+  if(e.key==='Escape')closeCarForm();
+  else if(e.key==='Enter'&&e.target.tagName==='INPUT'&&m.contains(e.target)&&!document.getElementById('cf_save').disabled){e.preventDefault();saveCarForm();}
+});
+
+// ── The list ──
+function addCarrier(){
+  var key=_newOpId();
+  openCarForm({title:'Add a carrier',fields:[['name','Name'],['support_phone','Agent support phone'],['portal_url','Login page','text','The full address, starting with https://. Never a password.']],values:{},
+    save:function(v){
+      if(!v.name)return 'Give the carrier a name.';
+      return _carPost('/health-carriers',Object.assign({create_key:key},v)).then(function(c){_carPut(c);openCarrier(c.id);});
+    }});
+}
+function openCarrier(id,tab){
+  if(_car.id!==id)Object.assign(_car,{plans:null,year:null,st:'',pq:''});
+  // On a phone the menu comes first, then the part picked from it.
+  _car.id=id;_car.tab=tab||(window.matchMedia&&window.matchMedia('(max-width:720px)').matches?'':'overview');
+  _carDraw();
+  var main=document.querySelector('.main');if(main)main.scrollTop=0;
+}
+function closeCarrier(){_car.id=null;_carDraw();}
+function _carNow(){return (carriers||[]).filter(function(c){return c.id===_car.id;})[0]||null;}
+function _carTel(p){var d=String(p||'').replace(/[^\d+]/g,'');return p?'<a href="tel:'+escHtml(d)+'">'+escHtml(p)+'</a>':'';}
+function _webLink(u,text){return /^https?:\/\/[^\s"'<>]+$/i.test(String(u||''))?'<a href="'+escHtml(u)+'" target="_blank" rel="noopener noreferrer">'+escHtml(text)+'</a>':'';}
 function carrierMatches(c,q){
   q=_rlo(q);if(!q)return true;
-  return [c.name,c.contact,c.phone,c.email,(c.states||[]).join(' '),c.notes,(c.plans||[]).join(' ')].some(function(v){return _rlo(v).indexOf(q)>=0;});
+  var hay=[c.name,c.support_phone,c.support_email,c.notes].concat(c.old_names||[],
+    (c.states||[]).map(function(s){return s.state+' '+(s.local_name||'')+' '+(s.member_phone||'');}),(c.contacts||[]).map(function(p){return p.name+' '+(p.phone||'')+' '+(p.email||'');}));
+  return hay.some(function(v){return _rlo(v).indexOf(q)>=0;});
 }
-// Checks a carrier as typed; returns {error} or the cleaned carrier.
-function cleanCarrier(d,editing){
-  var name=String(d.name||'').trim().replace(/\s+/g,' ');
-  if(!name)return {error:'Give the carrier a name.'};
-  var clash=(carriers||[]).filter(function(c){return c!==editing&&_carrierKey(c.name)===_carrierKey(name);})[0];
-  if(clash)return {error:'There is already a carrier called "'+clash.name+'".'};
-  var portal=String(d.portal||'').trim();
-  if(portal&&!/^https:\/\/[^\s/$.?#][^\s]*$/i.test(portal))return {error:'The portal link must start with https://'};
-  var email=String(d.email||'').trim();
-  if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return {error:'That broker email doesn\'t look right.'};
-  var plans=String(d.plans||'').split(/\n/).map(function(s){return s.trim();}).filter(Boolean).filter(function(s,i,a){return a.map(_rlo).indexOf(_rlo(s))===i;});
-  return {carrier:{name:name,contact:String(d.contact||'').trim(),phone:String(d.phone||'').trim(),email:email,portal:portal,
-    states:_carrierStates(d.states),notes:String(d.notes||'').trim(),active:d.active!==false,plans:plans}};
-}
-var _carrierEditing=null;
-function openCarrierModal(idx){
-  var c=idx==null?null:carriers[idx];
-  _carrierEditing=c;
-  var m=document.getElementById('carrierModal');if(!m)return;
-  var set=function(id,v){var el=document.getElementById(id);if(el){if(el.type==='checkbox')el.checked=!!v;else el.value=v==null?'':v;}};
-  document.getElementById('carrierModalTitle').textContent=c?'Edit carrier':'Add carrier';
-  set('cm_name',c&&c.name);set('cm_contact',c&&c.contact);set('cm_phone',c&&c.phone);set('cm_email',c&&c.email);
-  set('cm_portal',c&&c.portal);set('cm_states',c?(c.states||[]).join(', '):'');set('cm_notes',c&&c.notes);
-  set('cm_plans',c?(c.plans||[]).join('\n'):'');set('cm_active',c?carrierActive(c):true);
-  document.getElementById('cm_error').textContent='';
-  var rm=document.getElementById('cm_remove');if(rm)rm.style.display=c?'':'none';
-  m.style.display='flex';
-  setTimeout(function(){var n=document.getElementById('cm_name');if(n)n.focus();},30);
-}
-function closeCarrierModal(){var m=document.getElementById('carrierModal');if(m)m.style.display='none';_carrierEditing=null;}
-function saveCarrierModal(){
-  var g=function(id){var el=document.getElementById(id);return el?(el.type==='checkbox'?el.checked:el.value):'';};
-  var r=cleanCarrier({name:g('cm_name'),contact:g('cm_contact'),phone:g('cm_phone'),email:g('cm_email'),portal:g('cm_portal'),
-    states:g('cm_states'),notes:g('cm_notes'),plans:g('cm_plans'),active:g('cm_active')},_carrierEditing);
-  if(r.error){document.getElementById('cm_error').textContent=r.error;return;}
-  var old=_carrierEditing;
-  if(old){
-    // Renaming a carrier that plans already use would split them under two names.
-    if(_carrierKey(old.name)!==_carrierKey(r.carrier.name)&&_carrierUsed(old.name)){
-      document.getElementById('cm_error').textContent='Clients already have plans with "'+old.name+'". Add the new name as its own carrier and mark this one inactive instead.';
-      return;
-    }
-    Object.keys(old).forEach(function(k){delete old[k];});
-    Object.assign(old,r.carrier);
-  } else carriers.push(r.carrier);
-  carriers.sort(function(a,b){return String(a.name).localeCompare(String(b.name));});
-  saveCarriers();closeCarrierModal();renderCarriers();
-}
-function removeCarrierFromModal(){
-  var c=_carrierEditing;if(!c)return;
-  if(_carrierUsed(c.name)){
-    document.getElementById('cm_error').textContent='Clients have plans with this carrier, so it can\'t be removed. Untick "Active" instead.';
+function renderCarriers(){_carDraw();}
+function _carDraw(){
+  var box=document.getElementById('carrierList');if(!box)return;
+  var c=_car.id!=null?_carNow():null;
+  if(_car.id!=null&&!c&&_carriersState==='ready')_car.id=null;
+  document.getElementById('carrierListBar').style.display=c?'none':'';
+  document.getElementById('carrierPage').style.display=c?'':'none';
+  document.getElementById('carrierListWrap').style.display=c?'none':'';
+  if(c){_carPageDraw(c);return;}
+  document.getElementById('carrierPage').innerHTML='';
+  if(_carriersState!=='ready'){
+    box.innerHTML=_carriersState==='failed'?'<p class="cr-none">The carriers could not be loaded. <button type="button" class="link-btn" data-car-retry>Try again</button></p>':'<p class="cr-none">Loading…</p>';
+    document.getElementById('carrierLoose').innerHTML='';
     return;
   }
-  closeCarrierModal();
-  showConfirm('Remove carrier "'+c.name+'"?',function(){
-    var j=carriers.indexOf(c);if(j<0)return;
-    carriers.splice(j,1);saveCarriers();renderCarriers();
-  },{title:'Remove Carrier',okText:'Remove'});
+  var some=(carriers||[]).filter(function(x){return x.hidden;}).length,tick=document.getElementById('carrierShowHiddenWrap');
+  tick.style.display=some?'':'none';if(!some)_car.hidden=false;
+  var rows=(carriers||[]).filter(function(x){return (_car.hidden||!x.hidden)&&carrierMatches(x,_car.q);});
+  _carLooseDraw();
+  if(!rows.length){box.innerHTML='<p class="cr-none">'+((carriers||[]).length?'No carriers match.':'No carriers yet.')+'</p>';return;}
+  box.innerHTML='<table class="cr-list"><thead><tr><th>Carrier</th><th>Agent support</th><th></th></tr></thead><tbody>'+rows.map(function(x){
+    return '<tr><td><button type="button" class="cr-name" data-car="'+x.id+'">'+escHtml(x.name)+'</button>'+(x.hidden?'<span class="cr-tag">Hidden</span>':'')+'</td>'+
+      '<td>'+_carTel(x.support_phone)+'</td><td class="cr-login">'+_webLink(x.portal_url,'Log in')+'</td></tr>';
+  }).join('')+'</tbody></table>';
 }
-function viewCarrierPolicies(idx){
-  var c=carriers[idx];if(!c)return;
-  // The same clients the count shows: Active, with a current plan from this carrier.
-  openReport({template:'active',carrier:c.name});
+// Carrier names on clients that match nothing here. A person says which carrier each one is.
+function _carLooseDraw(){
+  var box=document.getElementById('carrierLoose'),n=_carriersLoose.length;
+  if(!n){box.innerHTML='';return;}
+  box.innerHTML='<div class="cr-loose"><button type="button" class="link-btn" data-loose-open>'+n+' carrier name'+(n===1?'':'s')+' on clients '+(n===1?'is':'are')+' not on this list</button>'+
+    (_car.loose?_carriersLoose.map(function(name,i){
+      return '<div class="cr-loose-row"><b>'+escHtml(name)+'</b><select data-loose-same="'+i+'" aria-label="Which carrier is '+escHtml(name)+'"><option value="">Same as…</option>'+
+        (carriers||[]).map(function(c){return '<option value="'+c.id+'">'+escHtml(c.name)+'</option>';}).join('')+'</select><button type="button" class="btn" data-loose-add="'+i+'">Add as a new carrier</button></div>';
+    }).join(''):'')+'</div>';
 }
-function renderCarriers(){
-  var container=document.getElementById('carrierList');
-  if(!container)return;
-  // One-time cleanup: drop auto-seeded carriers (they carry an `availability` array) that have no
-  // contact info.
-  if(!localStorage.getItem('crm_carriers_seed_purged')){
-    carriers=(carriers||[]).filter(function(c){
-      var wasSeeded=Array.isArray(c.availability);
-      var hasUserData=(c.contact||'').trim()||(c.phone||'').trim()||(c.email||'').trim();
-      return !wasSeeded||hasUserData;
-    });
-    saveCarriers();
-    localStorage.removeItem('crm_carriers_seeded');
-    localStorage.removeItem('crm_carriers_seed_version');
-    localStorage.setItem('crm_carriers_seed_purged','1');
-  }
-  var q=(document.getElementById('carrierSearch')||{}).value||'';
-  var showInactive=!!(document.getElementById('carrierShowInactive')||{}).checked;
-  var rows=(carriers||[]).map(function(c,i){return {c:c,i:i};}).filter(function(x){return (showInactive||carrierActive(x.c))&&carrierMatches(x.c,q);});
-  if(!(carriers||[]).length){container.innerHTML='<p class="cd-empty">No carriers yet. Click "+ Add Carrier" to add one.</p>';return;}
-  if(!rows.length){container.innerHTML='<p class="cd-empty">No carriers match.</p>';return;}
-  container.innerHTML='<table class="client-table entity-table cd-table"><thead><tr><th>Carrier</th><th>Broker support</th><th>Portal</th><th>States</th><th>Known plans</th><th title="Active clients with a current plan from this carrier">Active clients</th><th>Status</th><th></th></tr></thead><tbody>'+
-    rows.map(function(x){
-      var c=x.c;
-      var support=[c.contact,c.phone,c.email].filter(Boolean).map(escHtml).join(' · ');
-      var portal=c.portal?'<a href="'+escHtml(c.portal)+'" target="_blank" rel="noopener noreferrer">Open</a> <button class="icon-btn" title="Copy link" onclick="copyText(\''+escJsAttr(c.portal)+'\',this)">'+SVG_COPY+'</button>':'';
-      return '<tr'+(carrierActive(c)?'':' class="cd-inactive"')+'><td><b>'+escHtml(c.name)+'</b>'+(c.notes?'<div class="cd-notes">'+escHtml(c.notes)+'</div>':'')+'</td>'+
-        '<td>'+support+'</td><td>'+portal+'</td><td>'+escHtml((c.states||[]).join(', '))+'</td>'+
-        '<td title="'+escHtml((c.plans||[]).join('\n'))+'">'+(c.plans||[]).length+'</td>'+
-        '<td>'+carrierPolicyCount(c.name)+'</td><td>'+(carrierActive(c)?'Active':'Inactive')+'</td>'+
-        '<td class="cd-actions"><button class="btn" onclick="viewCarrierPolicies('+x.i+')">View clients</button> <button class="btn" onclick="openCarrierModal('+x.i+')">Edit</button></td></tr>';
-    }).join('')+'</tbody></table>';
+function _carLooseDone(name){_carriersLoose=_carriersLoose.filter(function(n){return n!==name;});_carDraw();}
+function _carLooseSame(name,id){
+  var c=(carriers||[]).filter(function(x){return x.id===id;})[0];if(!c)return;
+  _carSave(c,{also_called:name}).then(function(){_carLooseDone(name);toast('"'+name+'" is now '+c.name+'.','success');},function(e){_carDraw();if(e.message!=='Not changed.')toast(_carErr(e),'error');});
+}
+function _carLooseAdd(name){
+  _carPost('/health-carriers',{create_key:_newOpId(),name:name}).then(function(c){_carPut(c);_carLooseDone(name);toast(name+' added.','success');},function(e){toast(_carErr(e),'error');});
 }
 
-function loadCarriersToSelect(){
-  var sel=document.getElementById('f_planCarrier');
-  if(sel){
-    sel.innerHTML='<option value="">Select</option>';
-    carriers.forEach(function(c){
-      var opt=document.createElement('option');
-      opt.value=c.name;
-      opt.textContent=c.name;
-      sel.appendChild(opt);
-    });
-  }
+// ── One carrier ──
+function _carRow(key,label,value,html){
+  return '<button type="button" class="cr-row" data-car-edit="'+key+'"><span class="cr-label">'+escHtml(label)+'</span><span class="cr-value">'+(html||escHtml(value||'Add'))+'</span><span class="cr-arrow" aria-hidden="true">›</span></button>';
+}
+var _CAR_EDIT={
+  name:['Name','text','The old name still works for imports.'],
+  support_phone:['Agent support phone'],support_email:['Agent support email','email'],
+  portal_url:['Login page','text','The full address, starting with https://. Never a password.'],
+  website:['Website','text','The full address, starting with https://'],notes:['Notes','long']
+};
+function _carPageDraw(c){
+  var box=document.getElementById('carrierPage'),keep=document.activeElement&&document.activeElement.id==='carPlanSearch'?document.activeElement.selectionStart:null;
+  var tab=_car.tab||'overview';
+  box.innerHTML='<div class="topbar cr-top"><button type="button" class="link-btn" data-car-back>All carriers</button><h2>'+escHtml(c.name)+(c.hidden?'<span class="cr-tag">Hidden</span>':'')+'</h2></div>'+
+    '<div class="cr-page'+(_car.tab?'':' cr-menu-first')+'"><nav class="cr-menu" aria-label="'+escHtml(c.name)+'">'+_CAR_TABS.map(function(t){
+      return '<button type="button" data-car-tab="'+t[0]+'"'+(t[0]===tab?' class="on" aria-current="page"':'')+'>'+t[1]+'</button>';}).join('')+'</nav>'+
+    '<div class="cr-body"><button type="button" class="link-btn cr-to-menu" data-car-menu>Back</button>'+({overview:_carOverview,contacts:_carContacts,appointments:_carAppointments,plans:_carPlansHtml}[tab])(c)+'</div></div>';
+  if(keep!=null){var s=document.getElementById('carPlanSearch');if(s){s.focus();s.setSelectionRange(keep,keep);}}
+  if(_car.tab==='plans'&&!_car.plans)_carLoadPlans(c.id);
+}
+function _carHead(title,add,label){return '<div class="cr-head"><h3>'+title+'</h3>'+(add?'<button type="button" class="btn" data-car-add="'+add+'">'+label+'</button>':'')+'</div>';}
+function _carOverview(c){
+  // Rows with something to call or open show it as a link beside the row's edit button.
+  var link=function(key,label,html){return '<div class="cr-line">'+_carRow(key,label,'',html?'<i></i>':'')+(html?'<span class="cr-live">'+html+'</span>':'')+'</div>';};
+  return '<div class="cr-rows">'+_carRow('name','Name',c.name)+link('support_phone','Agent support phone',_carTel(c.support_phone))+
+    link('support_email','Agent support email',c.support_email?'<a href="mailto:'+escHtml(c.support_email)+'">'+escHtml(c.support_email)+'</a>':'')+
+    link('portal_url','Login page',_webLink(c.portal_url,'Log in'))+link('website','Website',_webLink(c.website,String(c.website||'').replace(/^https?:\/\//,'').replace(/\/$/,'')))+
+    _carRow('notes','Notes',c.notes)+'</div>'+
+    ((c.old_names||[]).length?'<p class="cr-note">Also known as '+escHtml(c.old_names.join(', '))+'.</p>':'')+
+    _carHead('States','states','Add a state')+
+    ((c.states||[]).length?'<table class="cr-table"><thead><tr><th>State</th><th>Member phone</th><th>Name there</th><th></th></tr></thead><tbody>'+c.states.map(function(s,i){
+      return '<tr><td>'+escHtml(s.state)+'</td><td>'+(_carTel(s.member_phone)||'<span class="cr-quiet">Not confirmed</span>')+'</td><td>'+escHtml(s.local_name||c.name)+(s.note?'<div class="cr-quiet">'+escHtml(s.note)+'</div>':'')+'</td>'+
+        '<td class="cr-end"><button type="button" class="link-btn" data-car-item="states|'+i+'" aria-label="Change '+escHtml(s.state)+'">Change</button></td></tr>';
+    }).join('')+'</tbody></table>':'<p class="cr-note">No states yet.</p>')+
+    '<div class="cr-foot"><button type="button" class="btn" data-car-hide>'+(c.hidden?'Show this carrier again':'Hide this carrier')+'</button><button type="button" class="btn btn-red" data-car-delete>Delete</button></div>';
+}
+function _carContacts(c){
+  return _carHead('Contacts','contacts','Add a contact')+((c.contacts||[]).length?'<table class="cr-table"><tbody>'+c.contacts.map(function(p,i){
+    return '<tr><td><b>'+escHtml(p.name)+'</b><div class="cr-quiet">'+escHtml([p.role,p.states].filter(Boolean).join(', '))+'</div></td><td>'+_carTel(p.phone)+'</td>'+
+      '<td>'+(p.email?'<a href="mailto:'+escHtml(p.email)+'">'+escHtml(p.email)+'</a>':'')+(p.note?'<div class="cr-quiet">'+escHtml(p.note)+'</div>':'')+'</td>'+
+      '<td class="cr-end"><button type="button" class="link-btn" data-car-item="contacts|'+i+'" aria-label="Change '+escHtml(p.name)+'">Change</button></td></tr>';
+  }).join('')+'</tbody></table>':'<p class="cr-note">No contacts yet.</p>');
+}
+function _carAppointments(c){
+  return _carHead('Appointments','appointments','Add an appointment')+((c.appointments||[]).length?'<table class="cr-table"><thead><tr><th>Agent</th><th>State</th><th>Writing number</th><th>Status</th><th></th></tr></thead><tbody>'+c.appointments.map(function(a,i){
+    return '<tr><td>'+escHtml(a.agent)+'</td><td>'+escHtml(a.state)+'</td><td>'+escHtml(a.writing_number||'')+'</td><td>'+escHtml(a.status)+'</td>'+
+      '<td class="cr-end"><button type="button" class="link-btn" data-car-item="appointments|'+i+'" aria-label="Change '+escHtml(a.agent+' '+a.state)+'">Change</button></td></tr>';
+  }).join('')+'</tbody></table>':'<p class="cr-note">None yet. Once there is one, a client\'s page reminds you when the agent has no active appointment in the client\'s state.</p>');
+}
+// Add or change one line of a carrier's states, contacts or appointments. The list is saved whole.
+function _carItem(c,kind,i){
+  var list=(c[kind]||[]).slice(),was=i==null?null:list[i];
+  if(i!=null&&!was)return;
+  var agents=[''].concat((_settingsAgents||[]).slice());if(was&&was.agent&&agents.indexOf(was.agent)<0)agents.push(was.agent);
+  var forms={
+    states:['state',[['state','State','text','Two letters, like MI'],['member_phone','Member phone'],['local_name','Name there','text','Only if it differs'],['note','Note']]],
+    contacts:['contact',[['name','Name'],['role','Role','text','For example Broker manager'],['phone','Phone'],['email','Email','email'],['states','States','text','For example MI, OH'],['note','Note']]],
+    appointments:['appointment',[['agent','Agent',agents],['state',was?'State':'States','text',was?'Two letters, like MI':'For example MI, OH'],['writing_number','Writing number'],['status','Status',['Active','Pending','Ended']]]]
+  };
+  var f=forms[kind],save=function(next){var b={};b[kind]=next;return _carSave(c,b);};
+  openCarForm({title:(was?'Change ':'Add ')+(was?'':/^[aeiou]/.test(f[0])?'an ':'a ')+f[0],fields:f[1],values:was||{status:'Active'},
+    save:function(v){
+      if(kind==='appointments'&&!v.agent)return 'Pick the agent.';
+      if(was){list[i]=v;return save(list);}
+      if(kind!=='appointments')return save(list.concat([v]));
+      var sts=v.state.toUpperCase().split(/[^A-Z]+/).filter(Boolean);
+      if(!sts.length)return 'Type the state, like MI.';
+      return save(list.concat(sts.map(function(s){return Object.assign({},v,{state:s});})));
+    },
+    remove:was?function(){list.splice(i,1);return save(list);}:null});
+}
+function _carEditField(c,key){
+  var f=_CAR_EDIT[key];if(!f)return;
+  var values={};values[key]=c[key];
+  openCarForm({title:f[0],fields:[[key,f[0],f[1],f[2]]],values:values,save:function(v){return _carSave(c,v);}});
+}
+function _carDelete(c){
+  showConfirm('Delete '+c.name+'? Only a carrier no client has ever had can be deleted. Otherwise hide it.',function(){
+    _carPost('/health-carriers/'+c.id+'/delete',{expected_version:c.version}).then(function(){
+      _carrierSeq++;carriers=carriers.filter(function(x){return x.id!==c.id;});closeCarrier();toast(c.name+' deleted.','success');
+    },function(e){if(e.current)_carPut(e.current);toast(e.status?e.message:'Not deleted. Check your connection and try again.','error',8000);});
+  },{title:'Delete carrier',okText:'Delete'});
+}
+
+// ── A carrier's plans, by year ──
+function _carLoadPlans(id){
+  var gen=_sessionGen;_car.plans={id:id,state:'loading',list:[]};
+  fetch(API_BASE+'/health-plan-catalog?carrier='+encodeURIComponent(id),{headers:apiHeaders()}).then(_apiOk).then(function(r){return r.json();}).then(function(d){
+    if(gen!==_sessionGen||!_car.plans||_car.plans.id!==id)return;
+    _car.plans={id:id,state:'ready',list:d.plans||[]};_carDraw();
+  }).catch(function(){if(gen===_sessionGen&&_car.plans&&_car.plans.id===id){_car.plans.state='failed';_carDraw();}});
+}
+function _planFacts(p){return [p.plan_type,p.metal_level].filter(Boolean).join(' ');}
+function _money0(v){return v==null||v===''?'':'$'+Number(v).toLocaleString('en-US',{maximumFractionDigits:2});}
+function _carPlansHtml(){
+  var d=_car.plans;
+  if(!d||d.state==='loading')return _carHead('Plans')+'<p class="cr-note">Loading…</p>';
+  if(d.state==='failed')return _carHead('Plans')+'<p class="cr-note">The plans could not be loaded. <button type="button" class="link-btn" data-plans-retry>Try again</button></p>';
+  var head=_carHead('Plans','plan','Add a plan');
+  if(!d.list.length)return head+'<p class="cr-note">No plans yet. healthcare.gov does not list plans for California, Georgia or Illinois, so add those here if you want them.</p>';
+  var years=_uniqSorted(d.list.map(function(p){return p.plan_year;})).reverse();
+  if(years.indexOf(String(_car.year))<0)_car.year=years[0];
+  var inYear=d.list.filter(function(p){return String(p.plan_year)===String(_car.year);});
+  var states=_uniqSorted(inYear.map(function(p){return p.state;}));
+  if(_car.st&&states.indexOf(_car.st)<0)_car.st='';
+  var q=_rlo(_car.pq).split(' ').filter(Boolean);
+  var rows=inYear.filter(function(p){
+    var hay=_rlo([p.plan_name,p.gov_plan_id,_planFacts(p)].join(' '));
+    return (!_car.st||!p.state||p.state===_car.st)&&q.every(function(w){return hay.indexOf(w)>=0;});
+  });
+  var shown=rows.slice(0,100);
+  return head+'<div class="cr-tools"><span class="cr-years" role="group" aria-label="Year">'+years.map(function(y){return '<button type="button" data-plan-year="'+escHtml(y)+'"'+(String(y)===String(_car.year)?' class="on" aria-pressed="true"':'')+'>'+escHtml(y)+'</button>';}).join('')+'</span>'+
+    (states.length>1?'<select id="carPlanState" aria-label="State"><option value="">Every state</option>'+states.map(function(s){return '<option'+(s===_car.st?' selected':'')+'>'+escHtml(s)+'</option>';}).join('')+'</select>':'')+
+    '<input id="carPlanSearch" placeholder="Find a plan" aria-label="Find a plan" value="'+escHtml(_car.pq)+'"></div>'+
+    (rows.length?'<table class="cr-table cr-plans"><thead><tr><th>Plan</th><th>State</th><th class="num">Deductible</th><th class="num">MOOP</th></tr></thead><tbody>'+shown.map(function(p){
+      return '<tr><td><button type="button" class="cr-name" data-plan="'+p.id+'">'+escHtml(p.plan_name)+'</button><div class="cr-quiet">'+escHtml([_planFacts(p),p.source==='own'?'Off-market':'',p.hidden?'Hidden':''].filter(Boolean).join(', '))+'</div></td>'+
+        '<td>'+escHtml(p.state||'Every state')+'</td><td class="num">'+_money0(p.deductible)+'</td><td class="num">'+_money0(p.moop)+'</td></tr>';
+    }).join('')+'</tbody></table>'+(rows.length>shown.length?'<p class="cr-note">Showing 100 of '+rows.length+'. Pick a state or type part of the name.</p>':''):'<p class="cr-note">No plans match.</p>');
+}
+var _SILVER=[['','Regular'],['73','73'],['87','87'],['94','94']];
+function _planLinks(p){return [_webLink(p.benefits_url,'Benefits summary'),_webLink(p.brochure_url,'Brochure'),_webLink(p.formulary_url,'Drug list'),_webLink(p.network_url,'Find a doctor')].filter(Boolean).join('');}
+function _carPlanPut(p){_car.plans.list=_car.plans.list.filter(function(x){return x.id!==p.id;}).concat([p]).sort(function(a,b){return String(a.state||'').localeCompare(String(b.state||''))||String(a.plan_name).localeCompare(String(b.plan_name));});_carDraw();}
+function _carPlanSave(p,body){
+  return _carPost('/health-plan-catalog/'+p.id,Object.assign({expected_version:p.version},body)).then(_carPlanPut,function(e){if(e.current)_carPlanPut(e.current);throw e;});
+}
+function _carPlanForm(c,p){
+  var y=new Date().getFullYear(),years=[y+1,y,y-1].map(String);if(p&&years.indexOf(String(p.plan_year))<0)years.push(String(p.plan_year));
+  var key=_newOpId(),pick=function(list){return [['','Pick one']].concat(list);};
+  openCarForm({title:p?'Change plan':'Add a plan',values:p||{plan_year:String(_car.year||(new Date().getMonth()>=9?y+1:y)),state:_car.st},
+    fields:[['plan_name','Plan name'],['plan_year','Year',years],['state','State','text','Leave blank for every state'],['plan_type','Type',pick(['PPO','HMO','EPO','POS'])],['metal_level','Level',pick(['Bronze','Silver','Gold','Platinum','Catastrophic'])],
+      ['deductible','Deductible'],['moop','MOOP'],['benefits_url','Benefits summary link'],['brochure_url','Brochure link']],
+    save:function(v){
+      if(!v.plan_name)return 'Give the plan a name.';
+      return p?_carPlanSave(p,v):_carPost('/health-plan-catalog',Object.assign({create_key:key,carrier_id:c.id},v)).then(function(n){_car.year=String(n.plan_year);_carPlanPut(n);});
+    },
+    remove:p?function(){return _carPost('/health-plan-catalog/'+p.id+'/delete',{expected_version:p.version}).then(function(){_car.plans.list=_car.plans.list.filter(function(x){return x.id!==p.id;});_carDraw();});}:null});
+}
+var _planShown=null;
+function _openPlan(p){
+  var m=document.getElementById('planInfoModal');_planShown=p;
+  document.getElementById('planInfoTitle').textContent=p.plan_name;
+  var line=function(label,x){return '<tr><td>'+label+'</td><td class="num">'+_money0(x.deductible!=null?x.deductible:x.ded)+'</td><td class="num">'+_money0(x.moop)+'</td><td class="num">'+_money0(x.family_deductible!=null?x.family_deductible:x.fded)+'</td><td class="num">'+_money0(x.family_moop!=null?x.family_moop:x.fmoop)+'</td></tr>';};
+  document.getElementById('planInfoBody').innerHTML='<p>'+escHtml([p.plan_year,p.state||'Every state',_planFacts(p),p.source==='own'?'Off-market':'Plan ID '+p.gov_plan_id].filter(Boolean).join(', '))+'</p>'+
+    '<div class="cr-scroll"><table class="cr-table"><thead><tr><th></th><th class="num">Deductible</th><th class="num">MOOP</th><th class="num">Family deductible</th><th class="num">Family MOOP</th></tr></thead><tbody>'+
+    line(p.variants?'Regular':'Amounts',p)+(p.variants?['73','87','94'].map(function(v){return p.variants[v]?line('Silver '+v,p.variants[v]):'';}).join(''):'')+'</tbody></table></div>'+
+    (p.drug_deductible!=null?'<p class="cr-note">Separate drug deductible: '+_money0(p.drug_deductible)+'</p>':'')+'<div class="cr-links">'+_planLinks(p)+'</div>';
+  document.getElementById('planInfoHide').textContent=p.hidden?'Show this plan again':'Hide this plan';
+  document.getElementById('planInfoEdit').style.display=p.source==='own'?'':'none';
+  m.style.display='flex';
+}
+function closePlanInfo(){document.getElementById('planInfoModal').style.display='none';_planShown=null;}
+function hideShownPlan(){var p=_planShown;closePlanInfo();if(p)_carPlanSave(p,{hidden:!p.hidden}).catch(function(e){toast(_carErr(e),'error');});}
+function editShownPlan(){var p=_planShown;closePlanInfo();if(p)_carPlanForm(_carNow(),p);}
+
+document.addEventListener('click',function(e){
+  var view=document.getElementById('viewCarriers');if(!view||!view.contains(e.target))return;
+  var hit=function(a){var el=e.target.closest('['+a+']');return el&&view.contains(el)?el:null;},el,c=_carNow();
+  if((el=hit('data-car')))openCarrier(+el.dataset.car);
+  else if(hit('data-car-retry')){_carriersState='';loadCarriers();_carDraw();}
+  else if(hit('data-loose-open')){_car.loose=!_car.loose;_carDraw();}
+  else if((el=hit('data-loose-add')))_carLooseAdd(_carriersLoose[+el.dataset.looseAdd]);
+  else if(!c)return;
+  else if(hit('data-car-back'))closeCarrier();
+  else if(hit('data-car-menu')){_car.tab='';_carDraw();}
+  else if((el=hit('data-car-tab'))){_car.tab=el.dataset.carTab;_carDraw();}
+  else if((el=hit('data-car-edit')))_carEditField(c,el.dataset.carEdit);
+  else if((el=hit('data-car-add'))){if(el.dataset.carAdd==='plan')_carPlanForm(c,null);else _carItem(c,el.dataset.carAdd,null);}
+  else if((el=hit('data-car-item'))){var x=el.dataset.carItem.split('|');_carItem(c,x[0],+x[1]);}
+  else if(hit('data-car-hide'))_carSave(c,{hidden:!c.hidden}).catch(function(err){toast(_carErr(err),'error');});
+  else if(hit('data-car-delete'))_carDelete(c);
+  else if(hit('data-plans-retry')){_car.plans=null;_carDraw();}
+  else if((el=hit('data-plan-year'))){_car.year=el.dataset.planYear;_carDraw();}
+  else if((el=hit('data-plan')))_openPlan(_car.plans.list.filter(function(p){return p.id===+el.dataset.plan;})[0]);
+});
+document.addEventListener('input',function(e){
+  if(e.target.id==='carrierSearch'){_car.q=e.target.value;_carDraw();}
+  else if(e.target.id==='carPlanSearch'){_car.pq=e.target.value;_carDraw();}
+});
+document.addEventListener('change',function(e){
+  var t=e.target;
+  if(t.id==='carrierShowHidden'){_car.hidden=t.checked;_carDraw();}
+  else if(t.id==='carPlanState'){_car.st=t.value;_carDraw();}
+  else if(t.dataset&&t.dataset.looseSame!==undefined&&t.value)_carLooseSame(_carriersLoose[+t.dataset.looseSame],+t.value);
+  else if(t.id==='f_planCarrier'||t.id==='f_agent'||t.id==='f_resSt')showAppointmentNote();
+});
+
+// ── On a client ──
+// A reminder only: it never stops a save. Quiet for a carrier with no appointments filled in.
+function appointmentNote(carrier,agent,state){
+  var c=_carrierByName(carrier),st=String(state||'').trim().toUpperCase(),who=String(agent||'').trim();
+  if(!c||!(c.appointments||[]).length||!who||!/^[A-Z]{2}$/.test(st))return '';
+  var ok=c.appointments.some(function(a){return a.status==='Active'&&a.state===st&&_rlo(a.agent)===_rlo(who);});
+  return ok?'':who+' has no active appointment with '+c.name+' in '+st+'.';
+}
+function showAppointmentNote(){
+  var el=document.getElementById('appointmentNote');if(!el)return;
+  var v=function(id){return (document.getElementById(id)||{}).value;};
+  el.textContent=appointmentNote(v('f_planCarrier'),v('f_agent'),v('f_resSt'));
+}
+// The year whose plans to offer: the plan's start date, else next year once this year's are nearly over.
+function _planLookupYear(){
+  var d=_isoDay((document.getElementById('f_healthEffective')||{}).value);
+  if(d)return +d.slice(0,4);
+  var now=new Date();return now.getFullYear()+(now.getMonth()>=10?1:0);
+}
+// What the plan on the form was picked from: {id, info}. Info is kept with the client's plan for as long as the plan name stays.
+var _planPick=null;
+function _planInfoOf(p){
+  if(!p||!p.plan_info)return null;
+  try{var x=JSON.parse(p.plan_info);return x&&typeof x==='object'?x:null;}catch(e){return null;}
+}
+function _planPickNow(){var nm=document.getElementById('f_planName');return _planPick&&nm&&_rlo(nm.value)===_rlo(_planPick.info.name)?_planPick:null;}
+function _planInfoLine(info,id){
+  if(!info)return '';
+  return [escHtml((info.source==='own'?'Off-market plan':'healthcare.gov plan')+(info.year?' for '+info.year:'')+(info.silver?', Silver '+info.silver:'')+(id?', ID '+id:''))].concat(_planLinks(info)||[]).join(' ');
+}
+function _showPlanPick(){
+  var el=document.getElementById('planPicked');if(!el)return;
+  var p=_planPickNow();el.innerHTML=p?_planInfoLine(p.info,p.id):'';
+}
+function pickPlan(p,silver){
+  var x=silver&&p.variants&&p.variants[silver]||{ded:p.deductible,moop:p.moop};
+  var set=function(id,v){var el=document.getElementById(id);if(el&&v!=null&&v!=='')el.value=v;};
+  set('f_planName',p.plan_name);set('f_planCarrier',p.carrier);set('f_type',p.plan_type);set('f_level',p.metal_level);
+  set('f_deductible',_moneyText(x.ded));set('f_comoop',_moneyText(x.moop));
+  if(p.source==='gov')set('f_planType','ACA/Marketplace');
+  _planPick={id:p.gov_plan_id||'',info:{name:p.plan_name,year:p.plan_year,source:p.source,silver:silver||'',benefits_url:p.benefits_url||'',brochure_url:p.brochure_url||'',formulary_url:p.formulary_url||'',network_url:p.network_url||''}};
+  markFormDirty();_showPlanPick();showAppointmentNote();
+}
+var _planFindTimer=null,_planFindSeq=0;
+function _hidePlanList(){_planFindSeq++;clearTimeout(_planFindTimer);var l=document.getElementById('planNameACList');if(l)l.style.display='none';}
+function _planListRow(list,html,pick){
+  var d=document.createElement('div');d.innerHTML=html;
+  d.onmousedown=function(e){if(e&&e.preventDefault)e.preventDefault();pick();};
+  list.appendChild(d);
+}
+// Silver plans come in four versions with their own amounts, so picking one asks which.
+function _askSilver(list,p){
+  list.innerHTML='<div class="pl-ask">Which version of '+escHtml(p.plan_name)+'?</div>';
+  _SILVER.forEach(function(s){
+    var x=s[0]?p.variants[s[0]]:{ded:p.deductible,moop:p.moop};if(!x)return;
+    _planListRow(list,'<b>'+(s[0]?'Silver '+s[1]:'Regular Silver')+'</b><small>Deductible '+(_money0(x.ded)||'?')+', MOOP '+(_money0(x.moop)||'?')+'</small>',function(){pickPlan(p,s[0]);_hidePlanList();});
+  });
+}
+function _drawPlanFinds(list,own,found){
+  list.innerHTML='';
+  var gov={};found.forEach(function(p){gov[_rlo(p.plan_name)]=1;});
+  found.forEach(function(p){
+    _planListRow(list,'<b>'+escHtml(p.plan_name)+'</b><small>'+escHtml([p.carrier,_planFacts(p),p.source==='own'?'Off-market':'',p.deductible!=null?'deductible '+_money0(p.deductible):''].filter(Boolean).join(', '))+'</small>',
+      function(){if(p.variants)_askSilver(list,p);else{pickPlan(p);_hidePlanList();}});
+  });
+  own.filter(function(n){return !gov[_rlo(n)];}).forEach(function(n){
+    _planListRow(list,'<b>'+escHtml(n)+'</b>'+(found.length?'<small>On another client</small>':''),function(){document.getElementById('f_planName').value=n;_hidePlanList();markFormDirty();planCarrierMemory();_showPlanPick();});
+  });
+  list.style.display=list.children.length?'block':'none';
 }
 
 // CUSTOM REPORT BUILDER
@@ -6598,7 +6890,7 @@ function _advCriteria(){
 function populateAdvSearchCarriers(){
   var sel=document.getElementById('as_carrier');if(!sel)return;
   sel.innerHTML='<option value="">All</option>';
-  carriers.forEach(function(c){var o=document.createElement('option');o.value=c.name;o.textContent=c.name;sel.appendChild(o);});
+  (carriers||[]).forEach(function(c){var o=document.createElement('option');o.value=c.name;o.textContent=c.name;sel.appendChild(o);});
 }
 // DOBs are stored as YYYY-MM-DD, older ones as MM/DD/YYYY.
 function dobParts(s){
@@ -7614,4 +7906,4 @@ function addRenewalSetting(){var v=document.getElementById('newRenewalInput').va
 function removeRenewalSetting(i){var v=_settingsRenewals[i];showConfirm('Remove this renewal option?',function(){if(!_removeByValue(_settingsRenewals,v))return;saveSettings();renderSettings();},{title:'Remove',okText:'Remove'});}
 
 purgeLegacyAuditLog();
-try{initMSAL();loadCarriers();loadSettingsExtras();applySettingsToDropdowns();}catch(e){console.log('MSAL error:',e);showAuthScreen();}
+try{initMSAL();loadSettingsExtras();applySettingsToDropdowns();}catch(e){console.log('MSAL error:',e);showAuthScreen();}

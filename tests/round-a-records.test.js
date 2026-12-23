@@ -61,7 +61,7 @@ test('reports: a client on records with no plans has none; only an older server 
   const dentalOnly = { plans: [{ line: 'Dental', carrier: 'Zz DentalCo', removed_at: '' }] };
   w.eval('clients=' + JSON.stringify([Object.assign({ f_status: 'Active' }, dentalOnly)]) + ';');
   w.eval('clients[0]._id=1;clientStatus=function(){return "Active";}');
-  assert.strictEqual(w.carrierPolicyCount('Zz DentalCo'), 1, 'an other-line plan counts for its carrier');
+  assert.strictEqual(w.runReportSpec({ template: 'active', carrier: 'Zz DentalCo' }).rows.length, 1, 'an other-line plan counts for its carrier');
 });
 
 test('opening the list notices the header', async () => {

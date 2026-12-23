@@ -323,8 +323,8 @@
             <div class="form-section-title plan-title">Health Insurance Plan <button type="button" class="link-btn" onclick="openPlanPasteModal()">Paste plan summary</button></div>
             <div class="fg" style="grid-template-columns:0.9fr 0.9fr 1.3fr 0.7fr 0.7fr 0.7fr;gap:8px;margin-bottom:8px;">
               <div class="field"><label>Plan Type</label><select id="f_planType"><option value="">Select</option><option>ACA/Marketplace</option><option>Medicare</option><option>Medicaid</option><option>Short Term</option><option>Ancillary</option></select></div>
-              <div class="field autocomplete-wrap"><label>Carrier</label><input id="f_planCarrier" autocomplete="off" placeholder="Start typing..." oninput="carrierAC(this)" onblur="setTimeout(function(){var l=document.getElementById('carrierACList');if(l)l.style.display='none';},200)"><div class="autocomplete-list" id="carrierACList"></div></div>
-              <div class="field autocomplete-wrap"><label>Plan Name</label><input id="f_planName" autocomplete="off" placeholder="Type or paste..." oninput="planNameAC(this,event)" onchange="planNameDone(this)" onblur="setTimeout(function(){var l=document.getElementById('planNameACList');if(l)l.style.display='none';},200)"><div class="autocomplete-list" id="planNameACList"></div></div>
+              <div class="field autocomplete-wrap"><label>Carrier</label><input id="f_planCarrier" autocomplete="off" placeholder="Start typing..." oninput="carrierAC(this)" onblur="setTimeout(function(){var l=document.getElementById('carrierACList');if(l)l.style.display='none';showAppointmentNote();},200)"><div class="autocomplete-list" id="carrierACList"></div></div>
+              <div class="field autocomplete-wrap"><label>Plan Name</label><input id="f_planName" autocomplete="off" placeholder="Type or paste..." oninput="planNameAC(this,event)" onchange="planNameDone(this)" onblur="setTimeout(function(){_hidePlanList();},200)"><div class="autocomplete-list" id="planNameACList"></div></div>
               <div class="field"><label>Network</label><select id="f_type"><option></option><option>PPO</option><option>HMO</option><option>EPO</option><option>POS</option><option>MAPD</option><option>Med Supp</option><option>PDP</option></select></div>
               <div class="field"><label>Level</label><select id="f_level"><option></option><option>Bronze</option><option>Silver</option><option>Gold</option><option>Platinum</option><option>Catastrophic</option></select></div>
               <div class="field"><label>Deductible</label><input id="f_deductible" oninput="fmtMoney(this)" onblur="fmtMoneyBlur(this)"></div>
@@ -337,6 +337,8 @@
               <div class="field"><label>Health Pay Date</label><input type="date" id="f_healthPayDate"></div>
               <div class="field"><label>Health Effective</label><input type="date" id="f_healthEffective"></div>
             </div>
+            <div id="appointmentNote" class="appt-note" role="status"></div>
+            <div id="planPicked" class="plan-picked"></div>
             <div id="healthPlanRec" class="plan-rec-line"></div>
             <label class="tick"><input type="checkbox" id="f_hasMedicare" onchange="toggleMedicare()"> Medicare</label>
             <div id="medicareFields" style="display:none;margin-bottom:8px;">
@@ -686,39 +688,42 @@
 
     <!-- CARRIERS VIEW -->
     <div id="viewCarriers" class="view-panel" style="display:none;">
-      <div class="topbar">
+      <div class="topbar" id="carrierListBar">
         <h2>Carriers</h2>
-        <button class="btn btn-blue" onclick="addCarrier()">+ Add Carrier</button>
+        <button class="btn btn-blue" onclick="addCarrier()">Add a carrier</button>
       </div>
-      <div class="cd-wrap">
-        <div class="cd-tools">
-          <input id="carrierSearch" placeholder="Search carriers, contacts, states, notes, plans…" oninput="renderCarriers()">
-          <label class="cd-check"><input type="checkbox" id="carrierShowInactive" onchange="renderCarriers()"> Show inactive</label>
+      <div class="cr-wrap" id="carrierListWrap">
+        <div class="cr-tools">
+          <input id="carrierSearch" placeholder="Find a carrier, contact or state" aria-label="Find a carrier">
+          <label class="cr-check" id="carrierShowHiddenWrap" style="display:none;"><input type="checkbox" id="carrierShowHidden"> Show hidden</label>
         </div>
+        <div id="carrierLoose"></div>
         <div id="carrierList"></div>
-        <p class="cd-hint">Active policies counts Active clients with a current plan from that carrier. Portal logins are never stored here.</p>
       </div>
+      <div id="carrierPage" style="display:none;"></div>
     </div>
 
     <div id="carrierModal" class="modal-backdrop" style="display:none;">
-      <div class="modal-card cd-modal">
-        <div class="modal-title" id="carrierModalTitle">Carrier</div>
-        <div class="cd-grid">
-          <label>Carrier name<input id="cm_name"></label>
-          <label>Broker support contact<input id="cm_contact"></label>
-          <label>Phone<input id="cm_phone"></label>
-          <label>Email<input id="cm_email" type="email"></label>
-          <label class="cd-wide">Portal link (https://…)<input id="cm_portal" placeholder="https://"></label>
-          <label>States (e.g. MI, OH)<input id="cm_states"></label>
-          <label class="cd-check"><input type="checkbox" id="cm_active"> Active</label>
-          <label class="cd-wide">Known plans (one per line)<textarea id="cm_plans" rows="4"></textarea></label>
-          <label class="cd-wide">Notes<textarea id="cm_notes" rows="2"></textarea></label>
-        </div>
-        <div id="cm_error" class="cd-error"></div>
+      <div class="modal-card cf" role="dialog" aria-modal="true" aria-labelledby="carrierModalTitle">
+        <div class="modal-title" id="carrierModalTitle"></div>
+        <div id="cf_fields"></div>
+        <div id="cf_error" class="cf-error" role="alert"></div>
         <div class="modal-actions">
-          <button type="button" class="btn btn-red" id="cm_remove" onclick="removeCarrierFromModal()" style="margin-right:auto;">Remove</button>
-          <button type="button" class="btn" onclick="closeCarrierModal()">Cancel</button>
-          <button type="button" class="btn btn-blue" onclick="saveCarrierModal()">Save</button>
+          <button type="button" class="btn btn-red" id="cf_remove" onclick="removeCarForm()" style="margin-right:auto;">Remove</button>
+          <button type="button" class="btn" onclick="closeCarForm()">Cancel</button>
+          <button type="button" class="btn btn-blue" id="cf_save" onclick="saveCarForm()">Save</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="planInfoModal" class="modal-backdrop" style="display:none;">
+      <div class="modal-card cf cf-wide" role="dialog" aria-modal="true" aria-labelledby="planInfoTitle">
+        <div class="modal-title" id="planInfoTitle"></div>
+        <div id="planInfoBody"></div>
+        <div class="modal-actions">
+          <button type="button" class="btn" id="planInfoHide" onclick="hideShownPlan()" style="margin-right:auto;"></button>
+          <button type="button" class="btn" id="planInfoEdit" onclick="editShownPlan()">Change</button>
+          <button type="button" class="btn btn-blue" onclick="closePlanInfo()">Close</button>
         </div>
       </div>
     </div>
@@ -989,10 +994,6 @@
               <input id="newPlanTypeInput" placeholder="e.g. Group Health" style="padding:6px 10px;border:1px solid var(--border-strong);border-radius:4px;font-size:12px;width:220px;" onkeydown="if(event.key==='Enter')addPlanTypeSetting()">
               <button class="btn btn-blue" onclick="addPlanTypeSetting()">+ Add Plan Type</button>
             </div>
-          </div>
-          <div class="form-section">
-            <div class="form-section-title">Carriers</div>
-            <p style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">Carriers, broker contacts, portal links and known plans live on the <a href="#" onclick="showView('carriers');return false;">Carriers page</a>.</p>
           </div>
           <div class="form-section">
             <div class="form-section-title">Import clients</div>
