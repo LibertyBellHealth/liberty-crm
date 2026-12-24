@@ -992,10 +992,10 @@ button.task-text{cursor:pointer;}
 .partd-extras .plan-picked:not(:empty){margin-bottom:0;}
 .plan-picked a,.rv-plan-from a{margin-left:12px;}
 .rv-plan-from{grid-column:1 / -1;}
-#planNameACList{min-width:360px;max-width:min(520px,90vw);max-height:340px;overflow-y:auto;}
-#planNameACList b{display:block;font-weight:600;}
-#planNameACList small{display:block;font-size:12px;color:var(--text-muted);}
-#planNameACList .pl-ask{font-weight:600;cursor:default;background:var(--surface-alt);}
+:is(#planNameACList,[data-partd-list]){min-width:360px;max-width:min(520px,90vw);max-height:340px;overflow-y:auto;}
+:is(#planNameACList,[data-partd-list]) b{display:block;font-weight:600;}
+:is(#planNameACList,[data-partd-list]) small{display:block;font-size:12px;color:var(--text-muted);}
+:is(#planNameACList,[data-partd-list]) .pl-ask{font-weight:600;cursor:default;background:var(--surface-alt);}
 
 @media (max-width:720px){
   .cr-page{display:block;}
