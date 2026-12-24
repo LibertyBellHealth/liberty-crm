@@ -200,43 +200,42 @@
         <input id="searchInput" placeholder="Search name, household, phone, email or DOB" oninput="filterClients()">
         <select id="filterStatus" onchange="filterClients()">
           <option value="">All Statuses</option>
-          <option>Active</option><option>Pending</option><option>Inactive</option><option>Terminated</option>
-          <option>Lost</option><option>Cancelled</option><option>Deceased</option>
+          <option>Pending</option><option>Active</option><option>Terminated</option><option>Lost</option>
         </select>
         <select id="filterAgent" onchange="filterClients()">
           <option value="">All Agents</option>
           <option>Thomas Jaboro</option>
           <option>Paul Jaboro Jr.</option>
         </select>
-        <select id="filterPlan" onchange="filterClients()">
-          <option value="">All Plan Types</option>
-          <option>ACA/Marketplace</option><option>Medicare</option><option>Medicaid</option>
-          <option>Short Term</option><option>Ancillary</option>
-        </select>
-        <button type="button" class="btn" id="moreFiltersBtn" aria-expanded="false" aria-controls="moreFilters" onclick="toggleMoreFilters()">More filters</button>
-        <button class="btn" onclick="clearFilters()">Clear</button>
-        <details class="col-picker"><summary class="btn" onclick="renderClientColMenu()">Columns</summary><div id="clientColMenu" class="col-menu"></div></details>
-        <div id="moreFilters" class="more-filters" hidden>
-          <input id="searchSSN4" placeholder="Last 4 SSN" maxlength="4" oninput="filterClients()" style="width:90px;">
-          <select id="filterSpecial" onchange="filterClients()">
-          <option value="">All Clients</option>
-          <option value="turning65">Turning 65 This Year</option>
-          <option value="turning64">Turning 64 This Year</option>
-          <option value="turning26">Turning 26 This Year</option>
-        </select>
-          <select id="filterYear" onchange="filterClients()"><option value="">All plan years</option></select>
-          <select id="filterLeadSource" onchange="filterClients()">
-          <option value="">All Lead Sources</option>
-          <option>Next Gen</option>
-          <option>Datalot</option>
-          <option>Insurance Quotes</option>
-          <option>AWL</option>
-          <option>Smart Financial</option>
-          <option>Referral</option>
-          <option>Other</option>
-        </select>
+        <div class="filter-wrap">
+          <button type="button" class="btn filter-btn" id="moreFiltersBtn" aria-expanded="false" aria-controls="moreFilters" onclick="toggleFilterPanel('moreFilters')">Filters</button>
+          <div id="moreFilters" class="filter-panel" role="group" aria-label="Filters" hidden>
+            <div class="filter-grid">
+              <label class="rp-f"><span>Plan type</span><select id="filterPlan" onchange="filterClients()">
+                <option value="">Any</option>
+                <option>ACA/Marketplace</option><option>Medicare</option><option>Medicaid</option>
+                <option>Short Term</option><option>Ancillary</option>
+              </select></label>
+              <label class="rp-f"><span>Plan year</span><select id="filterYear" onchange="filterClients()"><option value="">Any</option></select></label>
+              <label class="rp-f"><span>Lead source</span><select id="filterLeadSource" onchange="filterClients()">
+                <option value="">Any</option>
+                <option>Next Gen</option><option>Datalot</option><option>Insurance Quotes</option><option>AWL</option>
+                <option>Smart Financial</option><option>Referral</option><option>Other</option>
+              </select></label>
+              <label class="rp-f"><span>Birthday this year</span><select id="filterSpecial" onchange="filterClients()">
+                <option value="">Any</option>
+                <option value="turning65">Turning 65</option>
+                <option value="turning64">Turning 64</option>
+                <option value="turning26">Turning 26</option>
+              </select></label>
+              <label class="rp-f"><span>Last 4 of SSN</span><input id="searchSSN4" maxlength="4" inputmode="numeric" autocomplete="off" oninput="filterClients()"></label>
+            </div>
+            <div class="filter-foot"><button type="button" class="btn" onclick="clearFilters()">Clear all</button><button type="button" class="btn btn-blue" onclick="closeFilterPanels()">Done</button></div>
+          </div>
         </div>
+        <details class="col-picker"><summary class="btn" onclick="renderClientColMenu()">Columns</summary><div id="clientColMenu" class="col-menu"></div></details>
       </div>
+      <div id="clientChips" class="filter-chips" hidden></div>
       <div class="client-list">
         <table class="client-table entity-table" id="clientTable">
           <thead><tr>
@@ -316,7 +315,6 @@
         <h2 id="formTitle">New Health Application</h2>
         <button class="btn btn-blue" onclick="saveClient()">Save Client</button>
         <button class="btn" onclick="cancelEdit()">Cancel</button>
-        <button class="btn btn-red" id="deleteBtn" onclick="deleteClient()" style="display:none;">Delete</button>
       </div>
       <div class="form-wrap">
         <div class="form-card">
@@ -597,13 +595,10 @@
             <div class="fg" style="grid-template-columns:1fr 1fr 1fr;gap:10px;">
               <div class="field"><label>Status</label>
                 <select id="f_status">
-                  <option value="Active">Active</option>
-                  <option value="Pending">Pending</option>
-                  <option value="Inactive">Inactive</option>
-                  <option value="Terminated">Terminated</option>
-                  <option value="Lost">Lost</option>
-                  <option value="Cancelled">Cancelled</option>
-                  <option value="Deceased">Deceased</option>
+                  <option value="Pending">Pending: working on it, not covered yet</option>
+                  <option value="Active">Active: has coverage with me</option>
+                  <option value="Terminated">Terminated: cancelled with me</option>
+                  <option value="Lost">Lost: cancelled, but not with me</option>
                 </select>
               </div>
               <div class="field" id="appStateField" style="display:none;"><label>Application</label>
@@ -623,7 +618,6 @@
           <div class="form-actions">
             <button class="btn btn-blue" onclick="saveClient()">Save Client</button>
             <button class="btn" onclick="showView('clients')">Cancel</button>
-            <button class="btn btn-red" id="deleteBtn2" onclick="deleteClient()" style="display:none;">Delete Client</button>
           </div>
         </div>
       </div>
@@ -671,14 +665,13 @@
           <button class="btn" data-saved-ctl onclick="deleteSavedReport()">Delete</button>
           <button class="btn btn-blue" data-saved-ctl onclick="saveCurrentReport()">Save current report</button>
           <span class="rp-spacer"></span>
-          <a href="#" class="rp-adv" onclick="showView('advSearch');return false;">Detailed search (gender, tobacco, medications…)</a>
+          <button type="button" class="btn" title="Search by gender, tobacco, medications and more" onclick="showView('advSearch')">Detailed search</button>
         </div>
-        <div class="rp-filters" id="reportFilters"></div>
+        <div id="reportFilters"></div>
         <div class="rp-result">
           <div class="rp-result-head">
             <h3 id="reportTitle"></h3>
             <div class="rp-actions">
-              <button class="btn" onclick="clearReport()">Clear</button>
               <details class="col-picker"><summary class="btn">Columns</summary><div id="reportColMenu" class="col-menu"></div></details>
               <button class="btn" onclick="exportReportExcel()">Export to Excel</button>
             </div>

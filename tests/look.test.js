@@ -39,21 +39,39 @@ test('every dashboard group has a place in a section', () => {
   assert.deepStrictEqual(placed, keys);
 });
 
-test('More filters opens, and says how many hidden filters are on', () => {
-  const w = loadApp().window;
-  const d = w.document;
-  d.body.insertAdjacentHTML('beforeend', '<button id="moreFiltersBtn"></button><div id="moreFilters" hidden></div>');
-  if (!d.getElementById('filterYear')) d.body.insertAdjacentHTML('beforeend', '<input id="filterYear">');
-  if (!d.getElementById('searchSSN4')) d.body.insertAdjacentHTML('beforeend', '<input id="searchSSN4">');
-  w.eval('toggleMoreFilters()');
-  assert.strictEqual(d.getElementById('moreFilters').hidden, false);
-  assert.strictEqual(d.getElementById('moreFiltersBtn').getAttribute('aria-expanded'), 'true');
-  d.getElementById('searchSSN4').value = '1234';
-  w.eval('_markMoreFilters()');
-  assert.strictEqual(d.getElementById('moreFiltersBtn').textContent, 'More filters (1)');
-  d.getElementById('searchSSN4').value = '';
-  w.eval('_markMoreFilters()');
-  assert.strictEqual(d.getElementById('moreFiltersBtn').textContent, 'More filters');
+test('Clients and Reports share one Filters button, panel and tags', () => {
+  const w = loadApp().window; const d = w.document;
+  const { JSDOM } = require('jsdom'); const real = new JSDOM(read('index.html')).window.document;
+  ['clientChips', 'moreFilters', 'moreFiltersBtn', 'searchSSN4', 'filterPlan', 'filterYear', 'filterSpecial', 'filterLeadSource', 'filterStatus', 'filterAgent', 'searchInput', 'reportFilters'].forEach((id) => { let o; while ((o = d.getElementById(id))) o.remove(); });
+  d.body.append(d.importNode(real.querySelector('#viewClients .search-bar'), true), d.importNode(real.getElementById('clientChips'), true));
+  d.body.insertAdjacentHTML('beforeend', '<div id="reportFilters"></div>');
+  w.eval('clients=[];filterClients=_markMoreFilters;runReportScreen=_markReportFilters;_reportSpec=null');
+  const btn = d.getElementById('moreFiltersBtn'), panel = d.getElementById('moreFilters'), chips = d.getElementById('clientChips');
+  w._markMoreFilters();
+  assert.strictEqual(btn.textContent, 'Filters'); assert.ok(chips.hidden);
+  w.toggleFilterPanel('moreFilters');
+  assert.strictEqual(panel.hidden, false); assert.strictEqual(btn.getAttribute('aria-expanded'), 'true');
+  d.getElementById('searchSSN4').click(); assert.strictEqual(panel.hidden, false, 'a click inside keeps it open');
+  d.body.click(); assert.strictEqual(panel.hidden, true); assert.strictEqual(btn.getAttribute('aria-expanded'), 'false');
+  d.getElementById('searchSSN4').value = '1234'; d.getElementById('filterSpecial').value = 'turning65'; w._markMoreFilters();
+  assert.strictEqual(btn.textContent, 'Filters2');
+  assert.deepStrictEqual(Array.from(chips.querySelectorAll('.fchip'), (c) => c.textContent), ['Turning 65', 'SSN ends in 1234']);
+  chips.querySelector('[data-chip="searchSSN4"]').click();
+  assert.strictEqual(d.getElementById('searchSSN4').value, ''); assert.strictEqual(chips.querySelectorAll('.fchip').length, 1);
+  w.renderReportCards();
+  const tags = () => Array.from(d.querySelectorAll('#reportChips .fchip'), (c) => c.textContent);
+  assert.deepStrictEqual(tags(), []); assert.ok(d.getElementById('reportFilterPanel').hidden);
+  w.toggleFilterPanel('reportFilterPanel');
+  w.setReportFilter('from', '2027-01-01'); w.setReportFilter('scope', 'history'); w.setReportFilter('zip', '48');
+  assert.strictEqual(tags().length, 3);
+  w.renderReportCards();
+  assert.ok(!d.getElementById('reportFilterPanel').hidden, 'a refresh leaves it open');
+  assert.strictEqual(tags()[0], 'Include past plans');
+  d.querySelector('#reportChips [data-chip="scope"]').click();
+  assert.strictEqual(w.eval('_reportSpec.scope'), 'current'); assert.deepStrictEqual(tags(), ['Effective from 01/01/2027', 'ZIP: 48']);
+  const fields = Array.from(d.querySelectorAll('#reportFilters [data-rp]'), (e) => e.getAttribute('data-rp')).sort();
+  assert.deepStrictEqual(fields, Array.from(w._REPORT_FIELDS).filter((k) => k !== 'application' || w._appTrackSupported).sort(), 'no filter was lost');
+  w.eval('_reportSpec=null');
 });
 
 test('every filter the code reads is still on the clients page', () => {

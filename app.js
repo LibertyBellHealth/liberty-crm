@@ -1054,8 +1054,6 @@ function startNewApp(){
   // Shows who each plan covers from the start, so it is decided before the first save.
   try{_attachRecords({health:null,others:[],past:[],members:[],isNew:true});}catch(e){}
   document.getElementById('formTitle').textContent='New Health Application';
-  document.getElementById('deleteBtn').style.display='none';
-  document.getElementById('deleteBtn2').style.display='none';
   showView('form_edit');
 }
 function fmtToday(){var d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
@@ -1454,18 +1452,45 @@ function filterClients(){
   _clientPage=1;
   renderClientTable(filtered);
 }
-// The less-used filters sit behind one button, which says how many of them are on.
-var _MORE_FILTERS=['searchSSN4','filterSpecial','filterYear','filterLeadSource'];
+// Filters, the same on Clients and Reports: one button with a count, a panel under it, and a tag for each
+// filter that is on. A tag's x takes that one off.
+var SVG_FILTER='<svg viewBox="0 0 24 24"><polygon points="22 3 2 3 10 12.5 10 19 14 21 14 12.5"/></svg>';
+function toggleFilterPanel(id){
+  var p=document.getElementById(id),open=p&&p.hidden;closeFilterPanels();
+  if(!open)return;
+  p.hidden=false;p.parentNode.querySelector('.filter-btn').setAttribute('aria-expanded','true');
+}
+function closeFilterPanels(){
+  document.querySelectorAll('.filter-panel:not([hidden])').forEach(function(p){p.hidden=true;p.parentNode.querySelector('.filter-btn').setAttribute('aria-expanded','false');});
+}
+document.addEventListener('click',function(e){
+  var x=e.target.closest&&e.target.closest('[data-chip]');
+  if(x){(x.closest('#clientChips')?clearClientFilter:clearReportFilter)(x.getAttribute('data-chip'));return;}
+  if(!e.target.closest||!e.target.closest('.filter-wrap'))closeFilterPanels();
+});
+document.addEventListener('keydown',function(e){
+  if(e.key!=='Escape')return;
+  var p=document.querySelector('.filter-panel:not([hidden])');if(!p)return;
+  closeFilterPanels();p.parentNode.querySelector('.filter-btn').focus();
+});
+// chips: [key, words]. any: something else is on too, so Clear all still has a job.
+function showFilterChips(btnId,hostId,chips,any,clearAll){
+  var b=document.getElementById(btnId),host=document.getElementById(hostId);
+  if(b){b.innerHTML=SVG_FILTER+'Filters'+(chips.length?'<span class="filter-n">'+chips.length+'</span>':'');b.classList.toggle('on',chips.length>0);}
+  if(!host)return;
+  host.hidden=!chips.length&&!any;
+  host.innerHTML=chips.map(function(c){
+    return '<span class="fchip">'+escHtml(c[1])+'<button type="button" data-chip="'+escHtml(c[0])+'" aria-label="Remove '+escHtml(c[1])+'" title="Remove">'+SVG_X+'</button></span>';
+  }).join('')+'<button type="button" class="link-btn" onclick="'+clearAll+'()">Clear all</button>';
+}
+function _pickedText(el){var o=el&&el.options&&el.options[el.selectedIndex];return o?o.textContent:(el?el.value:'');}
+var _MORE_FILTERS=[['filterPlan','Plan type: '],['filterYear',''],['filterLeadSource','Lead source: '],['filterSpecial',''],['searchSSN4','SSN ends in ']];
 function _markMoreFilters(){
-  var b=document.getElementById('moreFiltersBtn');if(!b)return;
-  var n=_MORE_FILTERS.filter(function(id){return (document.getElementById(id)||{}).value;}).length;
-  b.textContent='More filters'+(n?' ('+n+')':'');b.classList.toggle('on',n>0);
+  var val=function(id){return (document.getElementById(id)||{}).value;};
+  showFilterChips('moreFiltersBtn','clientChips',_MORE_FILTERS.filter(function(f){return val(f[0]);}).map(function(f){return [f[0],f[1]+_pickedText(document.getElementById(f[0]))];}),
+    !!(val('searchInput')||val('filterStatus')),'clearFilters');
 }
-function toggleMoreFilters(){
-  var box=document.getElementById('moreFilters');if(!box)return;
-  box.hidden=!box.hidden;
-  document.getElementById('moreFiltersBtn').setAttribute('aria-expanded',String(!box.hidden));
-}
+function clearClientFilter(id){var el=document.getElementById(id);if(el)el.value='';filterClients();}
 function searchEveryone(){document.getElementById('filterAgent').value='';filterClients();}
 function clearFilters(){
   document.getElementById('searchInput').value='';document.getElementById('searchSSN4').value='';
@@ -1552,9 +1577,12 @@ function clearForm(){
 var _STATUS_PREFIX=/^\[STATUS:([^\]]+)\]\n?/i;
 function _referredByOf(ls){var m=String(ls||'').match(/^referral\s*:\s*(.+)$/i);return m?m[1].trim():'';}
 function clientNotesText(c){return String((c&&c.f_notes)||'').replace(_STATUS_PREFIX,'');}
+var CLIENT_STATUSES=[['Pending','Working on it, not covered yet'],['Active','Has coverage with me'],
+  ['Terminated','Cancelled with me'],['Lost','Cancelled, but not with me']];
+var _OLD_STATUSES=/^(inactive|cancell?ed|deceased)$/i;   // off the list since 2026-12: all read as Terminated
 function clientStatus(c){
-  var m=String((c&&c.f_notes)||'').match(_STATUS_PREFIX);
-  return m?m[1].trim():'Active'; // records predating the marker are Active
+  var m=String((c&&c.f_notes)||'').match(_STATUS_PREFIX),s=m?m[1].trim():'Active'; // records predating the marker are Active
+  return _OLD_STATUSES.test(s)?'Terminated':s;
 }
 function getFormData(){
   var data={};
@@ -1797,8 +1825,6 @@ function _openClient(id,opts){
       toast('Could not load the full record. Sensitive fields are hidden — saving is disabled until you reload.','error');
     });
   document.getElementById('formTitle').textContent=(c.f_firstName||'')+' '+(c.f_lastName||'');
-  document.getElementById('deleteBtn').style.display='inline-block';
-  document.getElementById('deleteBtn2').style.display='inline-block';
   showView('form_edit');
   // Inject document upload section
   var formCard=document.querySelector('#viewForm .form-card');
@@ -1854,7 +1880,7 @@ function _renewState(c,today){
 }
 function _renewChoices(){var y=_renewYear();return [['todo','Still to renew for '+y],['done','On a '+y+' plan']];}
 function _fillYearFilters(){
-  [['filterYear','All plan years'],['as_planYear','All']].forEach(function(x){
+  [['filterYear','Any'],['as_planYear','All']].forEach(function(x){
     var el=document.getElementById(x[0]);if(!el||el.tagName!=='SELECT')return;
     var was=el.value;el.innerHTML=_reportOptions(_renewChoices(),x[1],was);
   });
@@ -3198,13 +3224,17 @@ function renderRecordView(row){
   var age=ageFromDob(c.f_dob);
   var head='<div class="rv-head">'+
     '<div class="rv-title"><h2>'+escHtml(name)+'</h2>'+
-      '<span class="rv-status rv-status-'+escHtml(status.toLowerCase())+'">'+escHtml(status)+'</span>'+
+      '<span class="kebab-wrap"><button type="button" class="rv-status rv-status-'+escHtml(status.toLowerCase())+'" aria-haspopup="true" aria-expanded="false" title="Change status" onclick="toggleKebab(event,\'rvStatusMenu\')">'+escHtml(status)+'</button>'+
+        '<div class="kebab-menu rv-status-menu" id="rvStatusMenu">'+CLIENT_STATUSES.map(function(s){
+          return '<button type="button" data-set-status="'+s[0]+'"'+(s[0]===status?' aria-current="true"':'')+'><b>'+s[0]+'</b><small>'+s[1]+'</small></button>';}).join('')+'</div></span>'+
       (_appTrackSupported&&APP_STATES[c.f_appState]?'<span class="rv-app rv-app-'+escHtml(c.f_appState)+'">Application: '+escHtml(APP_STATES[c.f_appState])+(c.f_appPdfAt?' · PDF attached':'')+'</span>':'')+
       (_appTrackSupported&&c.f_appState==='needs_completion'&&!_needsInfo(row,c).length?'<button type="button" class="link-btn" data-app-complete>Mark complete</button>':'')+
       '<span class="rv-sub">'+[age!=null?('Age '+age):'',_rvText(c.f_phone),_rvText(c.f_agent)?('Agent: '+c.f_agent):''].filter(Boolean).map(escHtml).join(' · ')+'</span></div>'+
     '<div class="rv-actions"><button class="btn btn-blue" onclick="editRecord()">Edit application</button>'+
       '<button class="btn" onclick="printRecord()" title="Prints without SSNs or bank and card details">Print / Save PDF</button>'+
-      '<button class="btn" onclick="showView(\'clients\')">Back to clients</button></div>'+
+      '<button class="btn" onclick="showView(\'clients\')">Back to clients</button>'+
+      '<div class="kebab-wrap"><button class="btn kebab-btn" aria-label="More actions" title="More actions" aria-expanded="false" onclick="toggleKebab(event,\'rvMoreMenu\')">&#8942;</button>'+
+        '<div class="kebab-menu" id="rvMoreMenu"><button type="button" onclick="closeKebab();deleteClient()">Delete client</button></div></div></div>'+
     '<nav class="rv-jump">'+RV_SECTIONS.map(function(s){return '<a href="#" data-jump="'+s[0]+'">'+escHtml(s[1])+'</a>';}).join('')+'</nav>'+
     _rvNeedsHtml(row,c)+
   '</div>';
@@ -3392,6 +3422,8 @@ document.addEventListener('click',function(e){
   if(s){e.preventDefault();copySecurely(s);return;}
   var ac=e.target.closest('[data-app-complete]');
   if(ac){markAppComplete(ac);return;}
+  var ss=e.target.closest('[data-set-status]');
+  if(ss){setClientStatus(ss);return;}
   var oc=e.target.closest('[data-open-client]');
   if(oc){e.preventDefault();editClient(oc.getAttribute('data-open-client'));return;}
   var v=e.target.closest('.rv-val');
@@ -3402,16 +3434,23 @@ document.addEventListener('click',function(e){
 });
 function _rvFlash(el){el.classList.add('rv-copied');setTimeout(function(){el.classList.remove('rv-copied');},900);}
 // Only this one field is sent, with the version on screen, so nothing else on the client can change.
-function markAppComplete(btn){
+function _saveOneField(btn,field,value,done){
   var ref=recordRef(),version=_versionOnScreen();
   if(!ref.id||!version){toast('Reopen this client, then try again.','info');return Promise.resolve();}
   btn.disabled=true;
-  return fetch(API_BASE+'/health-clients',{method:'POST',headers:apiHeaders(),body:JSON.stringify({id:ref.id,expected_version:version,app_state:'complete'})})
+  return fetch(API_BASE+'/health-clients',{method:'POST',headers:apiHeaders(),body:JSON.stringify(Object.assign({id:ref.id,expected_version:version},_one(field,value)))})
     .then(_apiOk).then(function(){
-      toast('Application marked complete','success');
+      toast(done,'success');
       loadClients();
       if(stillOnRef(ref))openRecordView(ref.id);
     }).catch(function(e){btn.disabled=false;toast((e&&e.message)||'Not saved. Try again.','error',8000);});
+}
+function _one(k,v){var o={};o[k]=v;return o;}
+function markAppComplete(btn){return _saveOneField(btn,'app_state','complete','Application marked complete');}
+function setClientStatus(btn){
+  var to=btn.getAttribute('data-set-status');closeKebab();
+  if(btn.getAttribute('aria-current'))return Promise.resolve();
+  return _saveOneField(btn,'status',to,'Status changed to '+to);
 }
 var RV_FIELD_NAMES={ssn:'SSN',member_ssn:'SSN',card_number:'card number',card_exp:'card expiry',routing:'routing number',account_num:'account number',mothers_maiden:"mother's maiden name"};
 function _versionOnScreen(){
@@ -3768,9 +3807,9 @@ function deleteClient(){
   var c=clients.find(function(x){return String(x._id)===String(id);});
   var name=c?((c.f_firstName||'')+' '+(c.f_lastName||'')).trim():'this client';
   // The version on screen now, before the dialog: anything saved since makes the delete a 409.
-  var ver=_rowVersion||(c&&c.f_rowVersion);
+  var ver=_versionOnScreen()||(c&&c.f_rowVersion);
   // Only a server with Round B keeps deleted clients; the older one still removes them for good.
-  var msg=_serverRecords?'Delete '+(name||'this client')+'?\n\nThey leave every list and report. An agent can restore them: on the Clients page, open the three dots and pick Deleted clients.'
+  var msg=_serverRecords?'Delete '+(name||'this client')+'?\n\nIf this client just left, change their status instead. Delete is for duplicates and mistakes.\n\nYou can restore them: on the Clients page, open the three dots and pick Deleted clients.'
     :'Delete '+(name||'this client')+'? This cannot be undone.';
   showConfirm(msg,function(){
     // The name was resolved above, while the record still exists; logged only once the delete succeeds.
@@ -3782,7 +3821,9 @@ function deleteClient(){
       // Previously uncaught: a failed delete still navigated away as if it had worked.
       toast('Could not delete: '+(e&&e.message||e),'error');
     });
-  },{title:'Delete Client',okText:'Delete'});
+  },{title:'Delete Client',okText:'Delete',extraText:document.getElementById('rvStatusMenu')?'Change status':'',extraClass:'btn-blue',
+    // After this click finishes, which would close the menu again.
+    onExtra:function(){setTimeout(function(){var m=document.getElementById('rvStatusMenu');if(m&&!m.classList.contains('open'))toggleKebab({stopPropagation:function(){}},'rvStatusMenu');},0);}});
 }
 
 // One leading minus (an income loss) and one decimal point; anything else is typed out.
@@ -4722,7 +4763,7 @@ function bulkDelete(){
   // Names and versions as they were when Delete was clicked: a list refresh while the dialog is open must
   // not hand over a newer version, or a record someone just changed would be deleted anyway.
   var names={},versions={};ids.forEach(function(id){var c=clients.find(function(x){return String(x._id)===String(id);});names[id]=_auditName(c);versions[id]=c&&c.f_rowVersion;});
-  showConfirm('Delete '+ids.length+' client'+(ids.length===1?'':'s')+'? This cannot be undone.',function(){
+  showConfirm('Delete '+ids.length+' client'+(ids.length===1?'':'s')+'?'+(_serverRecords?'\n\nIf they just left, change their status instead. Delete is for duplicates and mistakes.\n\nYou can restore them later: open the three dots and pick Deleted clients.':' This cannot be undone.'),function(){
     Promise.allSettled(ids.map(function(id){return deleteClientAPI(id,versions[id]);})).then(function(results){
       var done=0,failed=0;
       results.forEach(function(r,i){
@@ -4927,42 +4968,60 @@ function renderReportCards(){
   var f=_reportSpec||(_reportSpec=reportSpecDefaults());
   var ch=_reportChoices();
   var sel=function(id,label,opts){return '<label class="rp-f"><span>'+label+'</span><select data-rp="'+id+'">'+opts+'</select></label>';};
-  var inp=function(id,label,type,ph){return '<label class="rp-f"><span>'+label+'</span><input data-rp="'+id+'" type="'+(type||'text')+'" value="'+escHtml(f[id]||'')+'"'+(ph?' placeholder="'+escHtml(ph)+'"':'')+'></label>';};
+  var inp=function(id,label,type){return '<label class="rp-f"><span>'+label+'</span><input data-rp="'+id+'" type="'+(type||'text')+'" value="'+escHtml(f[id]||'')+'"></label>';};
+  var top=function(id,label,opts){return '<select data-rp="'+id+'" aria-label="'+label+'">'+opts+'</select>';};
+  var group=function(name,fields){return '<h4>'+name+'</h4><div class="filter-grid">'+fields.join('')+'</div>';};
+  var was=document.getElementById('reportFilterPanel'),open=!!was&&!was.hidden;
   host.innerHTML=
-    '<div class="rp-row">'+sel('template','Report',_reportOptions(REPORT_TEMPLATES,null,f.template))+
-      sel('agent','Agent',_reportOptions(ch.agents.concat([['-','Not assigned']]),'All agents',f.agent))+
-      sel('planType','Plan type',_reportOptions(ch.planTypes,'Any',f.planType))+
-      sel('carrier','Carrier',_reportOptions(ch.carriers,'Any',f.carrier))+
-      sel('state','State',_reportOptions(ch.states,'Any',f.state))+
-      inp('name','Client or household member','text','Name contains')+'</div>'+
-    '<details class="rp-more"'+(_reportMoreOpen()?' open':'')+'><summary>More filters</summary><div class="rp-row">'+
-      inp('planName','Plan name contains')+
-      sel('policyStatus','Plan status',_reportOptions([['Current','Current'],['Removed','Removed (past plans)'],['None','No plan recorded']],'Any',f.policyStatus))+
-      sel('scope','Which plans',_reportOptions([['current','Current plans'],['history','Include past plans']],null,f.scope))+
-      sel('dateType','Date',_reportOptions([['effective','Effective date'],['end','Removed date']],null,f.dateType))+
-      inp('from','From','date')+inp('to','To','date')+
-      sel('language','Preferred language',_reportOptions([['-','Not specified']].concat(ch.languages),'Any',f.language))+
-      inp('county','County contains')+inp('zip','ZIP starts with')+
-      inp('minAge','Any member age from','number')+inp('maxAge','to','number')+
-      sel('renewed','Plan year',_reportOptions(_renewChoices(),'Any',f.renewed))+
-      sel('leadSource','Lead source',_reportOptions(ch.leadSources,'Any',f.leadSource))+
-      inp('referrer','Lead source / referrer contains')+
-      (_appTrackSupported?sel('application','Application',_reportOptions([['needs_completion','Needs completion'],['complete','Complete'],['none','Not tracked']],'Any',f.application)):'')+
-    '</div></details>';
+    '<div class="search-bar"><input data-rp="name" class="rp-name" value="'+escHtml(f.name||'')+'" placeholder="Search client or household member" aria-label="Client or household member">'+
+      top('template','Report',_reportOptions(REPORT_TEMPLATES,null,f.template))+
+      top('agent','Agent',_reportOptions(ch.agents.concat([['-','Not assigned']]),'All Agents',f.agent))+
+      '<div class="filter-wrap"><button type="button" class="btn filter-btn" id="reportFilterBtn" aria-expanded="'+open+'" aria-controls="reportFilterPanel" onclick="toggleFilterPanel(\'reportFilterPanel\')">Filters</button>'+
+      '<div id="reportFilterPanel" class="filter-panel wide" role="group" aria-label="Filters"'+(open?'':' hidden')+'><div class="filter-body">'+
+      group('Plan',[
+        sel('planType','Plan type',_reportOptions(ch.planTypes,'Any',f.planType)),
+        sel('carrier','Carrier',_reportOptions(ch.carriers,'Any',f.carrier)),
+        inp('planName','Plan name contains'),
+        sel('renewed','Plan year',_reportOptions(_renewChoices(),'Any',f.renewed)),
+        sel('policyStatus','Plan status',_reportOptions([['Current','Current'],['Removed','Removed (past plans)'],['None','No plan recorded']],'Any',f.policyStatus)),
+        sel('scope','Which plans',_reportOptions([['current','Current plans'],['history','Include past plans']],null,f.scope))])+
+      group('Dates',[
+        sel('dateType','Date',_reportOptions([['effective','Effective date'],['end','Removed date']],null,f.dateType)),
+        inp('from','From','date'),inp('to','To','date')])+
+      group('Client',[
+        sel('state','State',_reportOptions(ch.states,'Any',f.state)),
+        inp('county','County contains'),inp('zip','ZIP starts with'),
+        sel('language','Preferred language',_reportOptions([['-','Not specified']].concat(ch.languages),'Any',f.language)),
+        inp('minAge','Any member aged from','number'),inp('maxAge','Aged up to','number')])+
+      group('Lead and application',[
+        sel('leadSource','Lead source',_reportOptions(ch.leadSources,'Any',f.leadSource)),
+        inp('referrer','Referrer contains'),
+        _appTrackSupported?sel('application','Application',_reportOptions([['needs_completion','Needs completion'],['complete','Complete'],['none','Not tracked']],'Any',f.application)):''])+
+      '</div><div class="filter-foot"><button type="button" class="btn" onclick="clearReport()">Clear all</button><button type="button" class="btn btn-blue" onclick="closeFilterPanels()">Done</button></div></div></div>'+
+    '</div><div id="reportChips" class="filter-chips" hidden></div>';
   _renderSavedReportsBar();
   runReportScreen();
 }
-function _reportMoreOpen(){var f=_reportSpec||{};return ['planName','policyStatus','from','to','language','county','zip','minAge','maxAge','renewed','leadSource','referrer','application'].some(function(k){return f[k];})||f.scope==='history';}
+// The panel's filters and how each one reads on its tag.
+var _RP_CHIPS=[['planType','Plan type: '],['carrier','Carrier: '],['planName','Plan name: '],['renewed',''],['policyStatus','Plan status: '],['scope',''],['from','from '],['to','to '],
+  ['state','State: '],['county','County: '],['zip','ZIP: '],['language','Language: '],['minAge','Aged from '],['maxAge','Aged up to '],['leadSource','Lead source: '],['referrer','Referrer: '],['application','Application: ']];
+function _markReportFilters(){
+  var f=_reportSpec,dflt=reportSpecDefaults(),day=f.dateType==='end'?'Removed ':'Effective ';
+  var chips=_RP_CHIPS.filter(function(c){return f[c[0]]&&f[c[0]]!==dflt[c[0]];}).map(function(c){
+    var k=c[0],el=document.querySelector('#reportFilters select[data-rp="'+k+'"]');
+    return [k,k==='from'||k==='to'?day+c[1]+_rvDate(f[k]):c[1]+(el&&el.selectedIndex>=0?_pickedText(el):f[k])];
+  });
+  showFilterChips('reportFilterBtn','reportChips',chips,f.template!==dflt.template||!!f.agent||!!f.name,'clearReport');
+}
+function clearReportFilter(k){_reportSpec[k]=reportSpecDefaults()[k];renderReportCards();}
 function runReportScreen(){
   if(!document.getElementById('reportTableBody'))return;
   if(!_reportSpec)_reportSpec=reportSpecDefaults();
   var res=runReportSpec(_reportSpec);
   _reportLast=res;
+  _markReportFilters();
   var all=clients||[];
-  // Total monthly includes other plans: total_monthly when recorded, else the health premium.
-  var monthly=Math.round(all.reduce(function(n,c){return n+(moneyNum(c.f_totalMonthly)||moneyNum(c.f_premium));},0));
-  var tiles=[['Total',all.length],['Active',all.filter(function(c){return clientStatus(c)==='Active';}).length],['Pending',all.filter(function(c){return clientStatus(c)==='Pending';}).length],
-    ['Total monthly premium','$'+monthly.toLocaleString()]];
+  var tiles=[['Total',all.length],['Active',all.filter(function(c){return clientStatus(c)==='Active';}).length],['Pending',all.filter(function(c){return clientStatus(c)==='Pending';}).length]];
   var tEl=document.getElementById('reportTiles');
   if(tEl)tEl.innerHTML=tiles.map(function(t){return '<div class="report-card"><div class="num">'+t[1]+'</div><div class="lbl">'+t[0]+'</div></div>';}).join('');
   document.getElementById('reportTitle').textContent='Results · '+res.rows.length+' household'+(res.rows.length===1?'':'s');
@@ -8032,8 +8091,8 @@ function _filterNames(what){
 }
 function _fillFilters(){
   if(_listsState!=='ready')return;
-  [['filterAgent','agent','All Agents'],['as_agent','agent','All Agents'],['filterLeadSource','leadSource','All Lead Sources'],['as_leadSource','leadSource','All'],
-    ['filterPlan','planType','All Plan Types'],['as_planType','planType','All']].forEach(function(x){
+  [['filterAgent','agent','All Agents'],['as_agent','agent','All Agents'],['filterLeadSource','leadSource','Any'],['as_leadSource','leadSource','All'],
+    ['filterPlan','planType','Any'],['as_planType','planType','All']].forEach(function(x){
     var sel=document.getElementById(x[0]);if(!sel)return;
     var cur=sel.value;
     sel.innerHTML='<option value="">'+x[2]+'</option>'+_filterNames(x[1]).map(function(n){return '<option value="'+escHtml(n)+'">'+escHtml(n)+'</option>';}).join('');

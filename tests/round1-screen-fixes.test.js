@@ -198,12 +198,12 @@ test('one client\'s card type never carries to the next; clearing a DOB clears t
   assert.strictEqual(w.document.getElementById('f_age').value, '');
 });
 
-test('the Total Monthly Premium card counts ancillary plans', () => {
+test('Reports shows client counts and no premium total', () => {
   const w = loadApp(); resetStorage(w);
   w.eval('clients=[{_id:1,f_premium:"$100.00",f_totalMonthly:"$130.00"},{_id:2,f_premium:"$50.00"}];');
   w.document.body.insertAdjacentHTML('beforeend', '<div id="reportTiles"></div><h3 id="reportTitle"></h3><table><thead id="reportTableHead"></thead><tbody id="reportTableBody"></tbody></table>');
   w.runReportScreen();
-  assert.match(w.document.getElementById('reportTiles').textContent, /\$180/);
+  assert.strictEqual(w.document.getElementById('reportTiles').textContent, '2Total2Active0Pending');
 });
 
 test('a document list error is not shown as "no documents"; failed upload names survive the refresh', async () => {

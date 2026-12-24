@@ -170,7 +170,7 @@ test('the Clients page filter shows one group or the other', () => {
   let shown; stub(w, { renderClientTable: (l) => { shown = Array.from(l, (c) => c._id); } });
   w._fillYearFilters();
   const sel = d.getElementById('filterYear');
-  assert.deepStrictEqual(Array.from(sel.options, (o) => o.textContent), ['All plan years', 'Still to renew for 2027', 'On a 2027 plan']);
+  assert.deepStrictEqual(Array.from(sel.options, (o) => o.textContent), ['Any', 'Still to renew for 2027', 'On a 2027 plan']);
   const by = (v) => { sel.value = v; w.filterClients(); return shown; };
   assert.deepStrictEqual([by('todo'), by('done'), by('')], [[2], [1], [1, 2, 3]]);
 });

@@ -3,7 +3,7 @@
 // server sends them (else from the old markers) and sends both fields on save. Made-up data only.
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { loadApp } = require('./harness');
+const { loadApp, stub } = require('./harness');
 
 test('the columns are read when the server sends them', () => {
   const w = loadApp();
@@ -36,4 +36,40 @@ test('a save sends status and referral name as fields', () => {
   const plain = w.clientToDbRow({ f_firstName: 'Zz', f_notes: 'Zz', f_leadSource: 'Next Gen' });
   assert.strictEqual(plain.status, 'Active');
   assert.strictEqual(plain.referred_by, '');
+});
+
+test('four statuses, in the same words everywhere; the old names read as Terminated', () => {
+  const w = loadApp();
+  const { JSDOM } = require('jsdom');
+  const d = new JSDOM(require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'index.html'), 'utf8')).window.document;
+  const names = Array.from(w.CLIENT_STATUSES, (s) => s[0]);
+  assert.deepStrictEqual(names, ['Pending', 'Active', 'Terminated', 'Lost']);
+  assert.deepStrictEqual(Array.from(d.querySelectorAll('#filterStatus option')).slice(1).map((o) => o.textContent), names);
+  assert.deepStrictEqual(Array.from(d.querySelectorAll('#f_status option'), (o) => [o.value, o.textContent.toLowerCase()]),
+    Array.from(w.CLIENT_STATUSES, (s) => [s[0], (s[0] + ': ' + s[1]).toLowerCase()]));
+  for (const old of ['Cancelled', 'canceled', 'Inactive', 'Deceased']) assert.strictEqual(w.clientStatus(w.dbRowToClient({ id: 1, status: old })), 'Terminated', old);
+  assert.ok(!d.getElementById('deleteBtn') && !d.getElementById('deleteBtn2'), 'Delete is not on the form');
+});
+
+test('the status is changed from the client page: one field, with the version on screen', async () => {
+  const w = loadApp(); const d = w.document; const tick = () => new Promise((r) => setTimeout(r, 0));
+  if (!d.getElementById('viewRecord')) d.body.insertAdjacentHTML('beforeend', '<div id="viewRecord"></div>');
+  const view = d.getElementById('viewRecord'), sent = [], opened = [], asked = [];
+  stub(w, { fetch: (u, o) => { sent.push(JSON.parse(o.body)); return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) }); },
+    loadClients: () => {}, openRecordView: (id) => opened.push(id), loadClientDocs: () => {}, loadClientAudit: () => {}, toast: () => {}, showConfirm: (m, ok, o) => asked.push([m, o]) });
+  w.__r = { id: 1, first_name: 'Zzann', status: 'Active', row_version_hex: '00000000000000AB', plans: [], members: [], medications: [], doctors: [] };
+  w.renderRecordView(w.__r); view.style.display = ''; w.eval('editingId=1;_recordViewRow=window.__r;_rowVersion="old";_serverRecords=true;clients=[]');
+  const pill = view.querySelector('button.rv-status'), menu = d.getElementById('rvStatusMenu');
+  w.toggleKebab({ stopPropagation() {} }, 'rvStatusMenu'); assert.ok(menu.classList.contains('open')); assert.strictEqual(pill.getAttribute('aria-expanded'), 'true');
+  assert.match(menu.textContent, /TerminatedCancelled with me.*LostCancelled, but not with me/);
+  menu.querySelector('[data-set-status="Active"]').click(); await tick();
+  assert.strictEqual(sent.length, 0, 'the one it already has does nothing'); assert.ok(!menu.classList.contains('open'));
+  menu.querySelector('[data-set-status="Lost"]').click(); await tick(); await tick(); await tick();
+  assert.deepStrictEqual(sent, [{ id: 1, expected_version: '00000000000000AB', status: 'Lost' }]);
+  assert.deepStrictEqual(opened, [1]);
+  assert.match(view.querySelector('#rvMoreMenu button').getAttribute('onclick'), /deleteClient\(\)/); w.deleteClient();
+  assert.match(asked[0][0], /change their status instead\. Delete is for duplicates and mistakes/);
+  assert.strictEqual(asked[0][1].extraText, 'Change status');
+  asked[0][1].onExtra(); await tick(); await tick();
+  assert.ok(menu.classList.contains('open'), 'Change status opens the choices');
 });
