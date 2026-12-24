@@ -479,6 +479,9 @@ input.masked{-webkit-text-security:disc;}
 .rp-none{color:var(--text-muted);text-align:center;padding:18px;}
 
 /* Deleted clients (Settings): scrolls sideways on a narrow window instead of cutting off the buttons. */
+#viewClients.deleted>:not(#deletedClientsSection),#viewClients:not(.deleted)>#deletedClientsSection{display:none!important;}
+#deletedClientsSection .entity-header .btn{margin-left:auto;}
+.deleted-list{max-width:860px;padding:0 var(--gutter) 40px;}
 .deleted-actions{white-space:nowrap;}
 .deleted-actions .btn{margin-right:6px;padding:6px 11px;font-size:12.5px;}
 
@@ -704,7 +707,6 @@ input[type=file]{font-size:12.5px;color:var(--text-muted);}
 /* Settings: a page of cards instead of one long column */
 #viewSettings .form-card{background:none;border:none;box-shadow:none;border-radius:0;overflow:visible;columns:2 380px;column-gap:18px;}
 #viewSettings .form-section{break-inside:avoid;margin-bottom:18px;background:var(--surface);border:1px solid var(--border);border-radius:9px;box-shadow:var(--shadow);}
-#viewSettings #deletedClientsSection{column-span:all;}
 
 @media (max-width:1024px){
   .ancil-row-wrap{position:relative;}

@@ -167,6 +167,10 @@
       </div>
     </div>
     <div id="viewClients" class="view-panel" style="display:none;">
+      <div id="deletedClientsSection" style="display:none;">
+        <div class="entity-header"><div class="titles"><h1>Deleted clients</h1></div><button type="button" class="btn" id="deletedBack" onclick="hideDeletedClients()">Back to clients</button></div>
+        <div class="deleted-list"><p class="cr-note">Kept until an agent restores them or deletes them permanently.</p><div id="deletedClientsList"></div></div>
+      </div>
       <div class="entity-header">
         <div class="titles"><h1>Clients</h1></div>
         <div class="actions">
@@ -175,6 +179,7 @@
             <button class="btn kebab-btn" onclick="toggleKebab(event)" aria-label="More actions" title="More actions">&#8942;</button>
             <div class="kebab-menu" id="clientKebabMenu">
               <button onclick="askExportAll();closeKebab();">Export all clients…</button>
+              <button onclick="showDeletedClients();closeKebab();">Deleted clients</button>
             </div>
           </div>
           <div class="kebab-wrap">
@@ -948,13 +953,6 @@
             <div class="cr-head"><h3>Export</h3></div>
             <p class="cr-note">A spreadsheet of the client list: names, contact, plan and agent. It is not a backup. The server backs up the full records, plans, households and files by itself.</p>
             <div class="set-buttons"><button type="button" class="btn btn-blue" onclick="exportFullBackup()">Export client summary (Excel)</button></div>
-          </div>
-          <div id="setDeleted" style="display:none;">
-            <div class="cr-head"><h3>Deleted clients</h3></div>
-            <div id="deletedClientsSection" style="display:none;">
-              <p class="cr-note">Kept until an agent restores them or deletes them permanently.</p>
-              <div id="deletedClientsList"></div>
-            </div>
           </div>
         </div>
       </div>

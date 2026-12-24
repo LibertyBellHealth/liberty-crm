@@ -771,6 +771,7 @@ function _doShowView(v){
   if(_SHARED_VIEWS[v])_refreshShared(v);
   if(v==='carriers'){_car.id=null;loadCarriers();renderCarriers();}
   if(v==='form_edit')setTimeout(wireCopyableFields,50);
+  hideDeletedClients();
   if(!_taskPanelDirty())closeTaskPanel(true);
   _closeTaskWhen();
   if(v==='todo'){var tx=document.getElementById('todoTaskInput');if(tx&&!tx.value)resetTaskAdd();renderTodos();}
@@ -3663,8 +3664,16 @@ function saveClient(onSuccess,allowDuplicate){
     toast('Could not save: '+((e&&e.message)||e),'error',10000);
   });
 }
-// ── Deleted clients (Settings) ──────────────────────────────────
+// ── Deleted clients (on the Clients page) ──────────────────────────────────
 // Everyone sees the list; only an agent gets Restore and Delete permanently (the server checks too).
+function showDeletedClients(){
+  if(!_serverRecords){toast('Deleted clients could not be opened. Refresh the page and try again.','error',8000);return;}
+  document.getElementById('viewClients').classList.add('deleted');
+  document.querySelector('.main').scrollTop=0;
+  document.getElementById('deletedBack').focus();
+  return loadDeletedClients();
+}
+function hideDeletedClients(){var v=document.getElementById('viewClients');if(v)v.classList.remove('deleted');}
 function loadDeletedClients(){
   var host=document.getElementById('deletedClientsList');if(!host)return Promise.resolve();
   var sec=document.getElementById('deletedClientsSection');
@@ -3732,7 +3741,7 @@ function deleteClient(){
   // The version on screen now, before the dialog: anything saved since makes the delete a 409.
   var ver=_rowVersion||(c&&c.f_rowVersion);
   // Only a server with Round B keeps deleted clients; the older one still removes them for good.
-  var msg=_serverRecords?'Delete '+(name||'this client')+'?\n\nThey leave every list and report. An agent can restore them from Settings → Deleted clients.'
+  var msg=_serverRecords?'Delete '+(name||'this client')+'?\n\nThey leave every list and report. An agent can restore them: on the Clients page, open the three dots and pick Deleted clients.'
     :'Delete '+(name||'this client')+'? This cannot be undone.';
   showConfirm(msg,function(){
     // The name was resolved above, while the record still exists; logged only once the delete succeeds.
@@ -8042,7 +8051,7 @@ function _loadListUsage(){
 
 // ── The Settings page ──
 var _set={tab:'',hidden:false,q:''};
-var _SET_TABS=[['mine','My preferences'],['person','Team'],['lead_source','Lead sources'],['plan_type','Plan types'],['medication','Medications'],['data','Import and export'],['deleted','Deleted clients']];
+var _SET_TABS=[['mine','My preferences'],['person','Team'],['lead_source','Lead sources'],['plan_type','Plan types'],['medication','Medications'],['data','Import and export']];
 var _SET_LIST={
   person:{one:'person',note:'An agent can be a client\u2019s agent. Staff get tasks but can\u2019t be a client\u2019s agent. Adding someone here does not let them sign in.'},
   lead_source:{one:'lead source'},plan_type:{one:'plan type'},
@@ -8053,7 +8062,7 @@ function openSettings(){
   // On a phone the menu comes first, then the part picked from it.
   _set.tab=window.matchMedia&&window.matchMedia('(max-width:720px)').matches?'':'mine';
   _set.hidden=false;_set.q='';
-  _setDraw();loadLists();_loadListUsage();loadDeletedClients();
+  _setDraw();loadLists();_loadListUsage();
 }
 function _setGo(tab){
   _set.tab=tab;_set.hidden=false;_set.q='';_setDraw();
@@ -8067,9 +8076,8 @@ function _setDraw(){
   document.getElementById('setMenu').innerHTML=_SET_TABS.map(function(t){
     return '<button type="button" data-set-tab="'+t[0]+'"'+(t[0]===tab?' class="on" aria-current="page"':'')+'>'+t[1]+'</button>';}).join('');
   document.getElementById('setData').style.display=tab==='data'?'':'none';
-  document.getElementById('setDeleted').style.display=tab==='deleted'?'':'none';
   var body=document.getElementById('setBody');
-  body.innerHTML=tab==='data'||tab==='deleted'?'':
+  body.innerHTML=tab==='data'?'':
     _listsState==='failed'?'<p class="cr-note">Settings could not be loaded. <button type="button" class="link-btn" data-set-retry>Try again</button></p>':
     _listsState!=='ready'?'<p class="cr-note">Loading\u2026</p>':tab==='mine'?_setMine():_setList(tab);
   if(at!=null){var s=document.getElementById('setSearch');if(s){s.focus();s.setSelectionRange(at,at);}}

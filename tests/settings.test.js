@@ -70,7 +70,7 @@ function setup(x) {
 
 test('the menu: preferences first, one part at a time, one Add button, and what the CRM needs itself cannot be opened', async () => {
   const t = setup(); await t.load();
-  assert.deepStrictEqual(t.$$('#setMenu button').map((b) => b.textContent), ['My preferences', 'Team', 'Lead sources', 'Plan types', 'Medications', 'Import and export', 'Deleted clients']);
+  assert.deepStrictEqual(t.$$('#setMenu button').map((b) => b.textContent), ['My preferences', 'Team', 'Lead sources', 'Plan types', 'Medications', 'Import and export']);
   assert.strictEqual(t.$('#setMenu .on').textContent, 'My preferences');
   t.tab('lead_source');
   assert.deepStrictEqual(t.names(), ['Datalot', 'Referral', 'zz web', 'Other'], 'alphabetical, Other last, hidden ones left out');
@@ -78,11 +78,9 @@ test('the menu: preferences first, one part at a time, one Add button, and what 
   assert.ok(!t.$('[data-set-entry="' + t.id('lead_source', 'Referral') + '"]'));
   t.$('[data-set-hidden]').click();
   assert.ok(t.names().includes('Zz Gone'));
-  for (const [tab, box] of [['data', 'setData'], ['deleted', 'setDeleted']]) {
-    t.tab(tab);
-    assert.strictEqual(t.d.getElementById(box).style.display, '');
-    assert.strictEqual(t.$('#setBody').textContent, '');
-  }
+  t.tab('data');
+  assert.strictEqual(t.d.getElementById('setData').style.display, '');
+  assert.strictEqual(t.$('#setBody').textContent, '');
 });
 
 test('counts are in the right unit, and only something nothing has ever used can be deleted', async () => {

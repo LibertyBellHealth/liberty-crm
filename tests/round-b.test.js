@@ -74,11 +74,28 @@ test('deleting says the client can be restored', () => {
   stub(w, { showConfirm: (m) => { msg = m; } });
   w.eval('editingId=7;clients=[{_id:7,f_firstName:"Zzann",f_lastName:"Zztest"}];_serverRecords=true;');
   w.deleteClient();
-  assert.match(msg, /restore them from Settings → Deleted clients/);
+  assert.match(msg, /restore them: on the Clients page, open the three dots and pick Deleted clients/);
   assert.ok(!/cannot be undone/.test(msg));
   w.eval('_serverRecords=false');
   w.deleteClient();
   assert.match(msg, /cannot be undone/, 'the live server until cleanup night still erases');
+});
+
+test('Deleted clients opens from the Clients page in place of the list, and going back shows the list again', async () => {
+  const w = loadApp(); const calls = deletedPage(w, ZZ, true); const d = w.document;
+  const { JSDOM } = require('jsdom'); const real = new JSDOM(PAGE).window.document;
+  let old; while ((old = d.getElementById('viewClients') || d.getElementById('deletedClientsList'))) old.remove();
+  if (!d.querySelector('.main')) d.body.insertAdjacentHTML('beforeend', '<div class="main"></div>');
+  const view = d.body.appendChild(d.importNode(real.getElementById('viewClients'), true));
+  assert.ok(!real.querySelector('#viewSettings #deletedClientsList') && real.querySelector('#clientKebabMenu [onclick*="showDeletedClients"]'));
+  w.eval('_serverRecords=true');
+  await w.showDeletedClients();
+  assert.ok(view.classList.contains('deleted')); assert.strictEqual(calls.reqs.length, 1);
+  assert.match(d.getElementById('deletedClientsList').textContent, /Restore/);
+  d.getElementById('deletedBack').click();
+  w.hideDeletedClients(); assert.ok(!view.classList.contains('deleted'));
+  assert.match(w._doShowView.toString(), /hideDeletedClients\(\)/, 'leaving and coming back starts on the list');
+  view.remove();
 });
 
 test('Deleted clients is hidden, and not asked for, on a server without it', async () => {
@@ -162,7 +179,7 @@ test('a failed new-client save followed by a fresh form does not reuse the old i
   assert.notStrictEqual(calls.posts[1].op_id, calls.posts[0].op_id);
 });
 
-test('opening Settings loads the deleted clients', () => {
+test('opening Settings does not ask for the deleted clients', () => {
   const w = loadApp(); resetStorage(w);
   w.document.body.insertAdjacentHTML('beforeend', '<div id="deletedClientsList"></div>');
   if (!w.document.querySelector('.main')) w.document.body.insertAdjacentHTML('beforeend', '<div class="main"></div>');
@@ -172,6 +189,6 @@ test('opening Settings loads the deleted clients', () => {
     fetch: (url) => { urls.push(String(url)); return resp(200, { can_restore: false, clients: [] }); } });
   w.eval('_serverRecords=true');
   w.showView('settings');
-  assert.ok(urls.some((u) => /\/health-clients-deleted$/.test(u)));
+  assert.ok(!urls.some((u) => /\/health-clients-deleted$/.test(u)));
 });
 
