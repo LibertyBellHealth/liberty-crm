@@ -145,6 +145,7 @@ test('typing a plan name offers the plans for that year and county; Silver asks 
   const line = t.d.getElementById('planPicked');
   assert.match(line.textContent, /healthcare.gov plan for 2027, Silver 94, ID 12345MI0010001/);
   assert.deepStrictEqual(Array.from(line.querySelectorAll('a'), (a) => a.getAttribute('href')), ['https://zz.example/sbc.pdf'], 'only web links');
+  assert.match(line.textContent, /Benefits summary \(regular Silver only\)/);
   assert.strictEqual(w._planPickNow().info.silver, '94');
   pn.value = 'Something else'; w.planNameDone(pn);
   assert.strictEqual(w._planPickNow(), null, 'another plan does not keep this one\'s ID');
@@ -186,6 +187,33 @@ test('plan names other clients have still show without the server, never on a pa
   assert.strictEqual(pn.value, 'Zz Pasted Plan');
   type('img');
   assert.ok(!list.querySelector('img') && list.textContent.includes('<img src=x> Plan'));
+});
+
+// Three links, and only for the version that has one.
+const SBC = () => ({ 73: { ded: 4000, moop: 7000, sbc: 'https://zz.example/73.pdf' }, 87: { ded: 800, moop: 3000 }, 94: { ded: 0, moop: 1500, sbc: 'https://zz.example/94.pdf' } });
+test('each Silver version has its own benefits summary; a client gets theirs, and a regular one is never passed off as theirs', async () => {
+  const w = loadApp(), t = setup(w), line = t.d.getElementById('planPicked');
+  const first = () => { const a = line.querySelector('a'); return [a.getAttribute('href'), a.textContent]; };
+  w.pickPlan(PLAN({ variants: SBC() }), '94');
+  assert.deepStrictEqual(first(), ['https://zz.example/94.pdf', 'Benefits summary']);
+  assert.strictEqual(w._planPickNow().info.benefits_for, '94');
+  w.pickPlan(PLAN({ variants: SBC() }), '87');
+  assert.deepStrictEqual(first(), ['https://zz.example/sbc.pdf', 'Benefits summary (regular Silver only)']);
+  w.pickPlan(PLAN({ variants: SBC() }), '');
+  assert.deepStrictEqual(first(), ['https://zz.example/sbc.pdf', 'Benefits summary']);
+  // A plan saved on a client before the versions had links.
+  assert.match(w._planInfoLine({ name: 'Zz', source: 'gov', year: 2027, silver: '73', benefits_url: 'https://zz.example/sbc.pdf' }, 'x'), /Benefits summary \(regular Silver only\)/);
+
+  const body = t.d.getElementById('planInfoBody'), links = (q) => Array.from(body.querySelectorAll(q + ' a'), (a) => a.getAttribute('href'));
+  w._openPlan(PLAN({ variants: SBC() }));
+  assert.deepStrictEqual(Array.from(body.querySelectorAll('tbody tr'), (tr) => { const a = tr.querySelector('a'); return [tr.cells[0].textContent, a && a.getAttribute('href')]; }),
+    [['Regular', 'https://zz.example/sbc.pdf'], ['Silver 73', 'https://zz.example/73.pdf'], ['Silver 87', null], ['Silver 94', 'https://zz.example/94.pdf']]);
+  assert.deepStrictEqual(links('.cr-links'), [], 'not listed twice');
+  w._openPlan(PLAN());
+  assert.match(body.querySelector('.cr-links').textContent, /^Benefits summary \(regular Silver only\)$/);
+  assert.strictEqual(body.querySelectorAll('th').length, 5);
+  w._openPlan(PLAN({ metal_level: 'Gold', variants: null }));
+  assert.strictEqual(body.querySelector('.cr-links').textContent, 'Benefits summary');
 });
 
 test('the Plans part: a year at a time, off-market marked, and a healthcare.gov plan can only be hidden', async () => {

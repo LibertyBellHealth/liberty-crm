@@ -6350,7 +6350,8 @@ function _carPlansHtml(){
     }).join('')+'</tbody></table>'+(rows.length>shown.length?'<p class="cr-note">Showing 100 of '+rows.length+'. Pick a state or type part of the name.</p>':''):'<p class="cr-note">No plans match.</p>');
 }
 var _SILVER=[['','Regular'],['73','73'],['87','87'],['94','94']];
-function _planLinks(p){return [_webLink(p.benefits_url,'Benefits summary'),_webLink(p.brochure_url,'Brochure'),_webLink(p.formulary_url,'Drug list'),_webLink(p.network_url,'Find a doctor')].filter(Boolean).join('');}
+// Each Silver version has its own benefits summary. When only the regular one is known, the link says so.
+function _planLinks(p){return [_webLink(p.benefits_url,'Benefits summary'+(p.silver&&p.benefits_for!==p.silver?' (regular Silver only)':'')),_webLink(p.brochure_url,'Brochure'),_webLink(p.formulary_url,'Drug list'),_webLink(p.network_url,'Find a doctor')].filter(Boolean).join('');}
 function _carPlanPut(p){_car.plans.list=_car.plans.list.filter(function(x){return x.id!==p.id;}).concat([p]).sort(function(a,b){return String(a.state||'').localeCompare(String(b.state||''))||String(a.plan_name).localeCompare(String(b.plan_name));});_carDraw();}
 function _carPlanSave(p,body){
   return _carPost('/health-plan-catalog/'+p.id,Object.assign({expected_version:p.version},body)).then(_carPlanPut,function(e){if(e.current)_carPlanPut(e.current);throw e;});
@@ -6371,11 +6372,12 @@ var _planShown=null;
 function _openPlan(p){
   var m=document.getElementById('planInfoModal');_planShown=p;
   document.getElementById('planInfoTitle').textContent=p.plan_name;
-  var line=function(label,x){return '<tr><td>'+label+'</td><td class="num">'+_money0(x.deductible!=null?x.deductible:x.ded)+'</td><td class="num">'+_money0(x.moop)+'</td><td class="num">'+_money0(x.family_deductible!=null?x.family_deductible:x.fded)+'</td><td class="num">'+_money0(x.family_moop!=null?x.family_moop:x.fmoop)+'</td></tr>';};
+  var own=p.variants&&['73','87','94'].some(function(v){return p.variants[v]&&p.variants[v].sbc;});
+  var line=function(label,x){return '<tr><td>'+label+'</td><td class="num">'+_money0(x.deductible!=null?x.deductible:x.ded)+'</td><td class="num">'+_money0(x.moop)+'</td><td class="num">'+_money0(x.family_deductible!=null?x.family_deductible:x.fded)+'</td><td class="num">'+_money0(x.family_moop!=null?x.family_moop:x.fmoop)+'</td>'+(own?'<td>'+_webLink(x.sbc||x.benefits_url,'Open')+'</td>':'')+'</tr>';};
   document.getElementById('planInfoBody').innerHTML='<p>'+escHtml([p.plan_year,p.state||'Every state',_planFacts(p),p.source==='own'?'Off-market':'Plan ID '+p.gov_plan_id].filter(Boolean).join(', '))+'</p>'+
-    '<div class="cr-scroll"><table class="cr-table"><thead><tr><th></th><th class="num">Deductible</th><th class="num">MOOP</th><th class="num">Family deductible</th><th class="num">Family MOOP</th></tr></thead><tbody>'+
+    '<div class="cr-scroll"><table class="cr-table"><thead><tr><th></th><th class="num">Deductible</th><th class="num">MOOP</th><th class="num">Family deductible</th><th class="num">Family MOOP</th>'+(own?'<th>Benefits summary</th>':'')+'</tr></thead><tbody>'+
     line(p.variants?'Regular':'Amounts',p)+(p.variants?['73','87','94'].map(function(v){return p.variants[v]?line('Silver '+v,p.variants[v]):'';}).join(''):'')+'</tbody></table></div>'+
-    (p.drug_deductible!=null?'<p class="cr-note">Separate drug deductible: '+_money0(p.drug_deductible)+'</p>':'')+'<div class="cr-links">'+_planLinks(p)+'</div>';
+    (p.drug_deductible!=null?'<p class="cr-note">Separate drug deductible: '+_money0(p.drug_deductible)+'</p>':'')+'<div class="cr-links">'+_planLinks(own?Object.assign({},p,{benefits_url:''}):p.variants?Object.assign({},p,{silver:'any'}):p)+'</div>';
   document.getElementById('planInfoHide').textContent=p.hidden?'Show this plan again':'Hide this plan';
   document.getElementById('planInfoEdit').style.display=p.source==='own'?'':'none';
   m.style.display='flex';
@@ -6455,7 +6457,7 @@ function pickPlan(p,silver){
   set('f_planName',p.plan_name);set('f_planCarrier',p.carrier);set('f_type',p.plan_type);set('f_level',p.metal_level);
   set('f_deductible',_moneyText(x.ded));set('f_comoop',_moneyText(x.moop));
   if(p.source==='gov')set('f_planType','ACA/Marketplace');
-  _planPick={id:p.gov_plan_id||'',info:{name:p.plan_name,year:p.plan_year,source:p.source,silver:silver||'',benefits_url:p.benefits_url||'',brochure_url:p.brochure_url||'',formulary_url:p.formulary_url||'',network_url:p.network_url||''}};
+  _planPick={id:p.gov_plan_id||'',info:{name:p.plan_name,year:p.plan_year,source:p.source,silver:silver||'',benefits_for:x.sbc?silver:'',benefits_url:x.sbc||p.benefits_url||'',brochure_url:p.brochure_url||'',formulary_url:p.formulary_url||'',network_url:p.network_url||''}};
   markFormDirty();_showPlanPick();showAppointmentNote();
 }
 var _planFindTimer=null,_planFindSeq=0;
