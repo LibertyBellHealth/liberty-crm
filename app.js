@@ -2272,7 +2272,8 @@ var MEDIGAP_PLANS=['A','B','C','D','F','G','High Deductible F','High Deductible 
 function _isMedicare(v){return /medicare/i.test(String(v||''));}
 // Medicare has no metal level or subsidy, so those boxes go away unless something is still in them.
 function _medicareForm(){
-  var med=_isMedicare((document.getElementById('f_planType')||{}).value);
+  var med=_isMedicare((document.getElementById('f_planType')||{}).value),type=document.getElementById('f_type'),label=type&&type.closest('.field')&&type.closest('.field').querySelector('label');
+  if(label)label.textContent=med?'Medicare type':'Network';
   ['f_level','f_subsidy'].forEach(function(id){
     var el=document.getElementById(id),box=el&&el.closest('.field');
     if(box)box.style.display=med&&!String(el.value||'').trim()?'none':'';
@@ -6590,7 +6591,7 @@ function _carPlansHtml(){
     (states.length>1?'<select id="carPlanState" aria-label="State"><option value="">Every state</option>'+states.map(function(s){return '<option'+(s===_car.st?' selected':'')+'>'+escHtml(s)+'</option>';}).join('')+'</select>':'')+
     '<input id="carPlanSearch" placeholder="Find a plan" aria-label="Find a plan" value="'+escHtml(_car.pq)+'"></div>'+
     (rows.length?'<table class="cr-table cr-plans"><thead><tr><th>Plan</th><th>State</th>'+(med?'<th class="num">Premium</th><th class="num">Drug deductible</th>':'<th class="num">Deductible</th>')+'<th class="num">MOOP</th>'+(med?'<th class="num">Stars</th>':'')+'</tr></thead><tbody>'+shown.map(function(p){
-      return '<tr><td><button type="button" class="cr-name" data-plan="'+p.id+'">'+escHtml(p.plan_name)+'</button><div class="cr-quiet">'+escHtml([_planFacts(p),p.source==='own'?_ownPlanTag(p):'',p.sanctioned?'Under a Medicare sanction':'',p.hidden?'Hidden':''].filter(Boolean).join(', '))+'</div></td>'+
+      return '<tr><td><button type="button" class="cr-name" data-plan="'+p.id+'">'+escHtml(p.plan_name)+'</button><div class="cr-quiet">'+escHtml([_planFacts(p),p.source==='own'?_ownPlanTag(p):'',med?p.gov_plan_id:'',p.sanctioned?'Under a Medicare sanction':'',p.hidden?'Hidden':''].filter(Boolean).join(', '))+'</div></td>'+
         '<td>'+escHtml(p.state||'Every state')+'</td>'+(med?'<td class="num">'+_perMonth(p.premium)+'</td><td class="num">'+_money0(p.drug_deductible)+'</td>':'<td class="num">'+_money0(p.deductible)+'</td>')+'<td class="num">'+_money0(p.moop)+'</td>'+(med?'<td class="num">'+escHtml(p.star_rating==null?'':p.star_rating)+'</td>':'')+'</tr>';
     }).join('')+'</tbody></table>'+(rows.length>shown.length?'<p class="cr-note">Showing 100 of '+rows.length+'. Pick a state or type part of the name.</p>':''):'<p class="cr-note">No plans match.</p>');
 }
@@ -6757,7 +6758,9 @@ function _drawPlanFinds(list,own,found,note,o){
   o=o||{};list.innerHTML='';
   var gov={};found.forEach(function(p){gov[_rlo(p.plan_name)]=1;});
   found.forEach(function(p){
-    _planListRow(list,'<b>'+escHtml(p.plan_name)+'</b><small>'+escHtml([p.carrier,_planFacts(p),p.source==='own'?_ownPlanTag(p):'',p.premium!=null?_perMonth(p.premium)+' a month':'',p.deductible!=null?'deductible '+_money0(p.deductible):'',p.market==='medicare'?_stars(p.star_rating):'',p.sanctioned?'under a Medicare sanction':''].filter(Boolean).join(', '))+'</small>',
+    _planListRow(list,'<b>'+escHtml(p.plan_name)+'</b><small>'+escHtml([p.carrier,_planFacts(p),p.source==='own'?_ownPlanTag(p):'',p.premium!=null?_perMonth(p.premium)+' a month':'',p.deductible!=null?'deductible '+_money0(p.deductible):'',p.market==='medicare'&&p.moop!=null?'MOOP '+_money0(p.moop):'',p.market==='medicare'?_stars(p.star_rating):'',p.sanctioned?'under a Medicare sanction':'',
+      // Several plans of one company can carry the same name; only the ID tells them apart.
+      p.market==='medicare'?p.gov_plan_id:''].filter(Boolean).join(', '))+'</small>',
       function(){if(o.pick){o.pick(p);_hidePlanList();}else if(p.variants)_askSilver(list,p);else{pickPlan(p);_hidePlanList();}});
   });
   own.filter(function(n){return !gov[_rlo(n)];}).forEach(function(n){

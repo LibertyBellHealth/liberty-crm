@@ -280,7 +280,7 @@ test('Medicare: the box looks in the Medicare list, and a pick fills the premium
   pn.focus(); pn.value = 'adv'; w.planNameAC(pn, { inputType: 'insertText' });
   await new Promise((r) => setTimeout(r, 260));
   assert.strictEqual(t.sent[0].body.market, 'medicare');
-  assert.match(list.textContent, /MAPD HMO-POS, \$24\.50 a month, 4\.5 stars/);
+  assert.match(list.textContent, /MAPD HMO-POS, \$24\.50 a month, MOOP \$5,900, 4\.5 stars, H1234-001-0/);
   pn.value = ''; list.children[0].onmousedown();
   assert.deepStrictEqual(['planName', 'planCarrier', 'type', 'level', 'deductible', 'comoop', 'totalPremium', 'premium', 'planType'].map(t.v),
     ['Zz Blue Advantage', 'Zz Blue', 'MAPD', '', '', '$5900.00', '$24.50', '$24.50', 'Medicare'], 'the drug deductible is not passed off as the plan\'s');
@@ -334,6 +334,7 @@ test('the carrier list can show only Medicare carriers, and Plans switches betwe
   assert.match(body(), /Zz Blue Silver 1/); assert.doesNotMatch(body(), /Zz Blue Advantage/);
   t.click('[data-plan-market="medicare"]');
   assert.match(body(), /Zz Blue Advantage/); assert.doesNotMatch(body(), /Zz Blue Silver 1/);
+  assert.match(body(), /H1234-001-0/);
   assert.match(body(), /Premium.*Drug deductible.*MOOP.*Stars/);
   w._openPlan(MED({ snp: 'C-SNP', snp_for: 'Diabetes mellitus', sanctioned: true }));
   assert.match(t.d.getElementById('planInfoBody').textContent, /under a sanction.*Premium\$24\.50.*4\.5 stars.*People with: Diabetes mellitus/s);
