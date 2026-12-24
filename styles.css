@@ -748,7 +748,7 @@ button.rv-status:hover{box-shadow:0 0 0 1px currentColor;}
   .topbar,.entity-header{padding-top:18px;}
   .search-bar #searchInput,.search-bar .rp-name{width:100%;}
   .filter-panel,.filter-panel.wide{position:fixed;left:12px;right:12px;top:70px;z-index:1100;width:auto;}
-  .filter-panel.wide .filter-grid{grid-template-columns:1fr 1fr;}
+  .filter-panel.wide .filter-grid{grid-template-columns:repeat(2,minmax(0,1fr));}
   .search-bar select{flex:1 1 40%;}
   .search-bar input,.search-bar select,.app-topbar input{font-size:16px;}
   #dashCards{grid-template-columns:1fr;}
