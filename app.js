@@ -1459,7 +1459,17 @@ function toggleFilterPanel(id){
   var p=document.getElementById(id),open=p&&p.hidden;closeFilterPanels();
   if(!open)return;
   p.hidden=false;p.parentNode.querySelector('.filter-btn').setAttribute('aria-expanded','true');
+  _placePanel(p);
 }
+// Keeps an open panel on the screen: moved left if it would run off the right, and its fields scroll if it is too tall.
+function _placePanel(p){
+  if(!p||p.hidden)return;
+  p.style.left='';
+  var over=p.getBoundingClientRect().right-(document.documentElement.clientWidth-16),b=p.querySelector('.filter-body');
+  if(over>0&&getComputedStyle(p).position==='absolute')p.style.left=-over+'px';
+  if(b)b.style.maxHeight=Math.max(220,window.innerHeight-b.getBoundingClientRect().top-80)+'px';
+}
+window.addEventListener('resize',function(){_placePanel(document.querySelector('.filter-panel:not([hidden])'));});
 function closeFilterPanels(){
   document.querySelectorAll('.filter-panel:not([hidden])').forEach(function(p){p.hidden=true;p.parentNode.querySelector('.filter-btn').setAttribute('aria-expanded','false');});
 }
@@ -5001,6 +5011,7 @@ function renderReportCards(){
     '</div><div id="reportChips" class="filter-chips" hidden></div>';
   _renderSavedReportsBar();
   runReportScreen();
+  _placePanel(document.getElementById('reportFilterPanel'));
 }
 // The panel's filters and how each one reads on its tag.
 var _RP_CHIPS=[['planType','Plan type: '],['carrier','Carrier: '],['planName','Plan name: '],['renewed',''],['policyStatus','Plan status: '],['scope',''],['from','from '],['to','to '],

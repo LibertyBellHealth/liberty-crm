@@ -553,14 +553,14 @@ input[type=file]{font-size:12.5px;color:var(--text-muted);}
 .search-bar #searchInput{width:300px;}
 /* Filters: the same button, panel and tags on Clients and Reports */
 .filter-wrap{position:relative;}
-.filter-btn{display:inline-flex;align-items:center;gap:7px;}
+.btn.filter-btn{display:inline-flex;align-items:center;gap:7px;}
 .filter-btn svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2;stroke-linejoin:round;}
-.filter-btn.on{border-color:var(--accent);color:var(--accent);}
+.btn.filter-btn.on{border-color:var(--accent);color:var(--accent);}
 .filter-n{min-width:19px;padding:1px 6px;border-radius:999px;background:var(--accent);color:#fff;font-size:11.5px;font-weight:600;text-align:center;}
 .filter-panel{position:absolute;left:0;top:calc(100% + 6px);z-index:40;width:440px;background:var(--surface);border:1px solid var(--border);border-radius:9px;box-shadow:0 8px 28px rgba(0,0,0,.14);}
 .filter-panel.wide{width:620px;}
 .filter-panel[hidden],.filter-chips[hidden]{display:none;}
-.filter-body{max-height:min(62vh,560px);overflow-y:auto;}
+.filter-body{overflow-y:auto;}
 .filter-panel h4{margin:0;padding:14px 16px 0;font-size:13px;color:var(--text);}
 .filter-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:14px 16px;}
 .filter-panel.wide .filter-grid{grid-template-columns:repeat(3,minmax(0,1fr));padding:8px 16px 4px;}
@@ -569,6 +569,7 @@ input[type=file]{font-size:12.5px;color:var(--text-muted);}
 .filter-chips{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:0 var(--gutter) 14px;}
 .rp-wrap .search-bar,.rp-wrap .filter-chips{padding-left:0;padding-right:0;}
 .search-bar .rp-name{width:300px;}
+#reportFilters+.rp-result{margin-top:0;}
 .fchip{display:inline-flex;align-items:center;gap:4px;padding:3px 4px 3px 11px;border:1px solid var(--border-strong);border-radius:999px;background:var(--surface);font-size:12.5px;color:var(--text);}
 .fchip button{display:inline-flex;padding:4px;border:none;border-radius:50%;background:none;color:var(--text-muted);cursor:pointer;}
 .fchip button:hover{background:var(--surface-hover);color:var(--accent);}
