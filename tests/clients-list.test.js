@@ -83,3 +83,31 @@ test('a member name is escaped in the list and the search box', () => {
   w.toggleClientCol('carrier', true);
   assert.ok(!w.document.querySelector('#clientTableBody img'), 'extra columns too');
 });
+
+test('the list shows the columns there is room for: email gives way first, name and phone never', () => {
+  const w = loadApp();
+  const all = ['name', 'dob', 'phone', 'email', 'planType', 'planName', 'premium', 'agent', 'planYear', 'status'];
+  const fit = (room, keys) => { const r = w.clientColsThatFit(keys || all, room); return Array.from(r.show); };
+  assert.deepStrictEqual(fit(988), all, 'a 1280 laptop shows them all');
+  assert.deepStrictEqual(fit(970), all.filter((k) => k !== 'email'));
+  assert.deepStrictEqual(fit(560), ['name', 'phone', 'planName', 'planYear', 'status']);
+  assert.deepStrictEqual(fit(300), ['name', 'phone'], 'a phone');
+  assert.deepStrictEqual(fit(10), ['name', 'phone']);
+  assert.ok(fit(700, all.concat('carrier')).includes('carrier'), 'one the person added outlasts the usual ones');
+  for (const room of [300, 500, 700, 900, 1100]) assert.ok(w.clientColsThatFit(all.concat('carrier'), room).need <= room, 'it fits at ' + room);
+});
+
+test('hidden columns are named, and Show all brings them back', () => {
+  const w = loadApp(); const d = w.document; let old; while ((old = d.getElementById('clientTable') || d.getElementById('clientColsNote'))) old.remove();
+  const box = d.body.appendChild(d.createElement('div')); box.className = 'client-list';
+  box.innerHTML = '<table id="clientTable"><thead><tr><th></th><th data-col="name">N</th><th data-col="phone">P</th><th data-col="email">E</th></tr></thead><tbody><tr><td></td><td>Zz</td><td>1</td><td>zz@x</td></tr></tbody></table><span id="clientColsNote"></span>';
+  Object.defineProperty(box, 'clientWidth', { value: 300 });
+  w.eval('_showAllCols=false;_clientColumnWidths=null'); w.applyClientColWidths();
+  const cells = () => Array.from(d.querySelectorAll('#clientTable tr'), (r) => Array.from(r.cells, (c) => c.hidden));
+  assert.deepStrictEqual(cells(), [[false, false, false, true], [false, false, false, true]]);
+  assert.match(d.getElementById('clientColsNote').textContent, /Hidden to fit: email\. Show all/);
+  w.showAllClientCols(true);
+  assert.ok(!cells().flat().includes(true)); assert.match(d.getElementById('clientColsNote').textContent, /Fit the screen/);
+  w.showAllClientCols(false); assert.ok(cells().flat().includes(true));
+  box.remove();
+});

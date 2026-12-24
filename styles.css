@@ -270,10 +270,9 @@ button,input,select,textarea{font-family:inherit;}
   .member-row-compact{grid-template-columns:repeat(7,minmax(0,1fr)) !important;}
 }
 
-/* The client list keeps room for a whole birthday and phone number, and scrolls sideways if it must. */
+/* The client list shows the columns there is room for (applyClientColWidths). Show all scrolls sideways. */
 @media (min-width: 721px){
   .client-list{overflow-x:auto;}
-  #clientTable{min-width:calc(950px + 95px * var(--extra-cols,1));}
   #clientTable th:not(:first-child),#clientTable td:not(:first-child){padding-left:8px;padding-right:8px;}
   #clientTable td:first-child{text-overflow:clip;}
   #clientTable thead th.resizable{padding-right:18px;}
@@ -311,6 +310,7 @@ button,input,select,textarea{font-family:inherit;}
      take its natural width and scroll inside its own container instead of squashing. */
   .client-list{overflow-x:auto;-webkit-overflow-scrolling:touch;}
   .entity-table{table-layout:auto;min-width:680px;}
+  #clientTable{table-layout:fixed;min-width:0;}
 
   .form-card{border-radius:0;}
   .modal-card{max-height:90vh;padding:16px 14px;}
@@ -613,6 +613,9 @@ input[type=file]{font-size:12.5px;color:var(--text-muted);}
 .entity-table th.sortable::after{opacity:0;}
 .entity-table th.sortable:hover::after{opacity:.6;}
 .entity-table th.sortable.sort-asc::after,.entity-table th.sortable.sort-desc::after{opacity:1;}
+.cols-note{flex:1;font-size:12px;color:var(--text-muted);}
+.cols-note .link-btn{font-size:12px;}
+#clientTable [hidden]{display:none;}
 .client-table .client-name-link{color:var(--accent);font-weight:600;}
 #reportTableHead th:first-child,#reportTableBody td:first-child,.cd-table th:first-child,.cd-table td:first-child{text-align:left;padding-left:14px;}
 #reportTableBody a{color:var(--accent);font-weight:600;text-decoration:none;}

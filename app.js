@@ -1062,7 +1062,6 @@ function fmtToday(){var d=new Date();return d.getFullYear()+'-'+String(d.getMont
 
 // ── Client-table sort / pagination / resize state (mirrors Home Care CRM pattern) ──
 var _clientSort={key:'name',dir:'asc'};
-var _clientColDefaults={name:15,dob:9.3,phone:12.2,email:9,planType:9.8,planName:10.5,premium:7.6,agent:8.5,planYear:8.6,homeCare:8};
 var _clientColumnWidths=null;
 var _clientPage=1;
 var _clientPageSize=25;
@@ -1095,14 +1094,44 @@ function _clientSortCompare(a,b){
   if(typeof va==='string')return va.localeCompare(vb)*dir;
   return (va<vb?-1:va>vb?1:0)*dir;
 }
-function applyClientColWidths(){
-  var headers=document.querySelectorAll('#clientTable thead th[data-col]');
-  headers.forEach(function(th){
-    var col=th.dataset.col;
-    var w=(_clientColumnWidths&&_clientColumnWidths[col])||_clientColDefaults[col];
-    if(w)th.style.width=w+'%';
+// The room each column needs, in pixels, and the order they give way in when the screen is too narrow
+// for all of them. Name and phone always stay.
+var _COL_NEEDS={name:136,dob:88,phone:114,email:80,planType:96,planName:98,premium:78,agent:80,planYear:84,status:96};
+var _COL_NAMES={email:'email',planType:'plan type',premium:'premium',agent:'agent',dob:'date of birth',planName:'plan name',planYear:'plan year'};
+var _COL_ORDER=['email','planType','premium','agent','dob','planName','*','planYear','status'];   // * = columns added from the Columns button
+var _showAllCols=false;
+function clientColsThatFit(keys,room){
+  var need=function(l){return l.reduce(function(n,k){return n+(_COL_NEEDS[k]||96);},30);},left=keys.slice();
+  _COL_ORDER.forEach(function(k){
+    (k==='*'?keys.filter(function(x){return !_COL_NEEDS[x];}).reverse():[k]).forEach(function(x){
+      if(left.indexOf(x)>=0&&need(left)>room)left.splice(left.indexOf(x),1);
+    });
   });
+  return {show:left,need:need(left)};
 }
+function applyClientColWidths(){
+  var tbl=document.getElementById('clientTable'),box=tbl&&tbl.closest('.client-list');if(!box)return;
+  var ths=Array.from(tbl.querySelectorAll('thead th[data-col]')),keys=ths.map(function(th){return th.dataset.col;});
+  var css=getComputedStyle(box),room=box.clientWidth-(parseFloat(css.paddingLeft)||0)-(parseFloat(css.paddingRight)||0);
+  if(room<=0)room=Infinity;   // not on screen yet
+  var fit=clientColsThatFit(keys,_showAllCols?Infinity:room),off=keys.filter(function(k){return fit.show.indexOf(k)<0;});
+  var want=function(k){return _clientColumnWidths&&_clientColumnWidths[k]?_clientColumnWidths[k]*10:_COL_NEEDS[k]||96;};
+  var sum=fit.show.reduce(function(n,k){return n+want(k);},0);
+  tbl.style.minWidth=_showAllCols?fit.need+'px':'';
+  var at=ths.map(function(th){return th.cellIndex;});
+  ths.forEach(function(th){th.style.width=want(th.dataset.col)/sum*100+'%';});
+  tbl.querySelectorAll('tr').forEach(function(tr){at.forEach(function(x,n){if(tr.cells[x])tr.cells[x].hidden=off.indexOf(keys[n])>=0;});});
+  var note=document.getElementById('clientColsNote');if(!note)return;
+  var names=off.map(function(k){return _COL_NAMES[k]||((CLIENT_EXTRA_COLS.filter(function(x){return x.key===k;})[0]||{}).label||k).toLowerCase();});
+  var all=!off.length&&_showAllCols&&clientColsThatFit(keys,room).show.length<keys.length;
+  note.innerHTML=off.length?'Hidden to fit: '+escHtml(names.join(', '))+'. <button type="button" class="link-btn" onclick="showAllClientCols(true)">Show all</button>':
+    all?'<button type="button" class="link-btn" onclick="showAllClientCols(false)">Fit the screen</button>':'';
+}
+function showAllClientCols(on){_showAllCols=on;applyClientColWidths();}
+if(window.ResizeObserver)document.addEventListener('DOMContentLoaded',function(){
+  var box=document.querySelector('#viewClients .client-list'),was=0;if(!box)return;
+  new ResizeObserver(function(){if(box.clientWidth&&box.clientWidth!==was){was=box.clientWidth;applyClientColWidths();}}).observe(box);
+});
 function startColResize(e,col){
   e.preventDefault();e.stopPropagation();
   var th=e.target.closest('th');if(!th)return;
@@ -1307,14 +1336,13 @@ function renderClientTable(data){
   // Reflect sort arrows on the headers
   var headers=document.querySelectorAll('#clientTable thead th.sortable');
   headers.forEach(function(h){h.classList.remove('sort-asc','sort-desc');if(h.dataset.sortkey===_clientSort.key)h.classList.add(_clientSort.dir==='asc'?'sort-asc':'sort-desc');});
-  applyClientColWidths();
   var extra=clientExtraCols();
   var headRow=document.querySelector('#clientTable thead tr');
-  var tbl=document.getElementById('clientTable');if(tbl)tbl.style.setProperty('--extra-cols',extra.length);
   if(headRow){
     headRow.querySelectorAll('th.extra-col').forEach(function(th){th.remove();});
-    extra.forEach(function(x){var th=document.createElement('th');th.className='extra-col';th.textContent=x.label;headRow.appendChild(th);});
+    extra.forEach(function(x){var th=document.createElement('th');th.className='extra-col';th.dataset.col=x.key;th.textContent=x.label;headRow.appendChild(th);});
   }
+  applyClientColWidths();
   var q=((document.getElementById('searchInput')||{}).value||'');
 
   // Pagination — slice to current page
@@ -1378,6 +1406,7 @@ function renderClientTable(data){
 '';
     tbody.appendChild(tr);
   });
+  applyClientColWidths();
 
   // Sync the page-size selector with saved value
   var sel=document.getElementById('clientPageSize');
