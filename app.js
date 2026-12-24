@@ -4821,7 +4821,7 @@ function addAncilRow(data){
   main.style.cssText='display:grid;grid-template-columns:0.7fr 1fr 1.3fr 0.7fr 1fr 1fr 30px;gap:6px;align-items:end;';
   main.innerHTML='<div class="field"><label>Type</label><input data-field="type" value="'+escHtml(type)+'" readonly style="background:var(--surface);"></div>'+
     '<div class="field"><label>Carrier</label><input data-field="carrier" value="'+escHtml(data.carrier||'')+'"></div>'+
-    (type==='Part D'?'<div class="field autocomplete-wrap"><label>Plan Name</label><input data-field="planName" value="'+escHtml(data.planName||'')+'" autocomplete="off" placeholder="Type to search..." oninput="partDAC(this,event)" onchange="_showPartD(this.closest(\'.ancil-row-wrap\'))" onblur="setTimeout(_hidePlanList,200)"><div class="autocomplete-list" data-partd-list></div></div>'
+    (type==='Part D'?'<div class="field autocomplete-wrap"><label>Plan Name</label><input data-field="planName" value="'+escHtml(data.planName||'')+'" autocomplete="off" placeholder="Type to search..." oninput="partDAC(this,event)" onchange="_showPartD(this.closest(\'.ancil-row-wrap\'))" onblur="_planBlur()"><div class="autocomplete-list" data-partd-list></div></div>'
       :'<div class="field"><label>Plan Name</label><input data-field="planName" value="'+escHtml(data.planName||'')+'"></div>')+
     '<div class="field"><label>Premium</label><input data-field="premium" placeholder="$" value="'+escHtml(data.premium||'')+'" oninput="fmtMoney(this);calcTotalMonthly()" onblur="fmtMoneyBlur(this);calcTotalMonthly()"></div>'+
     '<div class="field"><label>Pay Date</label><input type="date" data-field="payDate" value="'+escHtml(data.payDate||'')+'"></div>'+
@@ -6740,6 +6740,8 @@ function pickPlan(p,silver){
 }
 var _planFindTimer=null,_planFindSeq=0;
 function _hidePlanList(){_planFindSeq++;clearTimeout(_planFindTimer);document.querySelectorAll('#planNameACList,[data-partd-list]').forEach(function(l){l.style.display='none';});}
+// Leaving a plan box closes its list, unless a search in another plan box has started since.
+function _planBlur(){var seq=_planFindSeq;setTimeout(function(){if(seq===_planFindSeq)_hidePlanList();},200);}
 function _planListRow(list,html,pick){
   var d=document.createElement('div');d.innerHTML=html;
   d.onmousedown=function(e){if(e&&e.preventDefault)e.preventDefault();pick();};
