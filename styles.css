@@ -616,6 +616,8 @@ input[type=file]{font-size:12.5px;color:var(--text-muted);}
 .cols-note{flex:1;font-size:12px;color:var(--text-muted);}
 .cols-note .link-btn{font-size:12px;}
 #clientTable [hidden]{display:none;}
+/* On a touch screen the call and email icons always show; copying is left out so they fit. */
+@media (hover:none){#clientTableBody button.icon-btn{display:none;}#clientTableBody td{text-overflow:clip;}}
 .client-table .client-name-link{color:var(--accent);font-weight:600;}
 #reportTableHead th:first-child,#reportTableBody td:first-child,.cd-table th:first-child,.cd-table td:first-child{text-align:left;padding-left:14px;}
 #reportTableBody a{color:var(--accent);font-weight:600;text-decoration:none;}
