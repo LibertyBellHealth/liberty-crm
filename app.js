@@ -5079,7 +5079,7 @@ function renderReportCards(){
   host.innerHTML=
     '<div class="search-bar"><input data-rp="name" class="rp-name" value="'+escHtml(f.name||'')+'" placeholder="Search client or household member" aria-label="Client or household member">'+
       top('template','Report',_reportOptions(REPORT_TEMPLATES,null,f.template))+
-      top('agent','Agent',_reportOptions(ch.agents.concat([['-','Not assigned']]),'All Agents',f.agent))+
+      top('agent','Agent',_reportOptions(ch.agents.concat([['-','Not assigned']]),'All agents',f.agent))+
       '<div class="filter-wrap"><button type="button" class="btn filter-btn" id="reportFilterBtn" aria-expanded="'+open+'" aria-controls="reportFilterPanel" onclick="toggleFilterPanel(\'reportFilterPanel\')">Filters</button>'+
       '<div id="reportFilterPanel" class="filter-panel wide" role="group" aria-label="Filters"'+(open?'':' hidden')+'><div class="filter-body">'+
       group('Plan',[
@@ -8242,7 +8242,7 @@ function _filterNames(what){
 }
 function _fillFilters(){
   if(_listsState!=='ready')return;
-  [['filterAgent','agent','All Agents'],['as_agent','agent','All Agents'],['filterLeadSource','leadSource','Any'],['as_leadSource','leadSource','All'],
+  [['filterAgent','agent','All agents'],['as_agent','agent','All agents'],['filterLeadSource','leadSource','Any'],['as_leadSource','leadSource','All'],
     ['filterPlan','planType','Any'],['as_planType','planType','All']].forEach(function(x){
     var sel=document.getElementById(x[0]);if(!sel)return;
     var cur=sel.value;
