@@ -51,8 +51,9 @@ test('a task due tomorrow is not shown as due today during the evening', () => {
   freezeClock(w);
   w.eval('_todos=[{id:2,dbId:2,task:"Call Bo",done:false,priority:"normal",due:"2026-09-04",clientId:""}];');
   w.renderTodos();
-  const html = w.document.getElementById('todoListContainer').textContent;
-  assert.ok(!/Call Bo/.test(html), "tomorrow's task was shown under Today");
+  const list = w.document.getElementById('todoListContainer');
+  assert.ok(!list.querySelector('.task-today'), "tomorrow's task was shown under Today");
+  assert.match(list.querySelector('.task-upcoming').textContent, /Call Bo.*Tomorrow/);
 });
 
 test('the per-client task list uses the same local date', () => {

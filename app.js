@@ -2787,7 +2787,7 @@ function dashboardGroups(today){
     var c=byId[String(t.clientId)];
     return {clientId:c?c._id:null,taskId:t.dbId||t.id,name:t.task||'(no text)',detail:(c?_dashName(c)+' · ':'')+'due '+_rvDate(t.due)+(t.time?' at '+_taskTime(t.time):'')};
   };
-  var open=(_todos||[]).filter(function(t){return !t.done&&t.due&&_taskShown(t,who,false);});
+  var open=(_todos||[]).filter(function(t){return !t.done&&t.due&&_taskShown(t,who);});
   // Only birthdays still ahead (today through the next 6 months, across New Year), soonest first.
   var until=_monthsAhead(today,_BDAY_MONTHS);
   var milestone=function(age){
@@ -3860,6 +3860,8 @@ var SVG_PHONE='<svg viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8
 var SVG_MAIL='<svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><polyline points="22 6 12 13 2 6"/></svg>';
 var SVG_COPY='<svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
 var SVG_X='<svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+var SVG_STAR='<svg viewBox="0 0 24 24"><polygon points="12 2.5 15 8.8 21.8 9.7 16.9 14.5 18.1 21.3 12 18 5.9 21.3 7.1 14.5 2.2 9.7 9 8.8"/></svg>';
+var SVG_CHEVRON='<svg viewBox="0 0 24 24"><polyline points="9 6 15 12 9 18"/></svg>';
 var SVG_CHECK='<svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>';
 function copyText(txt,btn){
   navigator.clipboard.writeText(txt);
@@ -7124,7 +7126,7 @@ function _taskKeep(t){
 function _taskNotSaved(t,e,undoing){
   if(e&&e.status===409&&e.current){
     _taskFill(t,e.current);
-    toast(undoing?'Not undone: that task was changed again since. This is the latest.':t.deleted?'Someone else deleted that task just now. It can be restored from Done.':'Someone else changed that task just now, so yours was not saved. This is the latest.','error',12000);
+    toast(undoing?'Not undone: that task was changed again since. This is the latest.':t.deleted?'Someone else deleted that task just now. It can be restored from Finished.':'Someone else changed that task just now, so yours was not saved. This is the latest.','error',12000);
     return;
   }
   if(e&&e.status===404){
@@ -7153,11 +7155,13 @@ function _hideUndo(){
   _taskUndo=null;clearTimeout(_taskUndoTimer);
   var el=document.getElementById('taskUndo');if(el){el.hidden=true;el.innerHTML='';}
 }
+// A finished task about a client also offers the next one for them.
 function _offerUndo(say,t,before,label,after){
   _hideUndo();
   var el=document.getElementById('taskUndo');if(!el)return;
   _taskUndo={id:t.id,t:t,before:before,version:t.version,after:after};
-  el.innerHTML='<span>'+escHtml(say)+'</span> <button type="button" data-task-undo>'+escHtml(label||'Undo')+'</button>';
+  el.innerHTML='<span>'+escHtml(say)+'</span> <button type="button" data-task-undo>'+escHtml(label||'Undo')+'</button>'+
+    (t.done&&t.clientId&&'done' in before&&_taskClientName(t.clientId)?'<button type="button" data-task-next="'+escHtml(t.clientId)+'">Add a follow-up</button>':'');
   el.hidden=false;
   _undoLater();
 }
@@ -7274,13 +7278,8 @@ function taskGroup(t,today){
   if(t.due===today)return 'today';
   return t.due<=_addDays(today,7)?'week':'later';
 }
-var _TASK_VIEWS=[['today','Today',['overdue','today']],['upcoming','Upcoming',['week','later','nodate']],['done','Done',['done']]];
-function _taskViewOf(t,today){var g=taskGroup(t,today);return _TASK_VIEWS.filter(function(v){return v[2].indexOf(g)>=0;})[0][0];}
 // '' = everyone, '-' = nobody assigned, else an agent's name.
-function _taskShown(t,who,highOnly){
-  if(t.deleted||!_isWhose(t.assignedTo,who))return false;
-  return !(highOnly&&t.priority!=='high');
-}
+function _taskShown(t,who){return !t.deleted&&_isWhose(t.assignedTo,who);}
 function _taskClient(id){return id?(clients||[]).find(function(c){return String(c._id)===String(id);}):null;}
 function _taskClientName(id){var c=_taskClient(id);return c?(((c.f_firstName||'')+' '+(c.f_lastName||'')).trim()||'Unnamed'):'';}
 function _taskMatches(t,q){
@@ -7288,55 +7287,42 @@ function _taskMatches(t,q){
   var hay=(t.task+' '+(t.note||'')+' '+_taskClientName(t.clientId)).toLowerCase();
   return q.split(/\s+/).every(function(w){return hay.indexOf(w)>=0;});
 }
+// Starred first, then the soonest.
 function _taskSoonest(a,b){
-  var p={high:0,normal:1,low:2};
-  return String(a.due||'').localeCompare(String(b.due||''))||(a.time||'99:99').localeCompare(b.time||'99:99')||
-    (p[a.priority]===undefined?1:p[a.priority])-(p[b.priority]===undefined?1:p[b.priority])||(b.dbId||0)-(a.dbId||0);
+  return (b.priority==='high')-(a.priority==='high')||String(a.due||'9999').localeCompare(String(b.due||'9999'))||
+    (a.time||'99:99').localeCompare(b.time||'99:99')||(b.dbId||0)-(a.dbId||0);
 }
 function _taskLatest(k){return function(a,b){return String(b[k]||'').localeCompare(String(a[k]||''))||(b.dbId||0)-(a.dbId||0);};}
-function _taskList(who,highOnly,q){return _todos.filter(function(t){return _taskShown(t,who,highOnly)&&_taskMatches(t,q);});}
-// The groups of one view, in order. The next timed task today comes first, ahead of anything overdue.
-function taskSections(view,list,today,now){
-  var of=function(g){return list.filter(function(t){return taskGroup(t,today)===g;}).sort(_taskSoonest);};
-  var out=[];
-  if(view==='today'){
-    var day=of('today'),next=day.filter(function(t){return t.time&&t.time>=now;})[0];
-    if(next)out.push({key:'next',label:'Next up',items:[next]});
-    out.push({key:'overdue',label:'Overdue',items:of('overdue')});
-    out.push({key:'today',label:'Today',items:day.filter(function(t){return t!==next;})});
-  } else if(view==='upcoming'){
-    var week=of('week');
-    for(var i=1;i<=7;i++){(function(d){out.push({key:'day',label:_taskDay(d,today,true),items:week.filter(function(t){return t.due===d;})});})(_addDays(today,i));}
-    out.push({key:'later',label:'Later',items:of('later')},{key:'nodate',label:'No date',items:of('nodate')});
-  } else out.push({key:'done',label:'Finished in the last 30 days',items:list.filter(function(t){return t.done;}).sort(_taskLatest('doneAt'))});
-  return out.filter(function(s){return s.items.length;});
+// One list, in this order. Finished is folded at the bottom.
+var _TASK_GROUPS=[['overdue','Overdue',['overdue']],['today','Today',['today']],['upcoming','Coming up',['week','later']],['nodate','No date',['nodate']],['done','Finished',['done']]];
+function taskSections(list,today){
+  return _TASK_GROUPS.map(function(g){
+    return {key:g[0],label:g[1],items:list.filter(function(t){return g[2].indexOf(taskGroup(t,today))>=0;}).sort(g[0]==='done'?_taskLatest('doneAt'):_taskSoonest)};
+  });
 }
-var _taskView='today',_taskFound=null;   // _taskFound: { kind: 'done' | 'deleted', rows, more }
-var _TASK_EMPTY={today:'Nothing to do today.',upcoming:'Nothing coming up.',done:'Nothing finished in the last 30 days.'};
-function setTaskView(v){_taskView=v;_taskFound=null;renderTodos();}
+var _doneOpen=false,_taskFound=null;   // _taskFound: { kind: 'done' | 'deleted', rows, more }
+function toggleDoneTasks(){_doneOpen=!_doneOpen;_taskFound=null;renderTodos();}
 function _taskQuery(){return String((document.getElementById('taskSearch')||{}).value||'').trim().toLowerCase();}
 function renderTodos(){
   var host=document.getElementById('todoListContainer');if(!host)return;
   var who=_taskWho();_fillWho('taskWho');
   var today=fmtToday(),q=_taskQuery(); // local calendar day: after 8pm in Michigan, UTC is already tomorrow
-  var list=_taskList(who,!!(document.getElementById('taskHighOnly')||{}).checked,q);
-  var tabs=document.getElementById('taskTabs');
-  if(tabs)tabs.innerHTML=_TASK_VIEWS.map(function(v){
-    var n=list.filter(function(t){return _taskViewOf(t,today)===v[0];}).length;
-    return '<button type="button" data-task-view="'+v[0]+'" aria-pressed="'+(v[0]===_taskView)+'">'+v[1]+' <span>'+n+'</span></button>';
-  }).join('');
-  var row=function(t){return _taskRowHtml(t,today,who);};
-  var html=taskSections(_taskView,list,today,_taskClockNow()).map(function(s){
-    return '<section class="task-group task-'+s.key+'"><h3 class="task-group-title">'+escHtml(s.label)+'</h3>'+s.items.map(row).join('')+'</section>';
+  var all=_todos.filter(function(t){return _taskShown(t,who)&&_taskMatches(t,q);}),secs=taskSections(all,today);
+  var row=function(t){return _taskRowHtml(t,today,who);},done=secs.pop(),open=_doneOpen||!!(q&&done.items.length);
+  var html=secs.filter(function(s){return s.items.length;}).map(function(s){
+    return '<section class="task-group task-'+s.key+'"><h3 class="task-group-title">'+escHtml(s.label)+' <span>'+s.items.length+'</span></h3>'+s.items.map(row).join('')+'</section>';
   }).join('');
   if(!html)html='<p class="task-none">'+(_tasksState==='failed'&&!_todos.length?'Tasks could not be loaded. <button type="button" class="link-btn" data-task-retry-load>Try again</button>':
-    !_tasksState&&!_todos.length&&_apiToken?'Loading tasks...':q?'No tasks match your search here.':_TASK_EMPTY[_taskView])+'</p>';
-  if(_taskView==='done'){
-    if(_taskFound)html+='<section class="task-group"><h3 class="task-group-title">'+(_taskFound.kind==='deleted'?'Deleted':'Older finished tasks')+'</h3>'+
+    !_tasksState&&!_todos.length&&_apiToken?'Loading tasks...':q?'No open tasks match your search.':'Nothing to do.')+'</p>';
+  html+='<section class="task-group task-done"><button type="button" class="task-fold" data-task-fold aria-expanded="'+open+'">'+SVG_CHEVRON+'Finished <span>'+done.items.length+'</span></button>';
+  if(open){
+    html+=done.items.map(row).join('')||'<p class="task-none">'+(q?'No finished tasks match your search':'Nothing finished')+' in the last 30 days.</p>';
+    if(_taskFound)html+='<h3 class="task-group-title">'+(_taskFound.kind==='deleted'?'Deleted':'Older finished tasks')+'</h3>'+
       (_taskFound.rows.map(row).join('')||'<p class="task-none">'+(_taskFound.kind==='deleted'?'No deleted tasks':'No older finished tasks')+(q?' match your search':'')+'.</p>')+
-      (_taskFound.more?'<p class="task-none">Only the latest 200 are shown. Search to narrow it down.</p>':'')+'</section>';
+      (_taskFound.more?'<p class="task-none">Only the latest 200 are shown. Search to narrow it down.</p>':'');
     html+='<p class="task-more"><button type="button" class="link-btn" data-task-find="done">Show older finished tasks</button><button type="button" class="link-btn" data-task-find="deleted">Show deleted tasks</button></p>';
   }
+  html+='</section>';
   _keepTaskFocus(host,function(){host.innerHTML=html;});
 }
 // A redraw replaces every row; whoever is working by keyboard keeps their place.
@@ -7354,7 +7340,7 @@ function _taskPerson(email){var e=String(email||'').toLowerCase();var p=_lists.p
 function _taskStamp(v){var s=String(v||'');if(!s)return '';var d=new Date(/Z|[+-]\d\d:\d\d$/.test(s)?s:s+'Z');return isNaN(d)?'':String(d.getMonth()+1).padStart(2,'0')+'/'+String(d.getDate()).padStart(2,'0')+'/'+d.getFullYear();}
 // onClient: the row is on that client's own page, so it doesn't repeat the name.
 function _taskRowHtml(t,today,who,onClient){
-  var id=escHtml(String(t.id)),name=onClient?'':_taskClientName(t.clientId),bits=[];
+  var id=escHtml(String(t.id)),name=onClient?'':_taskClientName(t.clientId),bits=[],star=t.priority==='high';
   if(name)bits.push('<button type="button" class="task-client" data-task-client="'+escHtml(String(t.clientId))+'">'+escHtml(name)+'</button>');
   if(t.waitingOn&&!t.done)bits.push('<span class="task-wait">Waiting on '+escHtml((_TASK_WAITING.filter(function(w){return w[0]===t.waitingOn;})[0]||[0,t.waitingOn])[1])+'</span>');
   if(!t.assignedTo){if(who!=='-')bits.push('<span>Not assigned</span>');}
@@ -7363,21 +7349,26 @@ function _taskRowHtml(t,today,who,onClient){
   if(t.deleted)bits.push('<span>'+escHtml(['Deleted',_taskStamp(t.deletedAt),_taskPerson(t.deletedBy)&&'by '+_taskPerson(t.deletedBy)].filter(Boolean).join(' '))+'</span>');
   if(t._unsaved)bits.push('<span class="task-unsaved">Not saved</span> <button type="button" class="link-btn" data-task-again="'+id+'">Try again</button> <button type="button" class="link-btn" data-task-drop="'+id+'">Remove</button>');
   var late=!t.done&&t.due&&(t.due<today||(t.due===today&&t.time&&t.time<_taskClockNow()));
-  var right=t.deleted?'<button type="button" class="btn" data-task-restore="'+id+'">Restore</button>':
-    t.done?'<span class="task-when">'+escHtml(['Done',_taskStamp(t.doneAt)].filter(Boolean).join(' '))+'</span>':
-    '<button type="button" class="task-when'+(late?' late':'')+(t.due?'':' none')+'" data-task-when="'+id+'" title="Change the date"'+(t.dbId?'':' disabled')+'>'+escHtml(_taskWhen(t,today))+'</button>';
-  return '<div class="task-row'+(t.done?' done':'')+'" data-task-row="'+id+'">'+
+  if(t.done&&!t.deleted)bits.push('<span>'+escHtml(['Done',_taskStamp(t.doneAt)].filter(Boolean).join(' '))+'</span>');
+  if(!t.done&&!t.deleted)bits.unshift('<button type="button" class="task-when'+(late?' late':'')+(t.due?'':' none')+'" data-task-when="'+id+'" title="Change the date"'+(t.dbId?'':' disabled')+'>'+escHtml(_taskWhen(t,today))+'</button>');
+  return '<div class="task-row'+(t.done?' done':'')+(_taskPanel&&String(_taskPanel.id)===String(t.id)?' on':'')+'" data-task-row="'+id+'">'+
     (t.deleted?'':'<input type="checkbox" class="task-tick" data-task-tick="'+id+'" aria-label="'+(t.done?'Reopen: ':'Mark done: ')+escHtml(t.task)+'"'+(t.done?' checked':'')+(t.dbId?'':' disabled')+'>')+
     '<div class="task-main">'+(t.deleted||!t.dbId?'<span class="task-text">'+escHtml(t.task)+'</span>':'<button type="button" class="task-text" data-task-open="'+id+'">'+escHtml(t.task)+'</button>')+
-      (bits.length?'<div class="task-meta">'+bits.join('')+'</div>':'')+'</div>'+
-    (t.priority==='high'&&!t.done?'<span class="task-prio high">High</span>':t.priority==='low'&&!t.done?'<span class="task-prio">Low</span>':'')+right+'</div>';
+      '<div class="task-meta">'+bits.join('')+'</div></div>'+
+    (t.deleted?'<button type="button" class="btn" data-task-restore="'+id+'">Restore</button>':t.done?'':
+      '<button type="button" class="task-star" data-task-star="'+id+'" aria-pressed="'+star+'" aria-label="Important: '+escHtml(t.task)+'" title="'+(star?'Important':'Mark as important')+'"'+(t.dbId?'':' disabled')+'>'+SVG_STAR+'</button>')+'</div>';
+}
+function starTask(id){
+  var t=_taskById(id);if(!t||!t.dbId)return;
+  return changeTask(t,{priority:t.priority==='high'?'normal':'high'});
 }
 // Finished tasks of any age, or deleted ones, from the server.
 function findTasks(kind){
   var btn=document.querySelector('[data-task-find="'+kind+'"]');if(btn)btn.disabled=true;
   var q=_taskQuery(),gen=_sessionGen;
   return _taskSearchAPI({text:q,deleted:kind==='deleted'}).then(function(r){
-    if(gen!==_sessionGen||_taskView!=='done'||_taskQuery()!==q)return;
+    if(gen!==_sessionGen||_taskQuery()!==q)return;
+    _doneOpen=true;
     var have={};_todos.forEach(function(t){if(!t.deleted)have[t.id]=1;});
     _taskFound={kind:kind,more:!!r.more,rows:r.tasks.map(function(x){return _taskFill({},x);}).filter(function(t){return !have[t.id];})};
     renderTodos();
@@ -7390,6 +7381,7 @@ function _taskSearchAPI(body){
 function taskClientAC(el){
   var v=el.value.toLowerCase().trim(),list=el.parentNode.querySelector('.autocomplete-list');
   el.dataset.clientId='';
+  if(el.id==='todoClientInput')_add.client=true;
   _taskAddNote();
   if(!list)return;
   var hits=v.length<2?[]:(clients||[]).filter(function(c){return ((c.f_firstName||'')+' '+(c.f_lastName||'')).toLowerCase().indexOf(v)>=0;}).slice(0,8);
@@ -7400,6 +7392,7 @@ function taskClientAC(el){
 }
 function _taskPickClient(el,id){
   el.value=_taskClientName(id);el.dataset.clientId=String(id);
+  if(el.id==='todoClientInput')_add.client=true;
   var list=el.parentNode.querySelector('.autocomplete-list');if(list)list.style.display='none';
   _taskAddNote();
 }
@@ -7415,9 +7408,12 @@ function _taskClientIn(el){
 }
 // ── The add line ──
 function _taskEl(id){return document.getElementById(id);}
+// What the person set by hand is theirs; the rest follows what they type.
+var _add={};   // day, time, client: set by hand. pick: choosing a date. keep: leave the words as typed
 function resetTaskAdd(){
   var set=function(id,v){var el=_taskEl(id);if(el)el.value=v;};
-  set('todoTaskInput','');set('todoClientInput','');set('todoTimeInput','');set('todoDueInput',fmtToday());
+  _add={};
+  set('todoTaskInput','');set('todoClientInput','');set('todoDueInput',fmtToday());_setTime('todoTimeInput','');
   var c=_taskEl('todoClientInput'),list=c&&c.parentNode.querySelector('.autocomplete-list');
   if(c)c.dataset.clientId='';
   if(list)list.style.display='none';
@@ -7431,38 +7427,145 @@ function _taskDayButtons(day){
   var today=fmtToday();
   return _TASK_DAYS.map(function(d){var v=_addDays(today,d[1]);return '<button type="button" data-task-day="'+v+'" aria-pressed="'+(v===day)+'">'+d[0]+'</button>';}).join('');
 }
-// The day buttons follow the date box, and a client's open tasks show before another one is added.
+// Every half hour of the working day, plus the time already set if it is another one.
+function _timeOptions(v){
+  var all=[];
+  for(var m=480;m<=1200;m+=30)all.push(String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0'));
+  if(v&&all.indexOf(v)<0)all.push(v);
+  return '<option value="">No time</option>'+all.sort().map(function(t){return '<option value="'+escHtml(t)+'"'+(t===v?' selected':'')+'>'+escHtml(_taskTime(t)||t)+'</option>';}).join('');
+}
+function _setTime(id,v){var el=_taskEl(id);if(el)el.innerHTML=_timeOptions(v);}
+// ── Reading a day and time out of what was typed, like "call Ann tomorrow 2pm" ──
+var _WEEKDAYS=['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
+var _MONTHS=['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
+var _LINE_DAY=new RegExp('(^|\\s)(?:(on|by|for|due|before|after|until|till|from|since|last|every|about|around)\\s+)?(?:(today)|(tom+or+ow|tmrw)|(next week)|in (\\d{1,2}|a|one|two|three) (day|week)s?|(?:(next|this)\\s+)?('+_WEEKDAYS.join('|')+')|'+
+  '(\\d{1,2})/(\\d{1,2})(?:/(\\d{4}|\\d{2}))?|(jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\\.? (\\d{1,2})(?:st|nd|rd|th)?(?:,? (\\d{4}))?)(?=$|[\\s,.;!?)])','gi');
+var _LINE_TIME=/(^|\s)(?:(at|by|for|after|around|about|before|until|till|from)\s+)?(?:(\d{1,2})(?::([0-5]\d))?\s?([ap])\.?m\.?|(noon))(?=$|[\s,.;!?)])/i;
+var _LINE_AT=/(^|\s)at\s+(\d{1,2})(?::([0-5]\d)(?=$|[\s,.;!?)])|\s*$)/i;
+var _LINE_RANGE=/\d\s*(?:[ap]m)?\s*(?:-|–|to)\s*\d{1,2}(?::\d\d)?\s*[ap]m/i;
+function _lineDate(y,mo,d,today){
+  var make=function(yr){var x=new Date(yr,mo-1,d,12);return x.getMonth()===mo-1&&x.getDate()===d?yr+'-'+String(mo).padStart(2,'0')+'-'+String(d).padStart(2,'0'):'';};
+  if(y)return make(y<100?2000+y:y)>=today?make(y<100?2000+y:y):'';
+  var v=make(+today.slice(0,4));
+  return v&&v>=today?v:make(+today.slice(0,4)+1);
+}
+function readTaskLine(text,today){
+  var left=String(text||''),due='',time='',m;
+  var cut=function(m){left=left.slice(0,m.index)+' '+left.slice(m.index+m[0].length);};
+  _LINE_DAY.lastIndex=0;
+  while(!due&&(m=_LINE_DAY.exec(left))){
+    _LINE_DAY.lastIndex=m.index+m[0].length;
+    var lead=(m[2]||'').toLowerCase();
+    if(lead&&!/^(on|by|for|due)$/.test(lead))continue;   // "before Friday" and "every Monday" are not a day to do it
+    if(m[3])due=today;
+    else if(m[4])due=_addDays(today,1);
+    else if(m[5])due=_addDays(today,7);
+    else if(m[6])due=_addDays(today,({a:1,one:1,two:2,three:3}[m[6].toLowerCase()]||+m[6])*(m[7].toLowerCase()==='week'?7:1));
+    else if(m[9]){
+      var now=new Date(today+'T12:00:00').getDay(),want=_WEEKDAYS.indexOf(m[9].toLowerCase());
+      // "Next Friday" is the one in the week after this one, counting weeks from Monday.
+      due=_addDays(today,(m[8]||'').toLowerCase()==='next'?7-(now+6)%7+(want+6)%7:(want-now+7)%7||7);
+    }
+    // A bare 1/1 is more often a coverage date than the day to do something.
+    else if(lead&&lead!=='for')due=m[10]?_lineDate(+m[12]||0,+m[10],+m[11],today):_lineDate(+m[15]||0,_MONTHS.indexOf(m[13].slice(0,3).toLowerCase())+1,+m[14],today);
+    if(due)cut(m);
+  }
+  if(!_LINE_RANGE.test(left)){
+    m=_LINE_TIME.exec(left);
+    if(m){
+      var how=(m[2]||'').toLowerCase(),h=m[6]?12:+m[3];
+      if(h>=1&&h<=12&&!/^(before|until|till|from)$/.test(how)){
+        time=String(m[6]?12:h%12+(m[5].toLowerCase()==='p'?12:0)).padStart(2,'0')+':'+(m[4]||'00');
+        if(!/^(after|around|about)$/.test(how))cut(m);   // "after 3pm" says more than the time does
+      }
+    } else if((m=_LINE_AT.exec(left))&&+m[2]>=1&&(+m[2]<=12||(m[3]&&+m[2]<24))){
+      time=String(+m[2]<8?+m[2]+12:+m[2]).padStart(2,'0')+':'+(m[3]||'00');
+      cut(m);
+    }
+  }
+  return {task:left.replace(/\s+/g,' ').replace(/\s+([,.;!?)])/g,'$1').trim(),due:due,time:time};
+}
+// First names that are also everyday words only count with the last name.
+var _WORD_NAMES=' will bill mark may grace hope joy art rich frank dawn april june august rob pat sue drew chase grant summer autumn faith penny miles chip page case dean christian price ray ';
+// The client a line is about: { id } for one, { many } when a few share the name.
+function _lineClient(text){
+  var flat=function(v){return ' '+String(v||'').toLowerCase().replace(/[^a-z0-9\u00c0-\u024f]+/g,' ').trim()+' ';},line=flat(text),full=[],first=[];
+  (clients||[]).forEach(function(c){
+    var f=flat(c.f_firstName).trim(),l=flat(c.f_lastName).trim(),one=f.split(' ')[0];
+    if(f&&l&&line.indexOf(' '+f+' '+l+' ')>=0)full.push(c);
+    else if(one.length>2&&_WORD_NAMES.indexOf(' '+one+' ')<0&&line.indexOf(' '+one+' ')>=0)first.push(c);
+  });
+  var hits=full.length?full:first;
+  return hits.length===1?{id:String(hits[0]._id)}:hits.length>1&&hits.length<=5?{many:hits}:{};
+}
+function _addRead(){
+  var text=(_taskEl('todoTaskInput')||{}).value||'',r=readTaskLine(text,fmtToday());
+  return _add.keep||!(r.due||r.time)?{task:text.trim(),due:'',time:''}:r;
+}
+function _taskAddTyped(){
+  var r=_addRead(),c=_taskEl('todoClientInput');
+  if(!_taskEl('todoTaskInput').value)_add.keep=false;
+  if(!_add.day)_taskEl('todoDueInput').value=r.due||fmtToday();
+  if(!_add.time)_setTime('todoTimeInput',r.time);
+  if(!_add.client){var id=_lineClient(r.task).id||'';c.dataset.clientId=id;c.value=id?_taskClientName(id):'';}
+  _taskAddNote();
+}
+// Redraws what follows the add line: the day list, how the words were read, which client, and what is already open.
 function _taskAddNote(){
-  var days=_taskEl('taskAddDays');if(days)days.innerHTML=_taskDayButtons((_taskEl('todoDueInput')||{}).value);
-  var el=_taskEl('todoClientNote'),c=_taskEl('todoClientInput');if(!el||!c)return;
+  var due=_taskEl('todoDueInput'),day=_taskEl('todoDaySelect'),el=_taskEl('todoClientNote'),c=_taskEl('todoClientInput');
+  if(!due||!day||!el||!c)return;
+  var today=fmtToday(),v=due.value,days=_TASK_DAYS.map(function(d){return [_addDays(today,d[1]),d[0]];});
+  if(v&&!_add.pick&&!days.some(function(d){return d[0]===v;}))days.push([v,_taskDay(v,today)]);
+  day.innerHTML=days.concat([['pick','Pick a date'],['','No date']]).map(function(d){return '<option value="'+escHtml(d[0])+'">'+escHtml(d[1])+'</option>';}).join('');
+  day.value=_add.pick?'pick':v;
+  due.hidden=!_add.pick;
+  var r=_addRead(),time=_taskEl('todoTimeInput').value,read=_taskEl('todoRead');
+  read.innerHTML=r.task&&(r.due||r.time)?'<span>Saves as "'+escHtml(r.task)+'"'+(v?', '+escHtml(_taskDay(v,today,true).replace(/^To/,'to')):'')+(time?' at '+escHtml(_taskTime(time)):'')+'.</span> <button type="button" class="link-btn" data-add-keep>Keep my words</button>':'';
+  var many=!_add.client&&!c.value&&_lineClient(r.task).many;
+  _taskEl('todoWhich').innerHTML=many?'<span>Which client?</span> '+many.map(function(x){return '<button type="button" class="link-btn" data-add-client="'+escHtml(String(x._id))+'">'+escHtml(_taskClientName(x._id)+(x.f_dob?', '+_rvDate(x.f_dob):''))+'</button>';}).join(' '):'';
   var open=c.dataset.clientId?_todos.filter(function(t){return !t.done&&!t.deleted&&t.clientId===c.dataset.clientId;}).sort(_taskSoonest):[];
-  el.textContent=open.length?'Already open for '+c.value+': '+open.slice(0,3).map(function(t){return t.task+(t.due?' ('+_taskWhen(t,fmtToday())+')':'');}).join('; ')+(open.length>3?'; and '+(open.length-3)+' more':''):'';
+  el.textContent=open.length?'Already open for '+c.value+': '+open.slice(0,3).map(function(t){return t.task+(t.due?' ('+_taskWhen(t,today)+')':'');}).join('; ')+(open.length>3?'; and '+(open.length-3)+' more':''):'';
+}
+function _taskAddDay(v){
+  _add.day=true;_add.pick=v==='pick';
+  var due=_taskEl('todoDueInput');
+  if(!_add.pick)due.value=v;else if(!due.value)due.value=fmtToday();
+  _taskAddNote();
+  if(_add.pick){due.focus();try{due.showPicker();}catch(e){}}
 }
 function openAddTodo(){
   resetTaskAdd();
   var el=_taskEl('todoTaskInput');if(el)el.focus();
 }
-function openAddTodoForClient(clientId){
+function openAddTodoForClient(clientId,day){
   showView('todo');
   var v=_taskEl('viewTodo');if(v&&v.style.display==='none')return;   // stayed to finish an unsaved form
   openAddTodo();
+  if(day)_taskAddDay(day);
   _taskPickClient(_taskEl('todoClientInput'),clientId);
 }
+// After a client's task is finished: the next one for them, starting tomorrow.
+function _taskFollowUp(clientId){
+  _hideUndo();
+  var typed=_taskEl('todoTaskInput');
+  if(typed&&typed.value.trim()){toast('Add or clear the task you started typing first.','info',8000);showView('todo');typed.focus();return;}
+  openAddTodoForClient(clientId,_addDays(fmtToday(),1));
+}
 function saveTodo(){
-  var text=_taskEl('todoTaskInput').value.trim();
-  if(!text){_taskEl('todoTaskInput').focus();return;}
+  var text=_addRead().task,box=_taskEl('todoTaskInput');
+  if(!text){if(box.value.trim())toast('Say what needs to be done.','error',8000);box.focus();return;}
   var due=_taskEl('todoDueInput').value,time=(_taskEl('todoTimeInput')||{}).value||'';
-  if(time&&!due){toast('Pick a day to go with the time.','error',8000);_taskEl('todoDueInput').focus();return;}
+  if(time&&!due){toast('Pick a day to go with the time.','error',8000);_taskEl('todoDaySelect').focus();return;}
   var clientId=_taskClientIn(_taskEl('todoClientInput'));if(clientId===null)return;
   var key=_newOpId();
   var t={id:'new-'+key,createKey:key,task:text,note:'',due:due,time:time,priority:'normal',waitingOn:'',done:false,deleted:false,
     created:new Date().toISOString(),clientId:clientId,assignedTo:(_taskEl('todoAssignInput')||{}).value||''};
   _todos.unshift(t);
-  resetTaskAdd();_taskEl('todoTaskInput').focus();
+  resetTaskAdd();box.focus();
   _tasksDraw(t);
-  var today=fmtToday(),v=_taskViewOf(t,today);
-  if(!_taskShown(t,_taskWho(),false))toast('Added to '+(t.assignedTo?t.assignedTo+'\'s':'unassigned')+' tasks.','success');
-  else if(v!==_taskView)toast('Added to '+(v==='today'?'Today':'Upcoming')+'.','success');
+  var today=fmtToday();
+  if(!_taskShown(t,_taskWho()))toast('Added to '+(t.assignedTo?t.assignedTo+'\'s':'unassigned')+' tasks.','success');
+  else if(due!==today)toast('Added '+(due?'for '+_taskDay(due,today,true).replace(/^To/,'to')+(time?' at '+_taskTime(time):''):'with no date')+'.','success');
   return _taskAdd(t);
 }
 // Nothing is kept on this device, so a task the server didn't take says so on its row until it is tried again.
@@ -7475,14 +7578,14 @@ function _taskAdd(t){
 // ── Changing the date on the row ──
 function _closeTaskWhen(){var p=document.getElementById('taskWhenPop');if(p)p.remove();}
 function openTaskWhen(btn){
-  var open=document.getElementById('taskWhenPop'),same=open&&open.parentNode===btn.parentNode;
+  var row=btn.closest('.task-row'),open=document.getElementById('taskWhenPop'),same=open&&open.parentNode===row;
   _closeTaskWhen();if(same)return;
   var t=_taskById(btn.getAttribute('data-task-when'));if(!t)return;
   var p=document.createElement('div');
   p.id='taskWhenPop';p.className='task-pop';p.setAttribute('role','dialog');p.setAttribute('aria-label','Change the date');p.dataset.task=t.id;
   p.innerHTML='<div class="task-days">'+_taskDayButtons(t.due)+(t.waitingOn||!t.due?'':'<button type="button" data-task-day="">No date</button>')+'</div>'+
-    '<div class="task-pop-row"><input type="date" aria-label="Date" value="'+escHtml(t.due)+'"><input type="time" aria-label="Time" value="'+escHtml(t.time)+'"><button type="button" class="btn btn-blue" data-task-when-set>Set</button></div>';
-  btn.parentNode.appendChild(p);
+    '<div class="task-pop-row"><input type="date" aria-label="Date" value="'+escHtml(t.due)+'"><select aria-label="Time">'+_timeOptions(t.time)+'</select><button type="button" class="btn btn-blue" data-task-when-set>Set</button></div>';
+  row.appendChild(p);
   p.querySelector('button').focus();
 }
 function _movedTo(day,time){return 'Moved to '+_taskDay(day,fmtToday(),true).replace(/^To/,'to')+(time?' at '+_taskTime(time):'')+'.';}
@@ -7494,7 +7597,7 @@ function _moveTask(id,day,time){
 }
 // ── The panel: everything about one task, next to the list ──
 var _taskPanel=null;   // { id, base, version }: the task as the panel last knew it
-var _PANEL={task:'Task',clientId:'Client',due:'Date',time:'Time',waitingOn:'Waiting on',assignedTo:'Assigned to',priority:'Priority',note:'Notes'};
+var _PANEL={task:'Task',clientId:'Client',due:'Day',time:'Time',waitingOn:'Waiting on',assignedTo:'Assigned to',priority:'Priority',note:'Notes'};
 function _panelOf(t){var o={};Object.keys(_PANEL).forEach(function(k){o[k]=t[k]||(k==='priority'?'normal':'');});return o;}
 function _panelField(k){return document.querySelector('#taskPanel [data-task-field="'+k+'"]');}
 function _panelTyped(){
@@ -7517,7 +7620,7 @@ function openTaskPanel(id){
   _taskPanelLeave(function(){
     _closeTaskWhen();
     _taskPanel={id:t.id,base:_panelOf(t),version:t.version};
-    _drawTaskPanel(t);
+    _drawTaskPanel(t);_markOpenRow();
     var el=_panelField('task');if(el)el.focus();
   });
 }
@@ -7525,23 +7628,26 @@ function _drawTaskPanel(t){
   var p=document.getElementById('taskPanel');if(!p)return;
   var b=_taskPanel.base,c=_taskClient(b.clientId),opt=function(v,label,sel){return '<option value="'+escHtml(v)+'"'+(v===sel?' selected':'')+'>'+escHtml(label)+'</option>';};
   var by=function(what,at,who){var d=_taskStamp(at),w=_taskPerson(who);return d?what+' '+d+(w?' by '+w:''):'';};
-  p.innerHTML='<form autocomplete="off"><header><h3>'+(t.done?'Finished task':'Task')+'</h3><button type="button" class="icon-btn" data-task-close title="Close" aria-label="Close">'+SVG_X+'</button></header>'+
-    '<div class="tp-body"><p class="tp-note" role="alert" hidden></p><fieldset>'+
+  p.innerHTML='<form autocomplete="off"><header><h3>'+(t.done?'Finished task':'Task')+'</h3><span class="tp-tools"><button type="button" class="task-star" data-panel-star aria-label="Important">'+SVG_STAR+'</button><button type="button" class="icon-btn" data-task-close title="Close" aria-label="Close">'+SVG_X+'</button></span></header>'+
+    '<div class="tp-body"><p class="tp-note" role="alert" hidden></p><fieldset><input type="hidden" id="tpPrio" data-task-field="priority" value="'+escHtml(b.priority)+'">'+
     '<div class="field"><label for="tpTask">Task</label><textarea id="tpTask" data-task-field="task" rows="2" maxlength="500">'+escHtml(b.task)+'</textarea></div>'+
     '<div class="field"><label for="tpClient">Client</label><div class="autocomplete-wrap"><input id="tpClient" data-task-field="clientId" data-task-ac data-client-id="'+escHtml(b.clientId)+'" value="'+escHtml(_taskClientName(b.clientId))+'" placeholder="None"><div class="autocomplete-list"></div></div>'+
-      (c?'<p class="tp-client"><button type="button" class="link-btn" data-task-client="'+escHtml(b.clientId)+'">Open client</button>'+(c.f_phone?'<a href="tel:'+escHtml(String(c.f_phone).replace(/[^\d+]/g,''))+'">'+escHtml(c.f_phone)+'</a>':'')+'</p>':'')+'</div>'+
+      (c?'<p class="tp-client">'+(c.f_phone?'<a href="tel:'+escHtml(String(c.f_phone).replace(/[^\d+]/g,''))+'">'+escHtml(c.f_phone)+'</a>':'')+'<button type="button" class="link-btn" data-task-client="'+escHtml(b.clientId)+'">Open client</button></p>':'')+'</div>'+
     '<div id="tpCall">'+(t.done?'':_callHtml(t,{who:_callGuess(t)}))+'</div>'+
-    '<div class="tp-two"><div class="field"><label for="tpDue">Date</label><input type="date" id="tpDue" data-task-field="due" value="'+escHtml(b.due)+'"></div>'+
-    '<div class="field"><label for="tpTime">Time</label><input type="time" id="tpTime" data-task-field="time" value="'+escHtml(b.time)+'"></div></div>'+
-    '<div class="field"><label for="tpWait">Waiting on</label><select id="tpWait" data-task-field="waitingOn">'+opt('','Nobody',b.waitingOn)+_TASK_WAITING.map(function(w){return opt(w[0],w[0],b.waitingOn);}).join('')+'</select><p class="tp-hint">The date is when to follow up.</p></div>'+
+    '<div class="tp-two"><div class="field"><label for="tpDue">Day</label><input type="date" id="tpDue" data-task-field="due" value="'+escHtml(b.due)+'"></div>'+
+    '<div class="field"><label for="tpTime">Time</label><select id="tpTime" data-task-field="time">'+_timeOptions(b.time)+'</select></div></div>'+
+    '<div class="field"><label for="tpNote">Notes</label><textarea id="tpNote" data-task-field="note" rows="5" maxlength="4000">'+escHtml(b.note)+'</textarea></div>'+
     '<div class="tp-two"><div class="field"><label for="tpWho">Assigned to</label><select id="tpWho" data-task-field="assignedTo">'+_agentOptions(b.assignedTo,'Not assigned')+'</select></div>'+
-    '<div class="field"><label for="tpPrio">Priority</label><select id="tpPrio" data-task-field="priority">'+opt('high','High',b.priority)+opt('normal','Normal',b.priority)+opt('low','Low',b.priority)+'</select></div></div>'+
-    '<div class="field"><label for="tpNote">Notes</label><textarea id="tpNote" data-task-field="note" rows="6" maxlength="4000">'+escHtml(b.note)+'</textarea></div>'+
+    '<div class="field"><label for="tpWait">Waiting on</label><select id="tpWait" data-task-field="waitingOn">'+opt('','Nobody',b.waitingOn)+_TASK_WAITING.map(function(w){return opt(w[0],w[0],b.waitingOn);}).join('')+'</select><p class="tp-hint">The day is when to follow up.</p></div></div>'+
     '<p class="tp-hint">'+escHtml([by('Added',t.created,t.createdBy),t.done?by('Finished',t.doneAt,t.doneBy):by('Last changed',t.updated,t.updatedBy)].filter(Boolean).join('. '))+'</p></fieldset></div>'+
     '<footer><button type="submit" class="btn btn-blue">Save</button><button type="button" class="btn" data-task-finish>'+(t.done?'Reopen':'Mark done')+'</button><button type="button" class="link-btn tp-del" data-task-delete>Delete</button></footer></form>';
+  _panelStar();
   _panelWaitHint();
   p.hidden=false;
 }
+function _panelStar(){var b=document.querySelector('[data-panel-star]'),on=_panelField('priority').value==='high';b.setAttribute('aria-pressed',on);b.title=on?'Important':'Mark as important';}
+// The row whose details are open stands out in the list.
+function _markOpenRow(){document.querySelectorAll('[data-task-row]').forEach(function(r){r.classList.toggle('on',!!_taskPanel&&r.getAttribute('data-task-row')===String(_taskPanel.id));});}
 function _panelWaitHint(){var el=_panelField('waitingOn');if(el)el.parentNode.querySelector('.tp-hint').hidden=!el.value;}
 // Brings a newer copy of the task into the open panel. What was typed stays; the rest follows.
 // Returns the fields changed in both places.
@@ -7554,11 +7660,12 @@ function _panelRebase(t){
     var el=_panelField(k);
     if(k==='clientId'){el.value=_taskClientName(now[k]);el.dataset.clientId=now[k];}
     else if(k==='assignedTo')el.innerHTML=_agentOptions(now[k],'Not assigned');
+    else if(k==='time')el.innerHTML=_timeOptions(now[k]);
     else el.value=now[k];
   });
   _taskPanel.base=now;_taskPanel.version=t.version;
   document.querySelector('#taskPanel [data-task-finish]').textContent=t.done?'Reopen':'Mark done';
-  _panelWaitHint();
+  _panelWaitHint();_panelStar();
   // Whoever was being called, it was about the client this task had then: ask again who it was.
   if(call){if(now.clientId!==was.clientId){call.who='';call.moved=true;}_taskEl('tpCall').innerHTML=_callHtml(t,call);}
   return clash;
@@ -7579,7 +7686,8 @@ function saveTaskPanel(extra){
     _taskKeep(t);
     if(_taskPanel===p)closeTaskPanel(true);
     _tasksDraw(t);
-    toast(!_taskShown(t,_taskWho(),false)&&fields.assignedTo?'Moved to '+t.assignedTo+'\'s tasks.':extra&&extra.done?'Task done.':extra?'Task reopened.':'Task saved.','success');
+    if(extra&&extra.done){_offerUndo('Task done.',t,{done:false});return;}
+    toast(!_taskShown(t,_taskWho())&&fields.assignedTo?'Moved to '+t.assignedTo+'\'s tasks.':extra?'Task reopened.':'Task saved.','success');
   },function(e){_panelFailed(p,t,e,false);});
 }
 function _panelBusy(on){document.querySelectorAll('#taskPanel fieldset,#taskPanel footer button').forEach(function(x){x.disabled=on;});}
@@ -7646,14 +7754,14 @@ function _callHtml(t,s){
   var name=_taskClientName(t.clientId)||'the client',carriers=_callCarriers(t.clientId);
   var opts=[['','Pick who you called'],['Client',name]].concat((carriers.length?carriers:['']).map(function(n){return ['Carrier|'+n,n||'The carrier'];}),[['Marketplace','The Marketplace'],['Someone else','Someone else']]);
   var can=!!t.clientId;
-  return '<div class="tp-call"><h4>After a call</h4>'+
+  return '<div class="tp-call">'+
     (s.moved?'<p class="tp-note">'+escHtml(can?'This task is now about '+name+'. Pick who you really called. A call about someone else goes on their own page.':'This task no longer has a client, so the call can\'t be logged here.')+'</p>':'<p class="tp-hint">'+escHtml(_callLast(t))+'</p>')+
-    '<div class="field"><label for="tpCalled">Who you called</label><select id="tpCalled" data-call-who'+(can?'':' disabled')+'>'+opts.map(function(o){return '<option value="'+escHtml(o[0])+'"'+(o[0]===s.who?' selected':'')+'>'+escHtml(o[1])+'</option>';}).join('')+'</select></div>'+
+    '<div class="field"><label for="tpCalled">After a call with</label><select id="tpCalled" data-call-who'+(can?'':' disabled')+'>'+opts.map(function(o){return '<option value="'+escHtml(o[0])+'"'+(o[0]===s.who?' selected':'')+'>'+escHtml(o[1])+'</option>';}).join('')+'</select></div>'+
     '<div class="tp-results">'+[['No answer','No answer'],['Left voicemail','Left voicemail'],['Spoke','Spoke with them']].map(function(b){return '<button type="button" class="btn" data-call-result="'+b[0]+'"'+(b[0]==='Spoke'?' aria-expanded="'+!!s.open+'"':'')+(can?'':' disabled')+'>'+b[1]+'</button>';}).join('')+'</div>'+
     (s.open?'<div class="tp-spoke"><div class="field"><label for="tpCallNote">What was said (optional)</label><textarea id="tpCallNote" rows="3" maxlength="2000">'+escHtml(s.note||'')+'</textarea></div>'+
       '<div class="tp-next" role="radiogroup" aria-label="What is next"><label><input type="radio" name="tpNext" value="done"'+(s.next==='done'?' checked':'')+'> The task is done</label>'+
       '<label><input type="radio" name="tpNext" value="follow"'+(s.next==='follow'?' checked':'')+'> Follow up on</label>'+
-      '<div class="tp-two"><input type="date" id="tpCallDue" aria-label="Follow-up date" min="'+fmtToday()+'" value="'+escHtml(s.due||'')+'"><input type="time" id="tpCallTime" aria-label="Follow-up time (optional)" value="'+escHtml(s.time||'')+'"></div></div>'+
+      '<div class="tp-two"><input type="date" id="tpCallDue" aria-label="Follow-up date" min="'+fmtToday()+'" value="'+escHtml(s.due||'')+'"><select id="tpCallTime" aria-label="Follow-up time (optional)">'+_timeOptions(s.time||'')+'</select></div></div>'+
       '<p class="tp-call-save"><button type="button" class="btn btn-blue" data-call-save'+(can?'':' disabled')+'>Save call</button><button type="button" class="link-btn" data-call-cancel>Cancel</button></p></div>':
       '<p class="tp-hint" data-call-hint>'+escHtml(_callHint())+'</p>')+'</div>';
 }
@@ -7701,7 +7809,7 @@ function closeTaskPanel(sure){
   if(!sure){_taskPanelLeave(function(){});return;}
   var id=String(_taskPanel.id),p=document.getElementById('taskPanel');
   var inside=p&&p.contains(document.activeElement);
-  _taskPanel=null;
+  _taskPanel=null;_markOpenRow();
   if(p){p.hidden=true;p.innerHTML='';}
   if(inside){var b=Array.from(document.querySelectorAll('[data-task-open]')).filter(function(x){return x.getAttribute('data-task-open')===id;})[0];if(b)b.focus();}
 }
@@ -7718,17 +7826,21 @@ document.addEventListener('click',function(e){
   else if((b=hit('[data-task-when]')))openTaskWhen(b);
   else if((b=hit('[data-task-day]'))){
     var pop=hit('#taskWhenPop'),day=b.getAttribute('data-task-day');
-    if(pop)_moveTask(pop.dataset.task,day,pop.querySelector('[type=time]').value);
-    else{_taskEl('todoDueInput').value=day;_taskAddNote();}
+    if(pop)_moveTask(pop.dataset.task,day,pop.querySelector('select').value);
   }
   else if(hit('[data-task-when-set]')){
-    var box=hit('#taskWhenPop'),d=box.querySelector('[type=date]').value,tm=box.querySelector('[type=time]').value;
+    var box=hit('#taskWhenPop'),d=box.querySelector('[type=date]').value,tm=box.querySelector('select').value;
     if(!d&&tm){toast('Pick a date to go with the time.','error');return;}
     if(!d&&(_taskById(box.dataset.task)||{}).waitingOn){toast('Pick a date to follow up on when the task is waiting on someone.','error',8000);return;}
     _moveTask(box.dataset.task,d,tm);
   }
   else if((b=hit('[data-task-client]'))){var cid=b.getAttribute('data-task-client');_taskPanelLeave(function(){editClient(cid);});}
-  else if((b=hit('[data-task-view]')))setTaskView(b.getAttribute('data-task-view'));
+  else if(hit('[data-task-fold]'))toggleDoneTasks();
+  else if((b=hit('[data-task-star]')))starTask(b.getAttribute('data-task-star'));
+  else if(hit('[data-panel-star]')){var pr=_panelField('priority');pr.value=pr.value==='high'?'normal':'high';_panelStar();}
+  else if((b=hit('[data-task-next]')))_taskFollowUp(b.getAttribute('data-task-next'));
+  else if(hit('[data-add-keep]')){_add.keep=true;_taskAddTyped();_taskEl('todoTaskInput').focus();}
+  else if((b=hit('[data-add-client]'))){_taskPickClient(_taskEl('todoClientInput'),b.getAttribute('data-add-client'));_taskEl('todoTaskInput').focus();}
   else if((b=hit('[data-task-find]')))findTasks(b.getAttribute('data-task-find'));
   else if((b=hit('[data-task-restore]')))restoreTodo(b.getAttribute('data-task-restore'));
   else if((b=hit('[data-task-again]'))){var t=_taskById(b.getAttribute('data-task-again'));if(t&&!t.dbId){t._unsaved=false;_tasksDraw(t);_taskAdd(t);}}
@@ -7742,6 +7854,8 @@ document.addEventListener('click',function(e){
   else if(hit('[data-task-close]'))closeTaskPanel();
   else if(hit('[data-task-finish]')){var x=_taskPanel&&_taskById(_taskPanel.id);if(x)saveTaskPanel({done:!x.done});}
   else if(hit('[data-task-delete]')){if(_taskPanel){var id=_taskPanel.id;closeTaskPanel(true);deleteTodo(id);}}
+  // Anywhere else on a row of the list opens it.
+  else if((b=hit('#todoListContainer [data-task-row]'))&&!hit('button,input,.task-pop'))openTaskPanel(b.getAttribute('data-task-row'));
 });
 document.addEventListener('mousedown',function(e){
   // Before the box loses focus, so the list is still there to pick from.
@@ -7752,8 +7866,9 @@ document.addEventListener('mousedown',function(e){
 document.addEventListener('change',function(e){
   var el=e.target;if(!el||!el.hasAttribute)return;
   if(el.hasAttribute('data-task-tick'))toggleTodo(el.getAttribute('data-task-tick'));
-  else if(el.id==='taskHighOnly')renderTodos();
-  else if(el.id==='todoDueInput')_taskAddNote();
+  else if(el.id==='todoDaySelect')_taskAddDay(el.value);
+  else if(el.id==='todoDueInput'){_add.day=true;_taskAddNote();}
+  else if(el.id==='todoTimeInput'){_add.time=true;_taskAddNote();}
   else if(el.getAttribute('data-task-field')==='waitingOn')_panelWaitHint();
   else if(el.getAttribute('data-task-field')==='due'){var h=_callQ('[data-call-hint]');if(h)h.textContent=_callHint();}
   else if((el.id==='tpCallDue'||el.id==='tpCallTime')&&el.value)_callQ('[value=follow]').checked=true;
@@ -7761,6 +7876,7 @@ document.addEventListener('change',function(e){
 document.addEventListener('input',function(e){
   var el=e.target;if(!el||!el.hasAttribute)return;
   if(el.hasAttribute('data-task-ac'))taskClientAC(el);
+  else if(el.id==='todoTaskInput')_taskAddTyped();
   else if(el.id==='taskSearch'){_taskFound=null;renderTodos();}
 });
 document.addEventListener('focusout',function(e){

@@ -909,26 +909,24 @@
 
     <!-- TASKS VIEW -->
     <div id="viewTodo" class="view-panel" style="display:none;">
-      <div class="topbar"><h2>Tasks</h2><select id="taskWho" class="dash-who" aria-label="Whose tasks" onchange="setTaskWho(this.value)"></select></div>
+      <div class="topbar"><h2>Tasks</h2><input type="search" id="taskSearch" class="task-search" aria-label="Search tasks" placeholder="Search tasks"><select id="taskWho" class="dash-who" aria-label="Whose tasks" onchange="setTaskWho(this.value)"></select></div>
       <div class="task-wrap">
         <form id="taskAdd" class="task-add" autocomplete="off">
           <div class="task-add-main">
-            <input id="todoTaskInput" aria-label="New task" placeholder="Add a task" maxlength="500">
-            <div class="autocomplete-wrap"><input id="todoClientInput" data-task-ac aria-label="Client (optional)" placeholder="Client (optional)"><div class="autocomplete-list"></div></div>
+            <input id="todoTaskInput" aria-label="New task" placeholder="Add a task, like: call Ann tomorrow 2pm" maxlength="500">
             <button class="btn btn-blue" type="submit">Add</button>
           </div>
           <div class="task-add-when">
-            <div class="task-days" id="taskAddDays"></div>
-            <input type="date" id="todoDueInput" aria-label="Date"><input type="time" id="todoTimeInput" aria-label="Time (optional)">
+            <select id="todoDaySelect" aria-label="Day"></select>
+            <input type="date" id="todoDueInput" aria-label="Date" hidden>
+            <select id="todoTimeInput" aria-label="Time"></select>
+            <div class="autocomplete-wrap"><input id="todoClientInput" data-task-ac aria-label="Client (optional)" placeholder="Client (optional)"><div class="autocomplete-list"></div></div>
             <select id="todoAssignInput" aria-label="Assigned to"></select>
           </div>
+          <p id="todoRead" class="task-add-read" aria-live="polite"></p>
+          <p id="todoWhich" class="task-add-read"></p>
           <p id="todoClientNote" class="task-add-note"></p>
         </form>
-        <div class="task-bar">
-          <div class="task-tabs" id="taskTabs"></div>
-          <label class="task-high"><input type="checkbox" id="taskHighOnly"> High priority only</label>
-          <input type="search" id="taskSearch" aria-label="Search tasks" placeholder="Search tasks">
-        </div>
         <div id="todoListContainer" class="task-list"></div>
       </div>
     </div>

@@ -15,7 +15,7 @@ const settle = async () => { for (let i = 0; i < 12; i++) await new Promise((r) 
 function setup(tasks, now) {
   const w = loadApp(); resetStorage(w);
   const d = w.document;
-  ['viewTodo', 'taskPanel', 'taskUndo', 'todoListContainer', 'todoTaskInput', 'todoClientInput', 'todoDueInput', 'todoAssignInput', 'taskWho', 'taskHighOnly'].forEach((id) => { let e; while ((e = d.getElementById(id))) e.remove(); });
+  ['viewTodo', 'taskPanel', 'taskUndo', 'todoListContainer', 'todoTaskInput', 'todoClientInput', 'todoDueInput', 'todoAssignInput', 'taskWho'].forEach((id) => { let e; while ((e = d.getElementById(id))) e.remove(); });
   ['viewTodo', 'taskPanel', 'taskUndo'].forEach((id) => d.body.appendChild(d.importNode(page.getElementById(id), true)));
   d.getElementById('viewTodo').style.display = 'block';
   const srv = { log: [], rows: [], v: 1, calls: [], fail: null, lose: false, by: 'zza@example.com' };
@@ -56,7 +56,7 @@ function setup(tasks, now) {
       if (srv.lose) { srv.lose = false; return Promise.reject(new TypeError('Failed to fetch')); }
       return reply(res[0], res[1]);
     } });
-  w.eval('_teamNames=["Zz Ann","Zz Bob"];_settingsAgents=_teamNames.slice();_me="Zz Ann";_prefs=Object.assign({},_PREF_START);_lists.person=[{id:1,name:"Zz Ann",sign_in:"zza@example.com"},{id:2,name:"Zz Bob",sign_in:"zzb@example.com"}];_whoPick="";_apiToken="t";_tasksState="";_taskView="today";_taskFound=null;_taskPanel=null;_todos=[];' +
+  w.eval('_teamNames=["Zz Ann","Zz Bob"];_settingsAgents=_teamNames.slice();_me="Zz Ann";_prefs=Object.assign({},_PREF_START);_lists.person=[{id:1,name:"Zz Ann",sign_in:"zza@example.com"},{id:2,name:"Zz Bob",sign_in:"zzb@example.com"}];_whoPick="";_apiToken="t";_tasksState="";_doneOpen=false;_add={};_taskFound=null;_taskPanel=null;_todos=[];' +
     'clients=[{_id:7,f_firstName:"Zzcara",f_lastName:"Zzone",f_phone:"(555) 010-0000",f_dob:"1980-01-02"},{_id:8,f_firstName:"Zztwin",f_lastName:"Zzsame",f_dob:"1980-01-02"},{_id:9,f_firstName:"Zztwin",f_lastName:"Zzsame",f_dob:"1990-01-02"}];');
   const $ = (s) => d.querySelector(s), $$ = (s) => Array.from(d.querySelectorAll(s));
   return { w, d, srv, said, reply, $, $$,
@@ -70,22 +70,114 @@ function setup(tasks, now) {
     row: (n) => srv.rows[n - 1] };
 }
 
-test('Today: the next timed task first, then overdue, then the rest; Upcoming by day; Done latest first', async () => {
-  const s = setup([{ text: 'Zz old', due: '2026-06-10' }, { text: 'Zz today' , due: T }, { text: 'Zz nine', due: T, time: '09:00' }, { text: 'Zz two thirty', due: T, time: '14:30' },
-    { text: 'Zz four', due: T, time: '16:00' }, { text: 'Zz high', due: T, priority: 'high' }, { text: 'Zz tomorrow', due: '2026-06-16' }, { text: 'Zz day seven', due: '2026-06-22' },
+test('one list: Overdue, Today, Coming up, No date; starred first in each; Finished folded at the bottom', async () => {
+  const s = setup([{ text: 'Zz old', due: '2026-06-10' }, { text: 'Zz today', due: T }, { text: 'Zz nine', due: T, time: '09:00' }, { text: 'Zz two thirty', due: T, time: '14:30' },
+    { text: 'Zz starred', due: T, priority: 'high' }, { text: 'Zz tomorrow', due: '2026-06-16' }, { text: 'Zz day seven', due: '2026-06-22' },
     { text: 'Zz later', due: '2026-06-23' }, { text: 'Zz someday' }, { text: 'Zz finished', due: '2026-01-01', done: true }]);
   await s.load();
-  assert.deepStrictEqual(s.heads(), ['Next up', 'Overdue', 'Today']);
-  assert.deepStrictEqual(s.texts(), ['Zz two thirty', 'Zz old', 'Zz nine', 'Zz four', 'Zz high', 'Zz today']);
-  assert.deepStrictEqual(s.$$('#taskTabs button').map((b) => b.textContent), ['Today 6', 'Upcoming 4', 'Done 1']);
-  assert.deepStrictEqual(s.$$('button.task-when').map((b) => b.textContent), ['2:30 PM', '5 days overdue', '9:00 AM', '4:00 PM', 'Today', 'Today']);
+  assert.deepStrictEqual(s.heads(), ['Overdue 1', 'Today 4', 'Coming up 3', 'No date 1']);
+  assert.deepStrictEqual(s.texts(), ['Zz old', 'Zz starred', 'Zz nine', 'Zz two thirty', 'Zz today', 'Zz tomorrow', 'Zz day seven', 'Zz later', 'Zz someday']);
+  assert.deepStrictEqual(s.$$('button.task-when').map((b) => b.textContent), ['5 days overdue', 'Today', '9:00 AM', '2:30 PM', 'Today', 'Tomorrow', 'Mon 06/22', '06/23/2026', 'Set a date']);
   assert.deepStrictEqual(s.$$('.task-when.late').map((b) => b.textContent), ['5 days overdue', '9:00 AM'], 'a time that has passed is late');
-  await s.click('[data-task-view="upcoming"]');
-  assert.deepStrictEqual(s.heads(), ['Tomorrow', 'Monday 06/22', 'Later', 'No date']);
-  await s.click('[data-task-view="done"]');
-  assert.deepStrictEqual(s.texts(), ['Zz finished']);
+  assert.strictEqual(s.$('[data-task-fold]').textContent, 'Finished 1');
+  await s.click('[data-task-fold]');
+  assert.strictEqual(s.texts().pop(), 'Zz finished');
+  await s.click('[data-task-fold]'); assert.ok(!s.texts().includes('Zz finished'));
   const g = JSON.parse(JSON.stringify(s.w.dashboardGroups(T)));
-  assert.strictEqual(g.find((x) => x.key === 'overdue').items.length + g.find((x) => x.key === 'today').items.length, 6, 'the dashboard agrees with Today');
+  assert.strictEqual(g.find((x) => x.key === 'overdue').items.length + g.find((x) => x.key === 'today').items.length, 5, 'the dashboard agrees');
+});
+
+test('a star puts a task first in its group, on the row and in the details', async () => {
+  const s = setup([{ text: 'Zz one', due: T }, { text: 'Zz two', due: T, priority: 'low' }]); await s.load();
+  assert.deepStrictEqual(s.texts(), ['Zz two', 'Zz one']);
+  await s.click('[data-task-star="1"]');
+  assert.strictEqual(s.row(1).priority, 'high'); assert.deepStrictEqual(s.texts(), ['Zz one', 'Zz two']);
+  assert.strictEqual(s.$('[data-task-star="1"]').getAttribute('aria-pressed'), 'true');
+  await s.click('[data-task-star="1"]'); assert.strictEqual(s.row(1).priority, 'normal');
+  await s.click('[data-task-open="2"]'); await s.click('[data-panel-star]');
+  assert.strictEqual(s.$('[data-panel-star]').getAttribute('aria-pressed'), 'true');
+  await s.submit('#taskPanel form'); assert.strictEqual(s.row(2).priority, 'high');
+});
+
+test('a click anywhere on a row opens it, and the open one stands out', async () => {
+  const s = setup([{ text: 'Zz one', due: T }, { text: 'Zz two', due: T }]); await s.load();
+  await s.click('[data-task-row="1"] .task-meta');
+  assert.strictEqual(s.$('#tpTask').value, 'Zz one');
+  assert.deepStrictEqual(s.$$('.task-row.on').map((r) => r.dataset.taskRow), ['1']);
+  s.w.renderTodos(); assert.strictEqual(s.$$('.task-row.on').length, 1, 'also after a redraw');
+  await s.click('[data-task-close]'); assert.strictEqual(s.$$('.task-row.on').length, 0);
+  await s.click('[data-task-when="1"]'); assert.ok(s.$('#taskPanel').hidden, 'its date only opens the date');
+  await s.click('[data-task-star="1"]'); await s.click('[data-task-tick="2"]'); assert.ok(s.$('#taskPanel').hidden, 'nor do the star and the circle');
+});
+
+test('the day and time are read from the words, and only when it is clear', () => {
+  const w = loadApp();   // 2026-06-17 is a Wednesday
+  const read = (x) => { const r = w.readTaskLine(x, '2026-06-17'); return [r.task, r.due, r.time]; };
+  for (const [text, want] of [
+    ['call zzann tomorrow 2pm', ['call zzann', '2026-06-18', '14:00']], ['Tomorow at 9:30 am call Zzann', ['call Zzann', '2026-06-18', '09:30']],
+    ['call at 2 tomorrow', ['call', '2026-06-18', '14:00']], ['send forms by Friday', ['send forms', '2026-06-19', '']], ['call wednesday', ['call', '2026-06-24', '']],
+    ['next friday lunch', ['lunch', '2026-06-26', '']], ['next week check in', ['check in', '2026-06-24', '']], ['in 2 weeks call back', ['call back', '2026-07-01', '']],
+    ['call on 1/5 at noon', ['call', '2027-01-05', '12:00']], ['pay by Dec 31', ['pay', '2026-12-31', '']], ['call 12am', ['call', '', '00:00']],
+    ['check 1/1 coverage tomorrow', ['check 1/1 coverage', '2026-06-18', '']], ['call after 3pm', ['call after 3pm', '', '15:00']],
+    ['call before friday', ['call before friday', '', '']], ['every monday check mail', ['every monday check mail', '', '']], ['office open 9am-5pm', ['office open 9am-5pm', '', '']],
+    ['fix DOB 1/2/1980', ['fix DOB 1/2/1980', '', '']], ['set for 2/30', ['set for 2/30', '', '']], ['meet at 5 locations', ['meet at 5 locations', '', '']], ['', ['', '', '']]]) assert.deepStrictEqual(read(text), want, text);
+});
+
+test('typing one line fills the day, time and client, says how it was read, and saves that', async () => {
+  const s = setup(); await s.load();
+  s.type('#todoTaskInput', 'call zzcara friday 2:15pm');
+  assert.deepStrictEqual([s.$('#todoDaySelect').selectedOptions[0].textContent, s.$('#todoTimeInput').value, s.$('#todoClientInput').value], ['Fri 06/19', '14:15', 'Zzcara Zzone']);
+  assert.match(s.$('#todoRead').textContent, /Saves as "call zzcara", Friday 06\/19 at 2:15 PM\./);
+  await s.submit('#taskAdd');
+  assert.deepStrictEqual([s.row(1).task_text, s.row(1).due_date, s.row(1).due_time, String(s.row(1).client_id)], ['call zzcara', '2026-06-19', '14:15', '7']);
+  assert.deepStrictEqual(s.said, ['Added for Friday 06/19 at 2:15 PM.']);
+  // Rubbing the words out takes the day, time and client back.
+  s.type('#todoTaskInput', 'call zzcara tomorrow 2pm'); s.type('#todoTaskInput', 'call');
+  assert.deepStrictEqual([s.$('#todoDueInput').value, s.$('#todoTimeInput').value, s.$('#todoClientInput').value, s.$('#todoRead').textContent], [T, '', '', '']);
+  // Keep my words: nothing is taken out.
+  s.type('#todoTaskInput', 'Zz review monday report'); await s.click('[data-add-keep]'); await s.submit('#taskAdd');
+  assert.deepStrictEqual([s.row(2).task_text, s.row(2).due_date], ['Zz review monday report', T]);
+  s.type('#todoTaskInput', 'tomorrow 2pm'); await s.submit('#taskAdd');
+  assert.strictEqual(s.srv.rows.length, 2, 'a day is not a task'); assert.match(s.said.pop(), /what needs to be done/);
+});
+
+test('what was picked by hand wins over the words', async () => {
+  const s = setup(); await s.load();
+  s.type('#todoDaySelect', '2026-06-22'); s.type('#todoTimeInput', '10:00');
+  s.w._taskPickClient(s.$('#todoClientInput'), 9);
+  s.type('#todoTaskInput', 'call zzcara tomorrow 2pm'); await s.submit('#taskAdd');
+  assert.deepStrictEqual([s.row(1).due_date, s.row(1).due_time, String(s.row(1).client_id)], ['2026-06-22', '10:00', '9']);
+  s.type('#todoDaySelect', 'pick'); assert.ok(!s.$('#todoDueInput').hidden);
+  s.type('#todoDueInput', '2026-07-04'); s.type('#todoTaskInput', 'Zz x'); await s.submit('#taskAdd');
+  assert.strictEqual(s.row(2).due_date, '2026-07-04'); assert.ok(s.$('#todoDueInput').hidden, 'ready for the next one');
+  s.type('#todoDaySelect', ''); s.type('#todoTaskInput', 'Zz y'); await s.submit('#taskAdd'); assert.strictEqual(s.row(3).due_date, null);
+});
+
+test('a client is never guessed: a shared name asks which, and an everyday word is not a name', async () => {
+  const s = setup(); s.w.eval('clients.push({_id:10,f_firstName:"Bill",f_lastName:"Zzfour"})'); await s.load();
+  s.type('#todoTaskInput', 'call zztwin tomorrow');
+  assert.strictEqual(s.$('#todoClientInput').value, '');
+  assert.deepStrictEqual(s.$$('[data-add-client]').map((b) => b.textContent), ['Zztwin Zzsame, 01/02/1980', 'Zztwin Zzsame, 01/02/1990']);
+  await s.click('[data-add-client="9"]'); await s.submit('#taskAdd');
+  assert.strictEqual(String(s.row(1).client_id), '9');
+  s.type('#todoTaskInput', 'ask about the bill'); assert.strictEqual(s.$('#todoClientInput').value, '');
+  s.type('#todoTaskInput', 'call bill zzfour'); assert.strictEqual(s.$('#todoClientInput').value, 'Bill Zzfour');
+  s.type('#todoClientInput', ''); s.type('#todoTaskInput', 'call bill zzfour now'); assert.strictEqual(s.$('#todoClientInput').value, '', 'cleared by hand stays cleared');
+});
+
+test("finishing a client's task offers the next one for them, starting tomorrow", async () => {
+  const s = setup([{ text: 'Zz call', due: T, client_id: 7 }, { text: 'Zz errand', due: T }, { text: 'Zz two', due: T, client_id: 7 }]); await s.load();
+  stub(s.w, { showView: () => {} });
+  await s.click('[data-task-tick="2"]'); assert.ok(!s.$('[data-task-next]'), 'no client, nothing to follow up');
+  await s.click('[data-task-tick="1"]'); await s.click('[data-task-next]');
+  assert.deepStrictEqual([s.$('#todoClientInput').value, s.$('#todoDueInput').value], ['Zzcara Zzone', '2026-06-16']);
+  assert.ok(s.$('#taskUndo').hidden);
+  s.type('#todoTaskInput', 'Zz check in'); await s.submit('#taskAdd');
+  assert.deepStrictEqual([s.row(4).task_text, s.row(4).due_date, String(s.row(4).client_id)], ['Zz check in', '2026-06-16', '7']);
+  s.type('#todoTaskInput', 'Zz half typed');
+  await s.click('[data-task-open="3"]'); await s.click('[data-task-finish]');
+  assert.match(s.$('#taskUndo').textContent, /Task done\. Undo ?Add a follow-up/);
+  await s.click('[data-task-next]'); assert.strictEqual(s.$('#todoTaskInput').value, 'Zz half typed', 'what was being typed is kept');
 });
 
 test('an empty list is only called empty once it has loaded, and a failed load can be tried again', async () => {
@@ -110,13 +202,13 @@ test('adding: starts on me and today, keeps the cursor there, and shows what is 
   s.key('#todoClientInput', 'Enter');
   assert.strictEqual(s.$('#todoClientInput').value, 'Zzcara Zzone');
   assert.match(s.$('#todoClientNote').textContent, /Already open for Zzcara Zzone: Zz call back \(Tomorrow\)/);
-  await s.click('#taskAddDays [data-task-day="2026-06-22"]');
+  s.type('#todoDaySelect', '2026-06-22');
   assert.strictEqual(s.$('#todoDueInput').value, '2026-06-22');
   s.type('#todoTimeInput', '14:30');
   await s.submit('#taskAdd');
   const r = s.row(2);
   assert.deepStrictEqual([r.task_text, String(r.client_id), r.due_date, r.due_time, r.assigned_to], ['Zz send forms', '7', '2026-06-22', '14:30', 'Zz Ann']);
-  assert.deepStrictEqual(s.said, ['Added to Upcoming.']);
+  assert.deepStrictEqual(s.said, ['Added for Monday 06/22 at 2:30 PM.']);
   assert.strictEqual(s.d.activeElement.id, 'todoTaskInput');
   assert.deepStrictEqual(['todoTaskInput', 'todoClientInput', 'todoTimeInput', 'todoDueInput'].map((id) => s.$('#' + id).value), ['', '', '', T], 'ready for the next one');
 });
@@ -130,7 +222,7 @@ test('adding: a typed name links when it is exactly one client; otherwise nothin
   assert.match(s.said.join(' '), /More than one client.*No client has that name/);
   assert.strictEqual(s.$('#todoTaskInput').value, 'Zz call');
   await go(''); assert.strictEqual(s.row(2).client_id, null);
-  s.type('#todoTaskInput', 'Zz x'); s.type('#todoDueInput', ''); s.type('#todoTimeInput', '09:00'); await s.submit('#taskAdd');
+  s.type('#todoTaskInput', 'Zz x'); s.type('#todoDaySelect', ''); s.type('#todoTimeInput', '09:00'); await s.submit('#taskAdd');
   assert.strictEqual(s.srv.rows.length, 2, 'a time needs a day');
 });
 
@@ -221,12 +313,11 @@ test('the panel changes every field, sends only what changed, and says who added
   assert.strictEqual(s.$('#taskPanel a[href^="tel:"]').getAttribute('href'), 'tel:5550100000');
   s.type('#tpWait', 'Carrier'); s.type('#tpDue', ''); await s.submit('#taskPanel form');
   assert.match(s.$('.tp-note').textContent, /follow up/); assert.ok(!s.srv.calls.some((c) => c.b));
-  s.type('#tpDue', '2026-06-18'); s.type('#tpNote', 'Zz note'); s.type('#tpWho', 'Zz Bob'); s.type('#tpPrio', 'high');
+  s.type('#tpDue', '2026-06-18'); s.type('#tpNote', 'Zz note'); s.type('#tpWho', 'Zz Bob'); await s.click('[data-panel-star]');
   await s.submit('#taskPanel form');
   const sent = s.srv.calls.filter((c) => c.b).pop().b; delete sent.expected_version;
   assert.deepStrictEqual(sent, { due: '2026-06-18', waiting_on: 'Carrier', assigned_to: 'Zz Bob', priority: 'high', note: 'Zz note' });
   assert.ok(s.$('#taskPanel').hidden);
-  await s.click('[data-task-view="upcoming"]');
   assert.match(s.$('.task-meta').textContent, /Zzcara Zzone.*Waiting on the carrier.*Zz Bob.*Has notes/);
   await s.click('.task-client'); assert.ok(s.srv.calls.includes('open client 7'));
 });
@@ -237,12 +328,12 @@ test('the panel keeps what was typed when someone else saved first, and shows th
   s.type('#tpDue', '2026-06-18'); s.type('#tpNote', 'Zz mine');
   s.srv.put(s.row(1), { due: '2026-06-20', assigned_to: 'Zz Bob' });
   await s.submit('#taskPanel form');
-  assert.match(s.$('.tp-note').textContent, /Someone else changed this task.*Theirs: Date 06\/20\/2026\./);
+  assert.match(s.$('.tp-note').textContent, /Someone else changed this task.*Theirs: Day 06\/20\/2026\./);
   assert.deepStrictEqual([s.$('#tpDue').value, s.$('#tpNote').value, s.$('#tpWho').value], ['2026-06-18', 'Zz mine', 'Zz Bob']);
   assert.strictEqual(s.row(1).due_date, '2026-06-20', 'nothing written yet');
   await s.submit('#taskPanel form');
   assert.deepStrictEqual([s.row(1).due_date, s.row(1).note, s.row(1).assigned_to], ['2026-06-18', 'Zz mine', 'Zz Bob']);
-  await s.click('[data-task-view="upcoming"]'); await s.click('[data-task-open="1"]');
+  await s.click('[data-task-open="1"]');
   s.type('#tpNote', 'Zz more'); s.srv.put(s.row(1), { deleted: true });
   await s.submit('#taskPanel form');
   assert.match(s.$('.tp-note').textContent, /deleted this task.*bring the task back/);
@@ -276,25 +367,25 @@ test('Mark done in the panel saves what was typed with it', async () => {
 test('deleted and older finished tasks can be found and brought back', async () => {
   const s = setup([{ text: 'Zz gone', due: T, deleted: true }, { text: 'Zz old', done: true }]); s.row(2).done_at = 'old';
   await s.load();
-  await s.click('[data-task-view="done"]'); assert.deepStrictEqual(s.texts(), []);
+  await s.click('[data-task-fold]'); assert.deepStrictEqual(s.texts(), []);
   s.type('#taskSearch', 'zz');
   await s.click('[data-task-find="deleted"]'); assert.deepStrictEqual(s.texts(), ['Zz gone']);
   assert.strictEqual(s.srv.calls.filter((c) => c.p === '/health-tasks-search').pop().b.text, 'zz');
   await s.click('[data-task-restore="1"]');
-  assert.strictEqual(s.row(1).deleted_at, null); assert.deepStrictEqual(s.texts(), []);
-  await s.click('[data-task-find="done"]'); assert.deepStrictEqual(s.texts(), ['Zz old']);
+  assert.strictEqual(s.row(1).deleted_at, null); assert.deepStrictEqual(s.texts(), ['Zz gone']);
+  await s.click('[data-task-find="done"]'); assert.deepStrictEqual(s.texts(), ['Zz gone', 'Zz old']);
   await s.click('[data-task-tick="2"]'); assert.strictEqual(s.row(2).done_at, null);
-  s.type('#taskSearch', ''); await s.click('[data-task-view="today"]'); assert.deepStrictEqual(s.texts(), ['Zz gone']);
+  s.type('#taskSearch', ''); await s.click('[data-task-fold]'); assert.deepStrictEqual(s.texts(), ['Zz gone', 'Zz old']);
 });
 
-test('whose tasks, high priority and search all apply to the list and its counts', async () => {
+test('whose tasks and search both apply to the list and its counts', async () => {
   const s = setup([{ text: 'Zz a', due: T, assigned_to: 'Zz Ann' }, { text: 'Zz b', due: T, assigned_to: 'Zz Bob', priority: 'high' }, { text: 'Zz c', due: T, client_id: 7 }]); await s.load();
   s.w.setTaskWho('Zz Ann'); assert.deepStrictEqual(s.texts(), ['Zz c', 'Zz a'], 'one nobody has shows on your own list');
   s.w.setTaskWho('Zz Bob'); assert.deepStrictEqual(s.texts(), ['Zz b']);
   s.w.setTaskWho('-'); assert.deepStrictEqual(s.texts(), ['Zz c']);
-  s.w.setTaskWho(''); s.$('#taskHighOnly').click(); assert.deepStrictEqual(s.texts(), ['Zz b']); s.$('#taskHighOnly').click();
+  s.w.setTaskWho('');
   s.type('#taskSearch', 'zzcara'); assert.deepStrictEqual(s.texts(), ['Zz c'], 'found by the client');
-  assert.match(s.$('#taskTabs').textContent, /Today 1/);
+  assert.deepStrictEqual(s.heads(), ['Today 1']);
   assert.ok(s.w.eval('_KEEP_ON_SIGNOUT').test('lch_task_who'));
 });
 
@@ -316,10 +407,10 @@ test('a client\'s page lists their tasks, open first, with the same controls', a
 
 test('a page left open overnight moves on by itself', async () => {
   const s = setup([{ text: 'Zz tomorrow', due: '2026-06-16' }]); await s.load();
-  s.w._taskClock(); assert.deepStrictEqual(s.texts(), []);
+  s.w._taskClock(); assert.deepStrictEqual(s.heads(), ['Coming up 1']);
   stub(s.w, { fmtToday: () => '2026-06-16' });
   s.w._taskClock();
-  assert.deepStrictEqual(s.texts(), ['Zz tomorrow']); assert.strictEqual(s.$('#todoDueInput').value, '2026-06-16');
+  assert.deepStrictEqual(s.heads(), ['Today 1']); assert.strictEqual(s.$('#todoDueInput').value, '2026-06-16');
 });
 
 test('sign-out leaves no task on the page or in memory', async () => {
@@ -374,7 +465,7 @@ test('no answer: one press logs it on the client and moves the task two days; un
 
 test('a day picked in the panel is used instead, and other edits are saved with the call', async () => {
   const s = setup([{ text: 'Zz call', client_id: 7 }]); await s.load();
-  await s.click('[data-task-view="upcoming"]'); await s.click('[data-task-open="1"]');
+  await s.click('[data-task-open="1"]');
   s.type('#tpDue', '2026-06-19'); s.type('#tpNote', 'Zz note');
   assert.match(s.$('[data-call-hint]').textContent, /Friday 06\/19/);
   await CALL(s, 'Left voicemail');
@@ -437,7 +528,7 @@ test('a call whose reply was lost is logged once when pressed again; a failed on
   assert.match(s.$('.tp-note').textContent, /Not saved/); assert.ok(!s.$('#taskPanel fieldset').disabled);
   await CALL(s, 'No answer');
   assert.strictEqual(s.srv.log.length, 1); assert.ok(s.$('#taskPanel').hidden);
-  await s.click('[data-task-view="upcoming"]'); await s.click('[data-task-open="1"]'); await CALL(s, 'Spoke'); s.type('#tpCallNote', 'Zz said'); s.$('#tpCall [value=done]').checked = true;
+  await s.click('[data-task-open="1"]'); await CALL(s, 'Spoke'); s.type('#tpCallNote', 'Zz said'); s.$('#tpCall [value=done]').checked = true;
   s.srv.fail = () => s.reply(500, { error: 'down' });
   await s.click('[data-call-save]');
   assert.strictEqual(s.$('#tpCallNote').value, 'Zz said'); assert.strictEqual(s.srv.log.length, 1);
