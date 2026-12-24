@@ -504,6 +504,7 @@ function clientToDbRow(d){
     bank_name:d.f_bankName, account_type:d.f_accountType,
     routing:d.f_routing, account_num:d.f_account, account_name:d.f_accountName,
     card_type:d.f_cardType, card_number:d.f_cardNumber, card_exp:d.f_cardExp,
+    pays_self:!_paysSelfSupported||d.f_paysSelf===undefined?undefined:(d.f_paysSelf?1:0),
     agent:d.f_agent, submitted_by:d.f_submittedBy, application_date:d.f_date,
     lead_source:d.f_leadSource, lead_date:d.f_leadDate,
     mothers_maiden:d.f_mothersMaiden, notes:d.f_notes,
@@ -522,7 +523,9 @@ function clientToDbRow(d){
 // Set once the server sends preferred_language (backend with the Phase 1 fields); until then a typed
 // language would be dropped on save, so its box stays hidden.
 var _contactFieldsSupported=false;
+var _paysSelfSupported=false;   // the same, for "pays the bill on their own"
 function _syncContactFields(){
+  var ps=document.getElementById('paysSelfField');if(ps)ps.style.display=_paysSelfSupported?'':'none';
   var b=document.getElementById('f_language'),box=b&&b.closest('.field');
   if(box)box.style.display=_contactFieldsSupported?'':'none';
 }
@@ -585,6 +588,7 @@ function dbRowToClient(row){
   if(row.consent_count!==undefined)c.f_consentCount=Number(row.consent_count)||0;
   if(Array.isArray(row.plans))c.plans=row.plans;
   var hp=_currentHealth(c);c.f_planYear=hp?hp.plan_year||(Array.isArray(row.plans)?'':+_isoDay(hp.effective_date).slice(0,4)||''):'';
+  if(row.pays_self!==undefined){_paysSelfSupported=true;c.f_paysSelf=!!row.pays_self;}
   if(row.source_id)c.f_sourceId=row.source_id;
   // The "Application complete" tracker, where the server has it (Round E).
   if(Object.prototype.hasOwnProperty.call(row,'app_state')){
@@ -1452,7 +1456,7 @@ var FIELDS=['firstName','mi','lastName','relation','marital','gender','tobacco',
   'emergencyName','emergencyRelation','emergencyPhone','language',
   // No 'cvv' field or input: PCI-DSS prohibits storing the card verification value, and the tests pin
   // its absence. Do not add it back.
-  'bankName','accountType','routing','account','accountName','cardType','cardNumber','cardExp',
+  'bankName','accountType','routing','account','accountName','cardType','cardNumber','cardExp','paysSelf',
   'healthPayDate','healthEffective','ancilPayDate','ancilEffective','dentalPayDate','dentalEffective','totalFirstMonth',
   'primaryEmployer','primaryIncome','spouseEmployer','spouseIncome',
   'otherIncome1','otherIncomeAmt1','otherIncome2','otherIncomeAmt2','otherIncome3','otherIncomeAmt3','totalIncome',
@@ -2903,14 +2907,20 @@ function _needsFrom(f){
     if(!f.health.effective)add('Health plan effective date','coverage');
     if(!f.health.year)add('Plan year','coverage');
   }
-  if(!f.hasPayment)add('Payment method (bank or card)','payment');
+  if(!f.hasPayment&&!f.paysSelf&&!f.nothingToPay)add('Payment method','payment');
   if(!f.agent)add('Agent','dates');
   if(!f.leadSource)add('Lead source','lead');
   return need;
 }
 function _needsMember(first,last,dob){return {name:[first,last].map(_rvText).filter(Boolean).join(' '),dob:_rvText(dob)};}
+// Every current plan costs the client $0. A plan with no premium on file is not known to be free; a line with
+// neither a plan nor a carrier is only "dental waived".
+function _nothingToPay(plans){
+  var now=(plans||[]).filter(function(p){return !p.removed_at&&(_rvText(p.plan_name)||_rvText(p.carrier));});
+  return now.length>0&&now.every(function(p){return _rvText(p.premium)!==''&&Number(p.premium)===0;});
+}
 function _needsCommon(c){
-  return {status:clientStatus(c),dob:_rvText(c.f_dob),contact:!!(_rvText(c.f_phone)||_rvText(c.f_email)),
+  return {paysSelf:!!c.f_paysSelf,status:clientStatus(c),dob:_rvText(c.f_dob),contact:!!(_rvText(c.f_phone)||_rvText(c.f_email)),
     address:!!(_rvText(c.f_resAddress)&&_rvText(c.f_resZip)),agent:_rvText(c.f_agent),leadSource:_rvText(c.f_leadSource)};
 }
 function _needsFactsFull(row,c){
@@ -2922,6 +2932,7 @@ function _needsFactsFull(row,c){
     f.health=h?{effective:_rvText(h.effective_date),year:h.plan_year}:null;
   }else f.health=(_rvText(c.f_planName)||_rvText(c.f_planCarrier))?{effective:_rvText(c.f_healthEffective),year:c.f_planYear||!Array.isArray(c.plans)}:null;
   f.hasPayment=!!(_rvText(row.account_num)||_rvText(row.card_number));
+  f.nothingToPay=_nothingToPay(row.plans);
   return f;
 }
 function _needsFactsList(c){
@@ -2930,6 +2941,7 @@ function _needsFactsList(c){
   f.members=(c.household||[]).map(function(m){return _needsMember(m.first_name,m.last_name,m.dob);});
   f.health=(_rvText(c.f_planName)||_rvText(c.f_planCarrier))?{effective:_rvText(c.f_healthEffective),year:c.f_planYear||!Array.isArray(c.plans)}:null;
   f.hasPayment=!!(c.f_hasBank||_rvText(c.f_cardLast4));
+  f.nothingToPay=_nothingToPay(c.plans);
   return f;
 }
 function _needsInfo(row,c){return _needsFrom(_needsFactsFull(row,c));}
@@ -3158,6 +3170,7 @@ function renderRecordView(row){
     '<div class="rv-title"><h2>'+escHtml(name)+'</h2>'+
       '<span class="rv-status rv-status-'+escHtml(status.toLowerCase())+'">'+escHtml(status)+'</span>'+
       (_appTrackSupported&&APP_STATES[c.f_appState]?'<span class="rv-app rv-app-'+escHtml(c.f_appState)+'">Application: '+escHtml(APP_STATES[c.f_appState])+(c.f_appPdfAt?' · PDF attached':'')+'</span>':'')+
+      (_appTrackSupported&&c.f_appState==='needs_completion'&&!_needsInfo(row,c).length?'<button type="button" class="link-btn" data-app-complete>Mark complete</button>':'')+
       '<span class="rv-sub">'+[age!=null?('Age '+age):'',_rvText(c.f_phone),_rvText(c.f_agent)?('Agent: '+c.f_agent):''].filter(Boolean).map(escHtml).join(' · ')+'</span></div>'+
     '<div class="rv-actions"><button class="btn btn-blue" onclick="editRecord()">Edit application</button>'+
       '<button class="btn" onclick="printRecord()" title="Prints without SSNs or bank and card details">Print / Save PDF</button>'+
@@ -3248,10 +3261,11 @@ function renderRecordView(row){
   out.push(_rvSection('contact','Address & contact',_rvGrid(contact)));
 
   // Payment: every number masked; copies go through the server.
-  out.push(_rvSection('payment','Payment',_rvGrid([
+  var pays=c.f_paysSelf?'Client pays the bill on their own':_nothingToPay(row.plans)?'$0 premium, nothing to pay':'';
+  out.push(_rvSection('payment','Payment',_rvGrid((pays?[_rvField('How they pay',pays,{wide:true})]:[]).concat([
     _rvField('Bank',c.f_bankName),_rvField('Account type',c.f_accountType),_rvSecret('Routing #',row.routing,'routing'),_rvSecret('Account #',row.account_num,'account_num'),
     _rvField('Name on account',c.f_accountName),_rvField('Card type',c.f_cardType),_rvSecret('Card #',row.card_number,'card_number'),
-    _rvSecret('Expires',_rvText(row.card_exp)?'••/••':'','card_exp')])));
+    _rvSecret('Expires',_rvText(row.card_exp)?'••/••':'','card_exp')]))));
 
   out.push(_rvSection('dates','Agent & dates',_rvGrid([
     _rvField('Agent',c.f_agent),_rvField('Submitted by',c.f_submittedBy),_rvField('Application date',_rvDate(c.f_date)),
@@ -3346,6 +3360,8 @@ document.addEventListener('click',function(e){
   if(j){e.preventDefault();var t=document.getElementById('rv-'+j.getAttribute('data-jump'));if(t)t.scrollIntoView({behavior:'smooth',block:'start'});return;}
   var s=e.target.closest('.rv-secure');
   if(s){e.preventDefault();copySecurely(s);return;}
+  var ac=e.target.closest('[data-app-complete]');
+  if(ac){markAppComplete(ac);return;}
   var oc=e.target.closest('[data-open-client]');
   if(oc){e.preventDefault();editClient(oc.getAttribute('data-open-client'));return;}
   var v=e.target.closest('.rv-val');
@@ -3355,6 +3371,18 @@ document.addEventListener('click',function(e){
   }
 });
 function _rvFlash(el){el.classList.add('rv-copied');setTimeout(function(){el.classList.remove('rv-copied');},900);}
+// Only this one field is sent, with the version on screen, so nothing else on the client can change.
+function markAppComplete(btn){
+  var ref=recordRef(),version=_versionOnScreen();
+  if(!ref.id||!version){toast('Reopen this client, then try again.','info');return Promise.resolve();}
+  btn.disabled=true;
+  return fetch(API_BASE+'/health-clients',{method:'POST',headers:apiHeaders(),body:JSON.stringify({id:ref.id,expected_version:version,app_state:'complete'})})
+    .then(_apiOk).then(function(){
+      toast('Application marked complete','success');
+      loadClients();
+      if(stillOnRef(ref))openRecordView(ref.id);
+    }).catch(function(e){btn.disabled=false;toast((e&&e.message)||'Not saved. Try again.','error',8000);});
+}
 var RV_FIELD_NAMES={ssn:'SSN',member_ssn:'SSN',card_number:'card number',card_exp:'card expiry',routing:'routing number',account_num:'account number',mothers_maiden:"mother's maiden name"};
 function _versionOnScreen(){
   var rv=document.getElementById('viewRecord');

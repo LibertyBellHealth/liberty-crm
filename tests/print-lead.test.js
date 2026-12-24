@@ -68,7 +68,7 @@ test('a complete application has no hint; what is missing is listed, each linkin
   setup(w, r);
   await openRead(w);
   assert.deepStrictEqual(needs(w), ['Date of birth', 'SSN', 'Date of birth for Zz<img src=x> Zztest', 'Phone or email', 'Residential address',
-    'Health plan effective date', 'Plan year', 'Payment method (bank or card)', 'Agent', 'Lead source']);
+    'Health plan effective date', 'Plan year', 'Payment method', 'Agent', 'Lead source']);
   assert.ok(!w.document.querySelector('.rv-needs img'), 'escaped');
   assert.strictEqual(w.document.querySelector('.rv-needs a').getAttribute('data-jump'), 'household');
   const cardOnly = clone(FULL); cardOnly.account_num = '';

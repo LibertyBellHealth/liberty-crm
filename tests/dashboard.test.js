@@ -75,14 +75,14 @@ test('needs information uses the client page rule; a pending lead with no plan n
     row(5, { household: [{ first_name: 'Zzkid', dob: '' }] })]);
   const n = group(w, 'needs').items;
   assert.deepStrictEqual(n.map((i) => [i.clientId, i.detail]), [
-    [3, 'SSN, Payment method (bank or card), Agent'],
+    [3, 'SSN, Payment method, Agent'],
     [4, 'Date of birth'],
     [5, 'Date of birth for Zzkid'],
   ]);
   // The same rule from an opened client gives the same answer.
   const opened = w.dbRowToClient(row(3, { has_bank: false, ssn_last4: null, agent: '' }));
   const full = { ssn: '', account_num: '', card_number: '', members: [], plans: [{ line: 'Health', effective_date: '2026-01-01', plan_year: 2026 }] };
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(w._needsInfo(full, opened).map((x) => x.label))), ['SSN', 'Payment method (bank or card)', 'Agent']);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(w._needsInfo(full, opened).map((x) => x.label))), ['SSN', 'Payment method', 'Agent']);
 });
 
 test('clicking a client opens it; the clients page banner shows the same numbers', () => {

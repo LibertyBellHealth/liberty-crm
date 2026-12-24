@@ -95,6 +95,66 @@ test('the dashboard lists applications to finish, and a report can filter on the
   assert.strictEqual(w.reportCell('application', { client: cs[2] }), 'Complete (PDF attached)');
 });
 
+// ── Payment, and marking complete ───────────────────────────────
+const PLAN = (o) => Object.assign({ plan_id: 5, line: 'Health', carrier: 'Zz Blue', plan_name: 'Zz Silver', premium: 0, effective_date: '2027-01-01', plan_year: 2027 }, o);
+const FULL = (o) => row(Object.assign({ dob: '1980-01-01', ssn: '••••1111', ssn_last4: '1111', phone: '555-0100', res_address: '1 Zz St', res_zip: '48201', plan_name: 'Zz Silver', plan_carrier: 'Zz Blue',
+  health_effective: '2027-01-01', agent: 'Zz Agent', lead_source: 'Zz', status: 'Active', app_state: 'needs_completion', pays_self: false, has_bank: false, members: [], records_v2: true, row_version_hex: '00000000000000AB' }, o));
+
+test('no payment method is asked for when every plan is $0 or the client pays on their own; the list and the page agree', () => {
+  const w = loadApp(); resetStorage(w);
+  const both = (o) => { const r = FULL(o), c = w.dbRowToClient(r), l = (f) => J(w._needsFrom(f).map((x) => x.label)); const a = l(w._needsFactsFull(r, c)); assert.deepStrictEqual(l(w._needsFactsList(c)), a); return a; };
+  assert.deepStrictEqual(both({ plans: [PLAN()] }), []);
+  assert.deepStrictEqual(both({ plans: [PLAN(), PLAN({ line: 'Dental', plan_name: '', carrier: '', premium: null })] }), [], 'dental waived is not a bill');
+  assert.deepStrictEqual(both({ plans: [PLAN(), PLAN({ line: 'Dental', premium: 25, removed_at: '2026-01-01' })] }), [], 'a removed plan is not a bill');
+  const asks = ['Payment method'];
+  assert.deepStrictEqual(both({ plans: [PLAN({ premium: null })] }), asks, 'a blank premium is not known to be $0');
+  assert.deepStrictEqual(both({ plans: [PLAN(), PLAN({ line: 'Dental', premium: 25 })] }), asks, 'the dental plan is a bill');
+  assert.deepStrictEqual(both({ plans: [PLAN({ premium: 170 })] }), asks);
+  assert.deepStrictEqual(both({ plans: [PLAN({ premium: 170 })], pays_self: true }), []);
+});
+
+test('"pays on their own" is shown and sent only when the server has it', () => {
+  const w = loadApp(); resetStorage(w); views(w);
+  w.document.body.insertAdjacentHTML('beforeend', '<div id="paysSelfField"><input type="checkbox" id="f_paysSelf"></div>');
+  const box = w.document.getElementById('f_paysSelf'), wrap = w.document.getElementById('paysSelfField');
+  w.eval('_paysSelfSupported=false'); w._syncContactFields();
+  assert.strictEqual(wrap.style.display, 'none');
+  assert.ok(!('pays_self' in J(w.clientToDbRow({ f_firstName: 'Zz', f_paysSelf: true }))));
+  const c = w.dbRowToClient(FULL({ plans: [PLAN({ premium: 170 })], pays_self: true }));
+  w._syncContactFields();
+  assert.strictEqual(wrap.style.display, '');
+  assert.strictEqual(J(w.clientToDbRow({ f_paysSelf: true })).pays_self, 1);
+  assert.strictEqual(J(w.clientToDbRow({ f_paysSelf: false })).pays_self, 0, 'unticking is saved');
+  assert.ok(!('pays_self' in J(w.clientToDbRow({ f_firstName: 'Zz' }))), 'a screen without the box leaves it alone');
+  box.checked = !!c.f_paysSelf;
+  assert.strictEqual(w.getFormData().f_paysSelf, true);
+  stub(w, { loadClientDocs: () => {}, loadClientAudit: () => {} });
+  const page = (o) => { w.renderRecordView(FULL(o)); return w.document.getElementById('viewRecord').textContent; };
+  assert.match(page({ plans: [PLAN({ premium: 170 })], pays_self: true }), /Client pays the bill on their own/);
+  assert.match(page({ plans: [PLAN()] }), /\$0 premium, nothing to pay/);
+});
+
+test('Mark complete shows only when nothing is missing, sends one field with the version on screen, and says why when it fails', async () => {
+  const w = loadApp(); resetStorage(w); views(w);
+  const view = w.document.getElementById('viewRecord'), sent = [], opened = [], said = [];
+  let answer = () => resp(200, { row_version: 'x' });
+  stub(w, { fetch: (u, o) => { sent.push(JSON.parse(o.body)); return answer(); }, loadClients: () => {}, openRecordView: (id) => opened.push(id), loadClientDocs: () => {}, loadClientAudit: () => {}, toast: (m) => said.push(m) });
+  const show = (o) => { const r = FULL(o); w.renderRecordView(r); view.style.display = ''; w.__r = r; w.eval('editingId=1;_recordViewRow=window.__r'); return view.querySelector('[data-app-complete]'); };
+  assert.strictEqual(show({ plans: [PLAN({ premium: 170 })] }), null, 'payment is still missing');
+  assert.strictEqual(show({ plans: [PLAN()], app_state: 'complete' }), null);
+  assert.strictEqual(show({ plans: [PLAN()], app_state: null }), null, 'not tracked');
+  let b = show({ plans: [PLAN()] });
+  b.click(); await tick(); await tick(); await tick();
+  assert.deepStrictEqual(sent, [{ id: 1, expected_version: '00000000000000AB', app_state: 'complete' }]);
+  assert.deepStrictEqual(opened, [1]);
+  answer = () => resp(409, { error: 'This client was changed by someone else.' });
+  b = show({ plans: [PLAN()] });
+  b.click(); await tick(); await tick(); await tick(); await tick();
+  assert.strictEqual(opened.length, 1);
+  assert.strictEqual(b.disabled, false);
+  assert.match(said[said.length - 1], /changed by someone else/);
+});
+
 test('without the tracker the dashboard has no such card', () => {
   const w = loadApp(); resetStorage(w);
   w.eval('_appTrackSupported=false');
