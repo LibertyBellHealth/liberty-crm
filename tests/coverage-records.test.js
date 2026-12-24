@@ -281,6 +281,7 @@ test('a Medicare drug plan is its own line: this client only, with a year, looke
   const asked = [], old = w.fetch;
   w.fetch = (u, o) => (/catalog-search/.test(u) ? (asked.push(JSON.parse(o.body)), resp(200, { plans: [{ plan_name: 'Zz Rx Value', carrier: 'Zz Rx Co', market: 'medicare', medicare_kind: 'PDP', plan_year: w._renewYear(), source: 'gov', gov_plan_id: 'S1234-001-0', premium: 12.3, drug_deductible: 615 }] })) : old(u, o));
   const el = get('planName'); await new Promise((ok) => setTimeout(ok, 40));
+  w._planBlur();   // straight from the health plan's box
   el.focus(); el.value = 'rx'; w.partDAC(el, { inputType: 'insertText' });
   await new Promise((ok) => setTimeout(ok, 260));
   assert.deepStrictEqual([asked[0].market, asked[0].kind, asked[0].state], ['medicare', 'PDP', 'MI']);
