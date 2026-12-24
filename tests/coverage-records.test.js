@@ -269,3 +269,27 @@ test('a health plan field with no box on the form keeps its saved value', async 
   await save(w);
   assert.strictEqual(calls.posts[0].plans[0].subsidy, 450);
 });
+
+test('a Medicare drug plan is its own line: this client only, with a year, looked up in the drug plan list, and its list details are saved', async () => {
+  const w = loadApp(), r = clone(V2); r.res_state = 'MI';
+  const calls = setup(w, r); await open(w);
+  w.eval('_apiToken="fake"');
+  w.document.getElementById('f_resSt').value = 'MI';
+  w.document.getElementById('ancilTypeSelect').insertAdjacentHTML('beforeend', '<option>Part D</option>'); w.document.getElementById('ancilTypeSelect').value = 'Part D'; w.addAncilRow();
+  const row = Array.from(w.document.querySelectorAll('#ancilContainer .ancil-row-wrap')).pop(), get = (f) => row.querySelector('[data-field="' + f + '"]');
+  assert.strictEqual(+get('planYear').value, w._renewYear());
+  const asked = [], old = w.fetch;
+  w.fetch = (u, o) => (/catalog-search/.test(u) ? (asked.push(JSON.parse(o.body)), resp(200, { plans: [{ plan_name: 'Zz Rx Value', carrier: 'Zz Rx Co', market: 'medicare', medicare_kind: 'PDP', plan_year: w._renewYear(), source: 'gov', gov_plan_id: 'S1234-001-0', premium: 12.3, drug_deductible: 615 }] })) : old(u, o));
+  const el = get('planName'); await new Promise((ok) => setTimeout(ok, 40));
+  el.focus(); el.value = 'rx'; w.partDAC(el, { inputType: 'insertText' });
+  await new Promise((ok) => setTimeout(ok, 260));
+  assert.deepStrictEqual([asked[0].market, asked[0].kind, asked[0].state], ['medicare', 'PDP', 'MI']);
+  row.querySelector('[data-partd-list]').children[0].onmousedown();
+  assert.deepStrictEqual([el.value, get('carrier').value, get('premium').value], ['Zz Rx Value', 'Zz Rx Co', '$12.30']);
+  assert.match(row.querySelector('.partd-picked').textContent, /Medicare plan for \d+, PDP, drug deductible \$615, ID S1234-001-0/);
+  const sent = () => clone(w._collectRecords()).plans.find((p) => p.line === 'Part D');
+  assert.deepStrictEqual([sent().gov_plan_id, sent().plan_year, sent().covers.applicant, JSON.parse(sent().plan_info).market], ['S1234-001-0', w._renewYear(), true, 'medicare']);
+  el.value = 'Zz Other';
+  assert.ok(!sent().gov_plan_id, 'another plan does not keep this one\'s ID');
+  assert.ok(calls);
+});

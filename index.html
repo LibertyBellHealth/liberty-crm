@@ -326,7 +326,7 @@
               <div class="field"><label>Plan Type</label><select id="f_planType"><option value="">Select</option><option>ACA/Marketplace</option><option>Medicare</option><option>Medicaid</option><option>Short Term</option><option>Ancillary</option></select></div>
               <div class="field autocomplete-wrap"><label>Carrier</label><input id="f_planCarrier" autocomplete="off" placeholder="Start typing..." oninput="carrierAC(this)" onblur="setTimeout(function(){var l=document.getElementById('carrierACList');if(l)l.style.display='none';showAppointmentNote();},200)"><div class="autocomplete-list" id="carrierACList"></div></div>
               <div class="field autocomplete-wrap"><label>Plan Name</label><input id="f_planName" autocomplete="off" placeholder="Type or paste..." oninput="planNameAC(this,event)" onchange="planNameDone(this)" onblur="setTimeout(function(){_hidePlanList();},200)"><div class="autocomplete-list" id="planNameACList"></div></div>
-              <div class="field"><label>Network</label><select id="f_type"><option></option><option>PPO</option><option>HMO</option><option>EPO</option><option>POS</option><option>MAPD</option><option>Med Supp</option><option>PDP</option></select></div>
+              <div class="field"><label>Network</label><select id="f_type"><option></option><option>PPO</option><option>HMO</option><option>EPO</option><option>POS</option><option value="MAPD">MAPD (Advantage with drugs)</option><option value="MA">MA (Advantage, no drugs)</option><option value="PDP">PDP (drug plan)</option><option value="Med Supp">Med Supp (Medigap)</option></select></div>
               <div class="field"><label>Level</label><select id="f_level"><option></option><option>Bronze</option><option>Silver</option><option>Gold</option><option>Platinum</option><option>Catastrophic</option></select></div>
               <div class="field"><label>Deductible</label><input id="f_deductible" oninput="fmtMoney(this)" onblur="fmtMoneyBlur(this)"></div>
             </div>
@@ -369,6 +369,7 @@
                 <option value="">Select plan type...</option>
                 <option>Combo</option><option>Dental</option><option>Vision</option><option>Accident</option>
                 <option>Critical Illness</option><option>Life</option>
+                <option value="Part D">Medicare drug plan (Part D)</option>
                 <option>Short Term Disability</option><option>Hospital Indemnity</option>
                 <option>Cancer</option><option>Other</option>
               </select>
@@ -692,6 +693,7 @@
       <div class="cr-wrap" id="carrierListWrap">
         <div class="cr-tools">
           <input id="carrierSearch" placeholder="Find a carrier, contact or state" aria-label="Find a carrier">
+          <select id="carrierSells" aria-label="Which carriers"><option value="">All carriers</option><option value="aca">Marketplace</option><option value="medicare">Medicare</option></select>
           <label class="cr-check" id="carrierShowHiddenWrap" style="display:none;"><input type="checkbox" id="carrierShowHidden"> Show hidden</label>
         </div>
         <div id="carrierLoose"></div>

@@ -136,7 +136,7 @@ test('typing a plan name offers the plans for that year and county; Silver asks 
   await new Promise((r) => setTimeout(r, 40));   // an earlier form's own focus is done
   pn.focus(); pn.value = 'silv'; w.planNameAC(pn, { inputType: 'insertText' });
   await new Promise((r) => setTimeout(r, 260));
-  assert.deepStrictEqual(t.sent[0], { path: '/health-plan-catalog-search', body: { text: 'silv', year: 2027, state: 'MI', county: 'Wayne', carrier: '' } });
+  assert.deepStrictEqual(t.sent[0], { path: '/health-plan-catalog-search', body: { text: 'silv', year: 2027, state: 'MI', county: 'Wayne', carrier: '', market: '' } });
   list.children[0].onmousedown();
   assert.deepStrictEqual(Array.from(list.querySelectorAll('b'), (b) => b.textContent), ['Regular Silver', 'Silver 73', 'Silver 87', 'Silver 94']);
   list.children[4].onmousedown();
@@ -253,4 +253,88 @@ test('Settings lists feed every picker: plan types and agents included', () => {
   assert.deepStrictEqual(opts('as_agent'), ['', 'Zz Agent']);
   const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
   assert.ok(!/Project \/ Campaign Codes/.test(html), 'no list that feeds nothing');
+});
+
+// ── Medicare ──
+const MED = (x) => Object.assign({ id: 20, carrier_id: 1, carrier: 'Zz Blue', source: 'gov', market: 'medicare', medicare_kind: 'MAPD', plan_year: 2027, state: 'MI', gov_plan_id: 'H1234-001-0', plan_name: 'Zz Blue Advantage', plan_type: 'HMO-POS',
+  premium: 24.5, deductible: null, moop: 5900, drug_deductible: 300, star_rating: 4.5, snp: null, snp_for: null, sanctioned: false, metal_level: null, hidden: false, version: '00000000000000AC', variants: null }, x);
+function medForm(w, answer) {
+  const t = setup(w, answer), d = t.d;
+  ['totalPremium', 'premium', 'subsidy'].forEach((k) => { if (!d.getElementById('f_' + k)) d.body.insertAdjacentHTML('beforeend', '<div class="field"><input id="f_' + k + '"></div>'); d.getElementById('f_' + k).value = ''; });
+  if (!d.getElementById('f_hasMedicare')) d.body.insertAdjacentHTML('beforeend', '<input type="checkbox" id="f_hasMedicare"><div id="medicareFields" style="display:none"></div>');
+  d.getElementById('f_hasMedicare').checked = false;
+  d.getElementById('f_planType').outerHTML = '<select id="f_planType"><option value="">Select</option><option>ACA/Marketplace</option><option>Medicare</option></select>';
+  t.v = (k) => d.getElementById('f_' + k).value;
+  t.set = (k, v) => { const el = d.getElementById('f_' + k); el.value = v; el.dispatchEvent(new w.Event('change', { bubbles: true })); };
+  return t;
+}
+
+test('Medicare: the box looks in the Medicare list, and a pick fills the premium and maximum with no level or subsidy', async () => {
+  const w = loadApp(), t = medForm(w, () => [200, { plans: [MED()], county: true }]), pn = t.d.getElementById('f_planName'), list = t.d.getElementById('planNameACList');
+  t.d.getElementById('f_resSt').value = 'MI';
+  t.set('planType', 'Medicare');
+  assert.strictEqual(t.d.getElementById('f_hasMedicare').checked, true, 'their Medicare number and dates are asked for');
+  assert.strictEqual(t.d.getElementById('f_subsidy').closest('.field').style.display, 'none');
+  t.set('level', 'Gold'); t.d.getElementById('f_deductible').value = '$900.00';
+  await new Promise((r) => setTimeout(r, 40));
+  pn.focus(); pn.value = 'adv'; w.planNameAC(pn, { inputType: 'insertText' });
+  await new Promise((r) => setTimeout(r, 260));
+  assert.strictEqual(t.sent[0].body.market, 'medicare');
+  assert.match(list.textContent, /MAPD HMO-POS, \$24\.50 a month, 4\.5 stars/);
+  pn.value = ''; list.children[0].onmousedown();
+  assert.deepStrictEqual(['planName', 'planCarrier', 'type', 'level', 'deductible', 'comoop', 'totalPremium', 'premium', 'planType'].map(t.v),
+    ['Zz Blue Advantage', 'Zz Blue', 'MAPD', '', '', '$5900.00', '$24.50', '$24.50', 'Medicare'], 'the drug deductible is not passed off as the plan\'s');
+  assert.match(t.d.getElementById('planPicked').textContent, /^Medicare plan for 2027, MAPD HMO-POS, drug deductible \$300, 4\.5 stars, ID H1234-001-0/);
+  assert.strictEqual(w._planPickNow().id, 'H1234-001-0');
+  w.pickPlan(MED({ medicare_kind: 'PDP', plan_name: 'Zz Rx', plan_type: null, moop: null, drug_deductible: 615, sanctioned: true }));
+  assert.deepStrictEqual(['type', 'deductible', 'comoop'].map(t.v), ['PDP', '$615.00', ''], 'a drug plan\'s deductible is its own');
+  assert.match(t.d.getElementById('planPicked').textContent, /Under a Medicare sanction/);
+});
+
+test('the Marketplace box asks only for Marketplace plans, and an amount in a hidden box shows it', () => {
+  const w = loadApp(), t = medForm(w, () => [200, { plans: [] }]);
+  t.d.getElementById('f_subsidy').value = '$10.00';
+  t.set('planType', 'Medicare');
+  assert.strictEqual(t.d.getElementById('f_subsidy').closest('.field').style.display, '', 'nothing saved is hidden');
+  t.d.getElementById('f_subsidy').value = ''; t.set('planType', 'ACA/Marketplace');
+  assert.strictEqual(t.d.getElementById('f_subsidy').closest('.field').style.display, '');
+});
+
+test('Medigap: the standard letters, without asking the server', () => {
+  const w = loadApp(), t = medForm(w), pn = t.d.getElementById('f_planName'), list = t.d.getElementById('planNameACList');
+  t.set('planType', 'Medicare'); t.d.getElementById('f_type').value = 'Med Supp';
+  const names = (q) => { pn.value = q; w.planNameAC(pn, { inputType: 'insertText' }); return Array.from(list.children, (x) => x.textContent); };
+  assert.deepStrictEqual(names('g'), ['Medicare Supplement Plan G', 'Medicare Supplement Plan High Deductible G']);
+  assert.strictEqual(names('plan').length, 12);
+  assert.strictEqual(t.sent.length, 0);
+});
+
+test('appointments are for the Marketplace or Medicare, and one does not cover the other', async () => {
+  const w = loadApp(), t = setup(w, (p, b) => [200, Object.assign(BLUE(), { appointments: b.appointments })]);
+  assert.strictEqual(w.appointmentNote('Zz Blue', 'Zz Agent', 'MI', true), '', 'none tracked for Medicare yet');
+  w.eval('carriers[0].markets=["aca","medicare"];carriers[0].appointments.push({agent:"Zz Two",state:"MI",writing_number:null,status:"Active",market:"medicare"});');
+  assert.match(w.appointmentNote('Zz Blue', 'Zz Agent', 'MI', true), /no active Medicare appointment/);
+  assert.strictEqual(w.appointmentNote('Zz Blue', 'Zz Agent', 'MI', false), '');
+  t.click('[data-car="1"]'); t.click('[data-car-tab="appointments"]'); t.click('[data-car-add="appointments"]');
+  assert.strictEqual(t.d.getElementById('cf_market').value, 'both');
+  t.form({ agent: 'Zz Two' });
+  const st = t.d.querySelector('#carrierModal [name="cf_states"], #cf_states') || t.d.getElementById('cf_state');
+  st.value = 'OH';
+  await w.saveCarForm();
+  assert.deepStrictEqual(t.sent[0].body.appointments.slice(-2).map((a) => [a.agent, a.state, a.market]), [['Zz Two', 'OH', 'aca'], ['Zz Two', 'OH', 'medicare']]);
+});
+
+test('the carrier list can show only Medicare carriers, and Plans switches between the two lists', async () => {
+  const w = loadApp(), t = setup(w, () => [200, { plans: [PLAN(), MED(), MED({ id: 21, plan_name: 'Zz Care', gov_plan_id: 'H1234-002-0', snp: 'C-SNP', snp_for: 'Diabetes mellitus', sanctioned: true })] }]);
+  w.eval('carriers[0].markets=["aca","medicare"];');
+  const pick = (v) => { const el = t.d.getElementById('carrierSells'); el.value = v; el.dispatchEvent(new w.Event('change', { bubbles: true })); return t.names(); };
+  assert.deepStrictEqual([pick('medicare'), pick('aca'), pick('')], [['Zz Blue'], ['Zz Blue', 'Zz Plain'], ['Zz Blue', 'Zz Plain']]);
+  t.click('[data-car="1"]'); t.click('[data-car-tab="plans"]'); await tick(); await tick(); await tick();
+  const body = () => t.d.querySelector('.cr-body').textContent;
+  assert.match(body(), /Zz Blue Silver 1/); assert.doesNotMatch(body(), /Zz Blue Advantage/);
+  t.click('[data-plan-market="medicare"]');
+  assert.match(body(), /Zz Blue Advantage/); assert.doesNotMatch(body(), /Zz Blue Silver 1/);
+  assert.match(body(), /Premium.*Drug deductible.*MOOP.*Stars/);
+  w._openPlan(MED({ snp: 'C-SNP', snp_for: 'Diabetes mellitus', sanctioned: true }));
+  assert.match(t.d.getElementById('planInfoBody').textContent, /under a sanction.*Premium\$24\.50.*4\.5 stars.*People with: Diabetes mellitus/s);
 });

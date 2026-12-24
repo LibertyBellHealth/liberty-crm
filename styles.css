@@ -975,6 +975,9 @@ button.task-text{cursor:pointer;}
 .appt-note:not(:empty){margin:0 0 10px;padding:8px 11px;border:1px solid var(--warn-border);border-radius:6px;background:var(--warn-bg);}
 .plan-picked,.rv-plan-from{font-size:12.5px;color:var(--text);}
 .plan-picked:not(:empty){margin-bottom:10px;}
+.partd-extras{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-top:8px;font-size:12.5px;}
+.partd-extras select{margin-left:6px;}
+.partd-extras .plan-picked:not(:empty){margin-bottom:0;}
 .plan-picked a,.rv-plan-from a{margin-left:12px;}
 .rv-plan-from{grid-column:1 / -1;}
 #planNameACList{min-width:360px;max-width:min(520px,90vw);max-height:340px;overflow-y:auto;}

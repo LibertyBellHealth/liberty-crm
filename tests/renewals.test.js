@@ -187,3 +187,14 @@ test('Undo after Remove plan brings the plan year back, and plan names are looke
   t.w._setPlanYear(2027, true);
   assert.strictEqual(t.w._planLookupYear(), 2028, 'a new client: the start date can move it on');
 });
+
+test('Medigap has no yearly renewal; the drug plan beside it does', () => {
+  const { w } = setup(ROW);
+  const sup = { plan_type: 'Med Supp', coverage_type: 'Medicare' };
+  const rx = (year) => ({ line: 'Part D', plan_name: 'Zz Rx', plan_year: year });
+  const row = (id, plans) => Object.assign(mk(id, 2026, sup), { plans: [Object.assign({ line: 'Health', plan_name: 'Zz G', plan_year: 2026 }, sup)].concat(plans) });
+  const cs = list(w, [row(1, []), row(2, [rx(2026)]), row(3, [rx(2027)])]);
+  assert.deepStrictEqual(Array.from(cs, (c) => [w._renewState(c, '2026-12-23'), String(c.f_planYear)]), [['', '2026'], ['todo', '2026'], ['done', '2027']]);
+  const html = (p) => w._rvPlan(Object.assign(clone(HP), p), true, { canRenew: true, canChange: true });
+  assert.match(html({}), /data-renew/); assert.doesNotMatch(html(sup), /data-renew/);
+});

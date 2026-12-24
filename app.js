@@ -586,8 +586,10 @@ function dbRowToClient(row){
   if(row.household_client_id)c.householdId=row.household_client_id; // this is someone's own client
   if(row.has_bank!==undefined)c.f_hasBank=!!row.has_bank;
   if(row.consent_count!==undefined)c.f_consentCount=Number(row.consent_count)||0;
+  if(row.soa_count!==undefined)c.f_soaCount=Number(row.soa_count)||0;
+  if(row.soa_members!==undefined){try{c.f_soaMembers=JSON.parse(row.soa_members||'[]');}catch(e){c.f_soaMembers=[];}}
   if(Array.isArray(row.plans))c.plans=row.plans;
-  var hp=_currentHealth(c);c.f_planYear=hp?hp.plan_year||(Array.isArray(row.plans)?'':+_isoDay(hp.effective_date).slice(0,4)||''):'';
+  var hp=_renewPlan(c)||_currentHealth(c);c.f_planYear=hp?hp.plan_year||(Array.isArray(row.plans)?'':+_isoDay(hp.effective_date).slice(0,4)||''):'';
   if(row.pays_self!==undefined){_paysSelfSupported=true;c.f_paysSelf=!!row.pays_self;}
   if(row.source_id)c.f_sourceId=row.source_id;
   // The "Application complete" tracker, where the server has it (Round E).
@@ -1883,9 +1885,15 @@ var _PLAN_KEEP=['carrier','plan_name','coverage_type','plan_type','metal_level',
 // Each health plan has a plan year, and that is the only record of a renewal. From October 15 the year being
 // sold is next year's; a client on an earlier year is still to renew.
 function _renewYear(day){day=String(day||fmtToday());return +day.slice(0,4)+(day.slice(5)>='10-15'?1:0);}
-// 'done', 'todo', or '' when renewing doesn't apply: no health plan, no year on it, or no longer a client.
+// The plan that is renewed: the health plan. Medigap has no yearly renewal, so beside one it is the drug plan, if any.
+function _isMedigap(p){return !!p&&p.plan_type==='Med Supp';}
+function _renewPlan(c){
+  var h=_currentHealth(c);
+  return _isMedigap(h)?reportPlans(c).filter(function(p){return !p.removed_at&&p.line==='Part D';})[0]||null:h;
+}
+// 'done', 'todo', or '' when renewing doesn't apply: nothing to renew, no year on it, or no longer a client.
 function _renewState(c,today){
-  if(_NEEDS_STATUSES.indexOf(clientStatus(c))<0||!+c.f_planYear)return '';
+  if(_NEEDS_STATUSES.indexOf(clientStatus(c))<0||!+c.f_planYear||!_renewPlan(c))return '';
   return +c.f_planYear>=_renewYear(today)?'done':'todo';
 }
 function _renewChoices(){var y=_renewYear();return [['todo','Still to renew for '+y],['done','On a '+y+' plan']];}
@@ -1934,13 +1942,15 @@ function _recordsFromRow(row){
       medicareA:_isoDay(m.medicare_a_eff),medicareB:_isoDay(m.medicare_b_eff),medicareUnreadable:!!m.medicare_unreadable,ownClient:_ownClientOf(row,m.member_id)};}),
     formAncil:others.map(function(p){return {type:p.line||'Other',carrier:p.carrier||_typedVal(p,'carrier'),planName:p.plan_name||_typedVal(p,'plan_name'),
       premium:p.premium!=null?_moneyText(p.premium):_typedVal(p,'premium'),payDate:_isoDay(p.pay_date),effective:_isoDay(p.effective_date),
-      waiveDental:!!p.waive_dental,prevCarrier:p.prev_carrier||'',prevMemberNum:p.prev_member_num||''};})};
+      waiveDental:!!p.waive_dental,prevCarrier:p.prev_carrier||'',prevMemberNum:p.prev_member_num||'',planYear:p.plan_year||''};})};
 }
 function _memberRows(){return Array.prototype.slice.call(document.querySelectorAll('#membersContainer .member-row-data'));}
 function _rowFirst(row){var f=row.querySelector('[data-field="firstName"]'),l=row.querySelector('[data-field="lastName"]');return (f&&f.value.trim())||(l&&l.value.trim())||'(no name)';}
 // A plan with no saved or picked coverage: the health plan follows the Insured answers (live, until the agent
 // picks), other plans start with nobody. Never "everyone": a person is only on a plan when marked or picked.
+// A Medicare drug plan is always one person's, the client's.
 function _defaultCovers(el){
+  if(el&&el.querySelector('.partd-extras'))return {applicant:true,keys:[]};
   return (!el||el.id==='healthPlanRec')?_insuredCovers():{applicant:false,keys:[]};
 }
 function _insuredCovers(){
@@ -2048,7 +2058,7 @@ function _attachRecords(rec){
   });
   document.querySelectorAll('#ancilContainer .ancil-row-wrap').forEach(function(wrap,i){
     var p=rec.others[i];if(!p)return;
-    wrap._plan=p;
+    wrap._plan=p;_showPartD(wrap);
     wrap.dataset.covers=JSON.stringify({applicant:!!(p.covers&&p.covers.applicant),keys:((p.covers&&p.covers.member_ids)||[]).map(function(id){return 'id:'+id;})});
     _renderPlanLine(wrap);
   });
@@ -2206,6 +2216,10 @@ function _collectRecords(){
     var t=wrap.querySelector('[data-field="type"]'),line=(t&&t.value)||'Other';
     var p=_planPayload(wrap._plan||null,line,v,line+' plan',errs);
     var wd=wrap.querySelector('[data-field="waiveDental"]');if(wd)p.waive_dental=wd.checked;
+    if(line==='Part D'){
+      p.plan_year=+wrap.querySelector('[data-field="planYear"]').value||null;
+      if(_rowPick(wrap)&&wrap._pick){p.gov_plan_id=wrap._pick.id;p.plan_info=JSON.stringify(wrap._pick.info);}
+    }
     p.covers=_coversPayload(_coversOf(wrap),sent);
     plans.push(p);
   });
@@ -2225,20 +2239,73 @@ function planNameAC(el,ev){
   var list=document.getElementById('planNameACList');if(!list)return;
   _hidePlanList();_showPlanPick();
   var q=(el.value||'').toLowerCase().trim(),v=function(id){return String((document.getElementById(id)||{}).value||'').trim();};
+  var type=v('f_planType'),med=_isMedicare(type)||(!type&&(document.getElementById('f_hasMedicare')||{}).checked);
+  // Medigap plans are the same letters at every company, so the letter is enough.
+  if(med&&v('f_type')==='Med Supp'){
+    if(!q||(ev&&/^insertFrom(Paste|Drop)/.test(ev.inputType||'')))return;
+    _drawPlanFinds(list,MEDIGAP_PLANS.filter(function(n){var x=n.toLowerCase();return x!==q&&(q.length===1?x.split(' ').pop()===q:x.indexOf(q)!==-1);}),[],'',{plain:true});
+    return;
+  }
   if(q.length<2||(ev&&/^insertFrom(Paste|Drop)/.test(ev.inputType||'')))return;
   var own=_knownPlanNames().filter(function(n){var x=String(n).toLowerCase();return x!==q&&x.indexOf(q)!==-1;}).slice(0,10);
-  if(!_apiToken){_drawPlanFinds(list,own,[]);return;}
-  if(!/^[A-Za-z]{2}$/.test(v('f_resSt'))){_drawPlanFinds(list,own,[],'Fill in the client\'s ZIP below to see the plans sold there.');return;}
+  var car=_carrierByName(v('f_planCarrier'));
+  _findPlans(el,list,own,{text:q,year:_planLookupYear(),carrier:car?car.name:'',market:med?'medicare':type?'aca':''});
+}
+// The year's plans where the client lives, under the box being typed in.
+function _findPlans(el,list,own,ask,o){
+  var v=function(id){return String((document.getElementById(id)||{}).value||'').trim();};
+  if(!_apiToken){_drawPlanFinds(list,own,[],'',o);return;}
+  if(!/^[A-Za-z]{2}$/.test(v('f_resSt'))){_drawPlanFinds(list,own,[],'Fill in the client\'s ZIP below to see the plans sold there.',o);return;}
   // Nothing to pick until the answer is in, so no row moves under the mouse.
-  _drawPlanFinds(list,[],[],'Looking up plans…');
-  var seq=_planFindSeq,car=_carrierByName(v('f_planCarrier'));
+  _drawPlanFinds(list,[],[],'Looking up plans…',o);
+  var seq=_planFindSeq;
   _planFindTimer=setTimeout(function(){
-    _carPost('/health-plan-catalog-search',{text:q,year:_planLookupYear(),state:v('f_resSt'),county:v('f_resCounty'),carrier:car?car.name:''}).then(function(d){
-      if(seq===_planFindSeq&&document.activeElement===el)_drawPlanFinds(list,own,d.plans||[],d.more?'More plans match. Keep typing to narrow the list.':'');
+    _carPost('/health-plan-catalog-search',Object.assign({state:v('f_resSt'),county:v('f_resCounty')},ask)).then(function(d){
+      if(seq===_planFindSeq&&document.activeElement===el)_drawPlanFinds(list,own,d.plans||[],d.more?'More plans match. Keep typing to narrow the list.':'',o);
     }).catch(function(){
-      if(seq===_planFindSeq&&document.activeElement===el)_drawPlanFinds(list,own,[],'The plan list could not be reached. You can still type the name.');
+      if(seq===_planFindSeq&&document.activeElement===el)_drawPlanFinds(list,own,[],'The plan list could not be reached. You can still type the name.',o);
     });
   },200);
+}
+// ── Medicare on the form ──
+var MEDIGAP_PLANS=['A','B','C','D','F','G','High Deductible F','High Deductible G','K','L','M','N'].map(function(x){return 'Medicare Supplement Plan '+x;});
+function _isMedicare(v){return /medicare/i.test(String(v||''));}
+// Medicare has no metal level or subsidy, so those boxes go away unless something is still in them.
+function _medicareForm(){
+  var med=_isMedicare((document.getElementById('f_planType')||{}).value);
+  ['f_level','f_subsidy'].forEach(function(id){
+    var el=document.getElementById(id),box=el&&el.closest('.field');
+    if(box)box.style.display=med&&!String(el.value||'').trim()?'none':'';
+  });
+}
+document.addEventListener('change',function(e){
+  if(!e.target||e.target.id!=='f_planType')return;
+  // The main person's number and dates are asked for, unless they are on their own Medicare client.
+  var tick=document.getElementById('f_hasMedicare'),own=_formRecords&&_ownClientOf({own_clients:_formRecords.ownClients},null);
+  if(_isMedicare(e.target.value)&&tick&&!tick.checked&&!own){tick.checked=true;toggleMedicare();}
+  _medicareForm();showAppointmentNote();_showPlanPick();
+});
+// The drug plan beside a Medigap plan has its own line, looked up like the health plan.
+function _rowPick(wrap){
+  var nm=wrap.querySelector('[data-field="planName"]').value,p=wrap._pick||(_planInfoOf(wrap._plan)?{id:wrap._plan.gov_plan_id||'',info:_planInfoOf(wrap._plan)}:null);
+  return p&&_rlo(p.info.name)===_rlo(nm)?p:null;
+}
+function _showPartD(wrap){
+  var el=wrap.querySelector('.partd-picked');if(!el)return;
+  var p=_rowPick(wrap);el.innerHTML=p?_planInfoLine(p.info,p.id):'';
+}
+function partDAC(el,ev){
+  var wrap=el.closest('.ancil-row-wrap'),list=wrap&&wrap.querySelector('[data-partd-list]');if(!list)return;
+  _hidePlanList();_showPartD(wrap);
+  var q=(el.value||'').toLowerCase().trim(),get=function(f){return wrap.querySelector('[data-field="'+f+'"]');};
+  if(q.length<2||(ev&&/^insertFrom(Paste|Drop)/.test(ev.inputType||'')))return;
+  var car=_carrierByName(get('carrier').value);
+  _findPlans(el,list,[],{text:q,year:+get('planYear').value||_renewYear(),carrier:car?car.name:'',market:'medicare',kind:'PDP'},{pick:function(p){
+    el.value=p.plan_name;get('carrier').value=p.carrier;
+    if(p.premium!=null)get('premium').value=_moneyText(p.premium);
+    wrap._pick={id:p.gov_plan_id||'',info:_planInfoFrom(p)};
+    markFormDirty();calcTotalMonthly();_showPartD(wrap);
+  }});
 }
 // Copied names often carry stray spaces, which would make one plan look like two.
 function planNameDone(el){el.value=String(el.value||'').replace(/\s+/g,' ').trim();planCarrierMemory();_showPlanPick();}
@@ -2630,9 +2697,11 @@ function _startRenewal(hl,r){
     _HEALTH_MAP.forEach(function(x){var e=document.getElementById('f_'+x[1]);if(e&&x[0]!=='coverage_type')e.value='';});
     hl.dataset.renewNew=r.year;_planPick=null;
   }else if(next)pickPlan(next,(_planInfoOf(p)||{}).silver);
+  var priced=next&&next.premium!=null;
   _premiumReset();_setPlanYear(r.year);
   _showPlanPick();showAppointmentNote();markFormDirty();try{calcTotalMonthly();}catch(e){}
   return 'Renewing for '+r.year+'. '+(r.how==='new'?'Fill in the new plan, then Save. '
+    :priced?'The premium and MOOP are from the '+r.year+' plan list. Check them, then Save. '
     :next?'The deductible and MOOP are from the '+r.year+' plan list. The premium and subsidy are still from '+p.plan_year+': check them, then Save. '
     :'These are the '+p.plan_year+' amounts. Check the premium, subsidy, deductible and MOOP, then Save. ')+was;
 }
@@ -2761,12 +2830,16 @@ function _rvConsents(row){
   if(row.consents_error)return '<p class="rv-none">'+escHtml(row.consents_error)+'</p>';
   var today=_todayLocal(),self=_personName(row)||'Client';
   var people=[['',self]].concat((row.members||[]).filter(function(m){return m.member_id;}).map(function(m){return [m.member_id,_personName(m)||'Household member'];}));
-  var opts=function(list){return list.map(function(x){return '<option value="'+escHtml(x[0])+'">'+escHtml(x[1])+'</option>';}).join('');};
-  return '<form class="cl-add" data-consent-add>'+
+  var onMed=_onMedicare(dbRowToClient(row),_ownClientOf(row,null));
+  var noSoa=(onMed?[['',self]]:[]).concat((row.members||[]).filter(function(m){return m.member_id&&(m.has_medicare||m.medicare_num)&&!_ownClientOf(row,m.member_id);})
+    .map(function(m){return [m.member_id,_personName(m)||'Household member'];}))
+    .filter(function(p){return !row.consents.some(function(x){return x.kind==='Medicare'&&String(x.member_id||'')===String(p[0]);});}).map(function(p){return p[1];});
+  var opts=function(list,on){return list.map(function(x){return '<option value="'+escHtml(x[0])+'"'+(x[0]===on?' selected':'')+'>'+escHtml(x[1])+'</option>';}).join('');};
+  return (noSoa.length?'<div class="rv-warn">On Medicare with no signed Scope of Appointment on file: '+escHtml(noSoa.join(', '))+'.</div>':'')+'<form class="cl-add" data-consent-add>'+
       '<select name="member_id" aria-label="Who">'+opts(people)+'</select>'+
-      '<select name="kind" aria-label="Type">'+opts(Object.keys(CONSENT_KINDS).map(function(k){return [k,CONSENT_KINDS[k]];}))+'</select>'+
+      '<select name="kind" aria-label="Type">'+opts(Object.keys(CONSENT_KINDS).map(function(k){return [k,CONSENT_KINDS[k]];}),onMed?'Medicare':'')+'</select>'+
       '<input type="date" name="consent_date" max="'+today+'" aria-label="Date signed" title="Date signed">'+
-      '<select name="stored_in" aria-label="Where it is kept">'+opts(CONSENT_PLACES.map(function(p){return [p,'Kept in: '+p];}))+'</select>'+
+      '<select name="stored_in" aria-label="Where it is kept">'+opts(CONSENT_PLACES.map(function(p){return [p,'Kept in: '+p];}),onMed?'HealthSherpa Medicare':'')+'</select>'+
       '<input name="note" maxlength="500" placeholder="Note (optional)" aria-label="Note">'+
       '<button type="submit" class="btn btn-blue">Add</button></form>'+
     '<ul class="rv-list cl-list">'+row.consents.map(function(x){
@@ -2775,14 +2848,24 @@ function _rvConsents(row){
         '<button type="button" class="link-btn cl-remove" data-consent-remove="'+escHtml(x.consent_id)+'">Remove</button></li>';
     }).join('')+'</ul>'+(row.consents.length?'':'<p class="rv-none">No consent on file.</p>');
 }
-// After an add or remove: the section again, and the count the dashboard uses.
-function _consentsChanged(row,id,by){
+// After an add or remove: the section again, and the counts the dashboard uses.
+function _consentsChanged(row,id,by,x){
   var sec=document.getElementById('rv-consents');if(sec)sec.innerHTML=_rvConsents(row);
-  _consentCount(id,by);
+  _consentCount(id,by,x);
 }
-function _consentCount(id,by){
-  (clients||[]).forEach(function(c){if(String(c._id)===String(id)&&c.f_consentCount!==undefined)c.f_consentCount=Math.max(0,c.f_consentCount+by);});
+function _consentCount(id,by,x){
+  (clients||[]).forEach(function(c){
+    if(String(c._id)!==String(id))return;
+    if(c.f_consentCount!==undefined)c.f_consentCount=Math.max(0,c.f_consentCount+by);
+    if(x.kind!=='Medicare')return;
+    if(!x.member_id&&c.f_soaCount!==undefined)c.f_soaCount=Math.max(0,c.f_soaCount+by);
+    // One added settles that person; one removed is looked at again when the list next loads.
+    if(x.member_id&&by>0&&c.f_soaMembers)c.f_soaMembers=c.f_soaMembers.filter(function(m){return String(m.member_id)!==String(x.member_id);});
+  });
 }
+// Someone on Medicare needs a signed Scope of Appointment, whatever else is on file. With their own Medicare
+// client, it belongs there.
+function _onMedicare(c,own){var h=_currentHealth(c);return !own&&(hasMedicare(c)||(!!h&&_isMedicare(h.coverage_type)));}
 function _consentPost(id,path,body){
   return fetch(API_BASE+'/health-clients/'+encodeURIComponent(id)+'/consents'+path,{method:'POST',headers:apiHeaders(),body:body?JSON.stringify(body):undefined})
     .then(function(r){return r.json().catch(function(){return {};}).then(function(b){if(!r.ok)throw new Error(b.error||('HTTP '+r.status));return b;});});
@@ -2803,8 +2886,8 @@ function addConsent(form){
     row.consents.push(Object.assign({consent_id:b.consent_id,member_name:who?_personName(who):''},body));
     row.consents.sort(function(a,c){return a.consent_date<c.consent_date?1:a.consent_date>c.consent_date?-1:c.consent_id-a.consent_id;});
     // Saved even if another client was opened meanwhile: the dashboard count still changes, this page doesn't.
-    if(stillOnRef(ref)&&_recordViewRow===row){_consentsChanged(row,id,1);toast('Consent recorded.','success',2000);}
-    else _consentCount(id,1);
+    if(stillOnRef(ref)&&_recordViewRow===row){_consentsChanged(row,id,1,body);toast('Consent recorded.','success',2000);}
+    else _consentCount(id,1,body);
   }).catch(function(err){delete form.dataset.busy;lock(false);toast('Not added: '+((err&&err.message)||'try again'),'error');});
 }
 function removeConsent(consentId){
@@ -2813,8 +2896,9 @@ function removeConsent(consentId){
   showConfirm('Remove this consent from the record? The signed copy is not touched, and the removal is kept in the history.',function(){
     if(!stillOnRef(ref)||_recordViewRow!==row)return;
     _consentPost(id,'/'+encodeURIComponent(consentId)+'/remove').then(function(){
-      row.consents=row.consents.filter(function(x){return String(x.consent_id)!==String(consentId);});
-      if(stillOnRef(ref)&&_recordViewRow===row)_consentsChanged(row,id,-1);else _consentCount(id,-1);
+      var gone=row.consents.filter(function(x){return String(x.consent_id)===String(consentId);})[0]||{};
+      row.consents=row.consents.filter(function(x){return x!==gone;});
+      if(stillOnRef(ref)&&_recordViewRow===row)_consentsChanged(row,id,-1,gone);else _consentCount(id,-1,gone);
     }).catch(function(err){toast('Not removed: '+((err&&err.message)||'try again'),'error');});
   },{title:'Remove consent',okText:'Remove'});
 }
@@ -2876,7 +2960,7 @@ function dashboardGroups(today){
   // A plan next year's list no longer has comes first: that client needs a new one.
   var renewing=function(want){
     return current.filter(function(c){return _renewState(c,today)===want;}).map(function(c){
-      var h=_currentHealth(c),gone=h.not_offered?'plan not offered for '+h.not_offered:'';
+      var h=_renewPlan(c),gone=h.not_offered?'plan not offered for '+h.not_offered:'';
       return {clientId:c._id,name:_dashName(c),detail:[_rvText(h.carrier),_rvText(h.plan_name),want==='todo'?'on a '+c.f_planYear+' plan':'',gone].filter(Boolean).join(' · '),sort:gone?0:1};
     }).sort(function(a,b){return a.sort-b.sort;});
   };
@@ -2896,8 +2980,9 @@ function dashboardGroups(today){
     _appTrackSupported?{key:'appfinish',label:'Applications to finish',tone:'warn',items:current.filter(function(c){return c.f_appState==='needs_completion';}).map(function(c){
       return {clientId:c._id,name:_dashName(c),detail:_needsFrom(_needsFactsList(c)).map(function(x){return x.label;}).join(', ')||'nothing missing, ready to mark complete'};})}:null,
     // Only where the server sends the count.
-    (clients||[]).some(function(c){return c.f_consentCount!==undefined;})?{key:'consent',label:'No consent on file',tone:'warn',items:current.filter(function(c){return c.f_consentCount===0;}).map(function(c){
-      return {clientId:c._id,name:_dashName(c),detail:'no Marketplace consent or Scope of Appointment recorded'};})}:null,
+    (clients||[]).some(function(c){return c.f_consentCount!==undefined;})?{key:'consent',label:'Consent missing',tone:'warn',items:current.map(function(c){
+      var who=(c.f_soaCount===0&&_onMedicare(c,c.ownClientId)?['']:[]).concat((c.f_soaMembers||[]).map(function(m){return _personName(m)||'household member';}));
+      return who.length||c.f_consentCount===0?{clientId:c._id,name:_dashName(c),detail:who.length?(who.filter(Boolean).length?who.map(function(n){return n||_dashName(c);}).join(', ')+': ':'')+'on Medicare, no Scope of Appointment recorded':'no Marketplace consent or Scope of Appointment recorded'}:null;}).filter(Boolean)}:null,
     {key:'renew',label:'Still to renew for '+_renewYear(today),tone:'warn',items:renewing('todo')},
     {key:'renewed',label:'On a '+_renewYear(today)+' plan',tone:'info',items:renewing('done')},
     {key:'turn26',label:'Turning 26 soon',tone:'info',items:milestone(26)},
@@ -3404,8 +3489,10 @@ function _rvMemberHistory(members,removed){
 function _rvPlan(p,isHealth,opts){
   opts=opts||{};
   var f=[_rvField(isHealth?'Plan':p.line,p.plan_name),_rvField('Carrier',p.carrier)];
-  if(isHealth)f.push(_rvField('Plan year',p.plan_year),_rvField('Coverage',p.coverage_type),_rvField('Type',p.plan_type),_rvField('Level',p.metal_level),
-    _rvField('Deductible',_rvMoney(p.deductible)),_rvField('MOOP',_rvMoney(p.moop)),_rvField('Total premium',_rvMoney(p.total_premium)),_rvField('Subsidy',_rvMoney(p.subsidy)));
+  var med=_isMedicare(p.coverage_type);
+  if(isHealth)f.push(_rvField('Plan year',p.plan_year),_rvField('Coverage',p.coverage_type),_rvField('Type',p.plan_type),med&&!p.metal_level?'':_rvField('Level',p.metal_level),
+    _rvField('Deductible',_rvMoney(p.deductible)),_rvField('MOOP',_rvMoney(p.moop)),_rvField('Total premium',_rvMoney(p.total_premium)),med&&p.subsidy==null?'':_rvField('Subsidy',_rvMoney(p.subsidy)));
+  if(p.line==='Part D')f.push(_rvField('Plan year',p.plan_year));
   f.push(_rvField(isHealth?'Premium (client)':'Premium',_rvMoney(p.premium)),_rvField('Effective',_rvDate(p.effective_date)),_rvField('Pay date',_rvDate(p.pay_date)));
   // Nobody listed means coverage was never recorded (plans from before Round A), so say nothing.
   if(p.covers&&(p.covers.applicant||(p.covers.member_ids||[]).length))f.push(_rvField('Covers',_rvCoversText(p.covers,opts.names||{}),{wide:true}));
@@ -3417,8 +3504,8 @@ function _rvPlan(p,isHealth,opts){
   if(from&&_rlo(from.name)===_rlo(p.plan_name))f.push('<div class="rv-plan-from">'+_planInfoLine(from,p.gov_plan_id)+'</div>');
   var h=_rvHistory(p,opts.names||{});
   var at=' data-plan-change="'+escHtml(p.plan_id!=null?p.plan_id:'')+'" data-plan-line="'+escHtml(p.line||'')+'"',year=_renewYear();
-  var btn=!opts.canChange?'':'<div class="rv-plan-acts">'+(isHealth&&opts.canRenew&&p.plan_id!=null&&p.plan_year&&p.plan_year<year?'<button type="button" class="btn btn-blue" data-renew'+at+'>Renew for '+year+'</button>':'')+
-    '<button type="button" class="link-btn rv-plan-change"'+at+'>Change plan</button>'+(isHealth&&_notOffered(p)?'<span class="rv-not-offered">'+escHtml(_notOffered(p))+'</span>':'')+'</div>';
+  var btn=!opts.canChange?'':'<div class="rv-plan-acts">'+(isHealth&&!_isMedigap(p)&&opts.canRenew&&p.plan_id!=null&&p.plan_year&&p.plan_year<year?'<button type="button" class="btn btn-blue" data-renew'+at+'>Renew for '+year+'</button>':'')+
+    '<button type="button" class="link-btn rv-plan-change"'+at+'>Change plan</button>'+(_notOffered(p)?'<span class="rv-not-offered">'+escHtml(_notOffered(p))+'</span>':'')+'</div>';
   return '<div class="rv-plan'+(isHealth?' rv-plan-health':'')+'">'+_rvGrid(f)+btn+h+'</div>';
 }
 
@@ -4733,12 +4820,19 @@ function addAncilRow(data){
   main.style.cssText='display:grid;grid-template-columns:0.7fr 1fr 1.3fr 0.7fr 1fr 1fr 30px;gap:6px;align-items:end;';
   main.innerHTML='<div class="field"><label>Type</label><input data-field="type" value="'+escHtml(type)+'" readonly style="background:var(--surface);"></div>'+
     '<div class="field"><label>Carrier</label><input data-field="carrier" value="'+escHtml(data.carrier||'')+'"></div>'+
-    '<div class="field"><label>Plan Name</label><input data-field="planName" value="'+escHtml(data.planName||'')+'"></div>'+
+    (type==='Part D'?'<div class="field autocomplete-wrap"><label>Plan Name</label><input data-field="planName" value="'+escHtml(data.planName||'')+'" autocomplete="off" placeholder="Type to search..." oninput="partDAC(this,event)" onchange="_showPartD(this.closest(\'.ancil-row-wrap\'))" onblur="setTimeout(_hidePlanList,200)"><div class="autocomplete-list" data-partd-list></div></div>'
+      :'<div class="field"><label>Plan Name</label><input data-field="planName" value="'+escHtml(data.planName||'')+'"></div>')+
     '<div class="field"><label>Premium</label><input data-field="premium" placeholder="$" value="'+escHtml(data.premium||'')+'" oninput="fmtMoney(this);calcTotalMonthly()" onblur="fmtMoneyBlur(this);calcTotalMonthly()"></div>'+
     '<div class="field"><label>Pay Date</label><input type="date" data-field="payDate" value="'+escHtml(data.payDate||'')+'"></div>'+
     '<div class="field"><label>Effective</label><input type="date" data-field="effective" value="'+escHtml(data.effective||'')+'"></div>'+
     '<button type="button" class="icon-btn" onclick="confirmRemoveRow(this,ancilRemoveText(this),calcTotalMonthly)" title="Remove"><svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>';
   wrap.appendChild(main);
+  if(type==='Part D'){
+    var now=_renewYear(),years=[now-1,now,now+1],y=+data.planYear||(byUser?now:0);if(y&&years.indexOf(y)<0)years.push(y);
+    var pd=document.createElement('div');pd.className='partd-extras';
+    pd.innerHTML='<label>Plan year <select data-field="planYear"><option value=""></option>'+years.sort().map(function(n){return '<option'+(n===y?' selected':'')+'>'+n+'</option>';}).join('')+'</select></label><span class="partd-picked plan-picked"></span>';
+    wrap.appendChild(pd);
+  }
   // Dental-only extras: Waive Dental checkbox + previous-carrier fields
   if(type==='Dental'){
     var extras=document.createElement('div');
@@ -6187,7 +6281,7 @@ function showPrompt(title,message,defaultVal,onOk,opts){
 var _carriersState='';            // '' not asked yet, 'loading', 'ready', 'failed'
 var _carriersLoose=[];            // carrier names on clients that are not on the list
 var _carrierSeq=0;
-var _car={id:null,tab:'overview',q:'',hidden:false,loose:false,plans:null,year:null,st:'',pq:''};
+var _car={id:null,tab:'overview',q:'',sells:'',mk:'',hidden:false,loose:false,plans:null,year:null,st:'',pq:''};
 var _CAR_TABS=[['overview','Overview'],['contacts','Contacts'],['appointments','Appointments'],['plans','Plans']];
 function _carrierKey(n){return _rlo(n);}
 function carrierActive(c){return !!c&&!c.hidden;}
@@ -6308,7 +6402,7 @@ function addCarrier(){
     }});
 }
 function openCarrier(id,tab){
-  if(_car.id!==id)Object.assign(_car,{plans:null,year:null,st:'',pq:''});
+  if(_car.id!==id)Object.assign(_car,{plans:null,year:null,st:'',pq:'',mk:''});
   // On a phone the menu comes first, then the part picked from it.
   _car.id=id;_car.tab=tab||(window.matchMedia&&window.matchMedia('(max-width:720px)').matches?'':'overview');
   _carDraw();
@@ -6323,6 +6417,11 @@ function carrierMatches(c,q){
   var hay=[c.name,c.support_phone,c.support_email,c.notes].concat(c.old_names||[],
     (c.states||[]).map(function(s){return s.state+' '+(s.local_name||'')+' '+(s.member_phone||'');}),(c.contacts||[]).map(function(p){return p.name+' '+(p.phone||'')+' '+(p.email||'');}));
   return hay.some(function(v){return _rlo(v).indexOf(q)>=0;});
+}
+// A carrier with no plans loaded and no Medicare appointment counts as Marketplace.
+function _carSells(c,what){
+  var on=(c.markets||[]).concat((c.appointments||[]).map(function(a){return a.market||'aca';}));
+  return !what||(what==='medicare'?on.indexOf('medicare')>=0:!on.length||on.indexOf('aca')>=0);
 }
 function renderCarriers(){_carDraw();}
 function _carDraw(){
@@ -6341,7 +6440,7 @@ function _carDraw(){
   }
   var some=(carriers||[]).filter(function(x){return x.hidden;}).length,tick=document.getElementById('carrierShowHiddenWrap');
   tick.style.display=some?'':'none';if(!some)_car.hidden=false;
-  var rows=(carriers||[]).filter(function(x){return (_car.hidden||!x.hidden)&&carrierMatches(x,_car.q);});
+  var rows=(carriers||[]).filter(function(x){return (_car.hidden||!x.hidden)&&_carSells(x,_car.sells)&&carrierMatches(x,_car.q);});
   _carLooseDraw();
   if(!rows.length){box.innerHTML='<p class="cr-none">'+((carriers||[]).length?'No carriers match.':'No carriers yet.')+'</p>';return;}
   box.innerHTML='<table class="cr-list"><thead><tr><th>Carrier</th><th>Agent support</th><th></th></tr></thead><tbody>'+rows.map(function(x){
@@ -6412,11 +6511,12 @@ function _carContacts(c){
   }).join('')+'</tbody></table>':'<p class="cr-note">No contacts yet.</p>');
 }
 function _carAppointments(c){
-  return _carHead('Appointments','appointments','Add an appointment')+((c.appointments||[]).length?'<table class="cr-table"><thead><tr><th>Agent</th><th>State</th><th>Writing number</th><th>Status</th><th></th></tr></thead><tbody>'+c.appointments.map(function(a,i){
-    return '<tr><td>'+escHtml(a.agent)+'</td><td>'+escHtml(a.state)+'</td><td>'+escHtml(a.writing_number||'')+'</td><td>'+escHtml(a.status)+'</td>'+
+  return _carHead('Appointments','appointments','Add an appointment')+((c.appointments||[]).length?'<table class="cr-table"><thead><tr><th>Agent</th><th>For</th><th>State</th><th>Writing number</th><th>Status</th><th></th></tr></thead><tbody>'+c.appointments.map(function(a,i){
+    return '<tr><td>'+escHtml(a.agent)+'</td><td>'+_MARKETS[a.market||'aca']+'</td><td>'+escHtml(a.state)+'</td><td>'+escHtml(a.writing_number||'')+'</td><td>'+escHtml(a.status)+'</td>'+
       '<td class="cr-end"><button type="button" class="link-btn" data-car-item="appointments|'+i+'" aria-label="Change '+escHtml(a.agent+' '+a.state)+'">Change</button></td></tr>';
   }).join('')+'</tbody></table>':'<p class="cr-note">None yet. Once there is one, a client\'s page reminds you when the agent has no active appointment in the client\'s state.</p>');
 }
+var _MARKETS={aca:'Marketplace',medicare:'Medicare'};
 // Add or change one line of a carrier's states, contacts or appointments. The list is saved whole.
 function _carItem(c,kind,i){
   var list=(c[kind]||[]).slice(),was=i==null?null:list[i];
@@ -6425,17 +6525,18 @@ function _carItem(c,kind,i){
   var forms={
     states:['state',[['state','State','text','Two letters, like MI'],['member_phone','Member phone'],['local_name','Name there','text','Only if it differs'],['note','Note']]],
     contacts:['contact',[['name','Name'],['role','Role','text','For example Broker manager'],['phone','Phone'],['email','Email','email'],['states','States','text','For example MI, OH'],['note','Note']]],
-    appointments:['appointment',[['agent','Agent',agents],['state',was?'State':'States','text',was?'Two letters, like MI':'For example MI, OH'],['writing_number','Writing number'],['status','Status',['Active','Pending','Ended']]]]
+    appointments:['appointment',[['agent','Agent',agents],['market','For',[['aca','Marketplace'],['medicare','Medicare']].concat(was?[]:[['both','Both']])],['state',was?'State':'States','text',was?'Two letters, like MI':'For example MI, OH'],['writing_number','Writing number'],['status','Status',['Active','Pending','Ended']]]]
   };
   var f=forms[kind],save=function(next){var b={};b[kind]=next;return _carSave(c,b);};
-  openCarForm({title:(was?'Change ':'Add ')+(was?'':/^[aeiou]/.test(f[0])?'an ':'a ')+f[0],fields:f[1],values:was||{status:'Active'},
+  openCarForm({title:(was?'Change ':'Add ')+(was?'':/^[aeiou]/.test(f[0])?'an ':'a ')+f[0],fields:f[1],values:was||{status:'Active',market:_carSells(c,'aca')?_carSells(c,'medicare')?'both':'aca':'medicare'},
     save:function(v){
       if(kind==='appointments'&&!v.agent)return 'Pick the agent.';
       if(was){list[i]=v;return save(list);}
       if(kind!=='appointments')return save(list.concat([v]));
       var sts=v.state.toUpperCase().split(/[^A-Z]+/).filter(Boolean);
       if(!sts.length)return 'Type the state, like MI.';
-      return save(list.concat(sts.map(function(s){return Object.assign({},v,{state:s});})));
+      var fors=v.market==='both'?['aca','medicare']:[v.market];
+      return save(list.concat.apply(list,sts.map(function(s){return fors.map(function(m){return Object.assign({},v,{state:s,market:m});});})));
     },
     remove:was?function(){list.splice(i,1);return save(list);}:null});
 }
@@ -6460,7 +6561,10 @@ function _carLoadPlans(id){
     _car.plans={id:id,state:'ready',list:d.plans||[]};_carDraw();
   }).catch(function(){if(gen===_sessionGen&&_car.plans&&_car.plans.id===id){_car.plans.state='failed';_carDraw();}});
 }
-function _planFacts(p){return [p.plan_type,p.metal_level].filter(Boolean).join(' ');}
+function _planFacts(p){return [p.medicare_kind,p.plan_type,p.metal_level,p.snp].filter(Boolean).join(' ');}
+function _stars(v){return v==null||v===''?'':v+(Number(v)===1?' star':' stars');}
+// A premium: whole dollars as they are, cents with both digits.
+function _perMonth(v){return v==null||v===''?'':Number(v)%1?_moneyText(v):_money0(v);}
 function _money0(v){return v==null||v===''?'':'$'+Number(v).toLocaleString('en-US',{maximumFractionDigits:2});}
 function _carPlansHtml(){
   var d=_car.plans;
@@ -6468,9 +6572,12 @@ function _carPlansHtml(){
   if(d.state==='failed')return _carHead('Plans')+'<p class="cr-note">The plans could not be loaded. <button type="button" class="link-btn" data-plans-retry>Try again</button></p>';
   var head=_carHead('Plans','plan','Add a plan');
   if(!d.list.length)return head+'<p class="cr-note">No plans yet. healthcare.gov does not list plans for California, Georgia or Illinois, so add those here if you want them.</p>';
-  var years=_uniqSorted(d.list.map(function(p){return p.plan_year;})).reverse();
+  var kinds=['aca','medicare'].filter(function(m){return d.list.some(function(p){return (p.market||'aca')===m;});});
+  if(kinds.indexOf(_car.mk)<0)_car.mk=kinds[0];
+  var med=_car.mk==='medicare',list=d.list.filter(function(p){return (p.market||'aca')===_car.mk;});
+  var years=_uniqSorted(list.map(function(p){return p.plan_year;})).reverse();
   if(years.indexOf(String(_car.year))<0)_car.year=years[0];
-  var inYear=d.list.filter(function(p){return String(p.plan_year)===String(_car.year);});
+  var inYear=list.filter(function(p){return String(p.plan_year)===String(_car.year);});
   var states=_uniqSorted(inYear.map(function(p){return p.state;}));
   if(_car.st&&states.indexOf(_car.st)<0)_car.st='';
   var q=_rlo(_car.pq).split(' ').filter(Boolean);
@@ -6479,14 +6586,15 @@ function _carPlansHtml(){
     return (!_car.st||!p.state||p.state===_car.st)&&q.every(function(w){return hay.indexOf(w)>=0;});
   });
   var shown=rows.slice(0,100);
-  return head+'<div class="cr-tools"><span class="cr-years" role="group" aria-label="Year">'+years.map(function(y){return '<button type="button" data-plan-year="'+escHtml(y)+'"'+(String(y)===String(_car.year)?' class="on" aria-pressed="true"':'')+'>'+escHtml(y)+'</button>';}).join('')+'</span>'+
+  return head+'<div class="cr-tools">'+(kinds.length>1?'<span class="cr-years" role="group" aria-label="Kind">'+kinds.map(function(m){return '<button type="button" data-plan-market="'+m+'"'+(m===_car.mk?' class="on" aria-pressed="true"':'')+'>'+_MARKETS[m]+'</button>';}).join('')+'</span>':'')+'<span class="cr-years" role="group" aria-label="Year">'+years.map(function(y){return '<button type="button" data-plan-year="'+escHtml(y)+'"'+(String(y)===String(_car.year)?' class="on" aria-pressed="true"':'')+'>'+escHtml(y)+'</button>';}).join('')+'</span>'+
     (states.length>1?'<select id="carPlanState" aria-label="State"><option value="">Every state</option>'+states.map(function(s){return '<option'+(s===_car.st?' selected':'')+'>'+escHtml(s)+'</option>';}).join('')+'</select>':'')+
     '<input id="carPlanSearch" placeholder="Find a plan" aria-label="Find a plan" value="'+escHtml(_car.pq)+'"></div>'+
-    (rows.length?'<table class="cr-table cr-plans"><thead><tr><th>Plan</th><th>State</th><th class="num">Deductible</th><th class="num">MOOP</th></tr></thead><tbody>'+shown.map(function(p){
-      return '<tr><td><button type="button" class="cr-name" data-plan="'+p.id+'">'+escHtml(p.plan_name)+'</button><div class="cr-quiet">'+escHtml([_planFacts(p),p.source==='own'?'Off-market':'',p.hidden?'Hidden':''].filter(Boolean).join(', '))+'</div></td>'+
-        '<td>'+escHtml(p.state||'Every state')+'</td><td class="num">'+_money0(p.deductible)+'</td><td class="num">'+_money0(p.moop)+'</td></tr>';
+    (rows.length?'<table class="cr-table cr-plans"><thead><tr><th>Plan</th><th>State</th>'+(med?'<th class="num">Premium</th><th class="num">Drug deductible</th>':'<th class="num">Deductible</th>')+'<th class="num">MOOP</th>'+(med?'<th class="num">Stars</th>':'')+'</tr></thead><tbody>'+shown.map(function(p){
+      return '<tr><td><button type="button" class="cr-name" data-plan="'+p.id+'">'+escHtml(p.plan_name)+'</button><div class="cr-quiet">'+escHtml([_planFacts(p),p.source==='own'?_ownPlanTag(p):'',p.sanctioned?'Under a Medicare sanction':'',p.hidden?'Hidden':''].filter(Boolean).join(', '))+'</div></td>'+
+        '<td>'+escHtml(p.state||'Every state')+'</td>'+(med?'<td class="num">'+_perMonth(p.premium)+'</td><td class="num">'+_money0(p.drug_deductible)+'</td>':'<td class="num">'+_money0(p.deductible)+'</td>')+'<td class="num">'+_money0(p.moop)+'</td>'+(med?'<td class="num">'+escHtml(p.star_rating==null?'':p.star_rating)+'</td>':'')+'</tr>';
     }).join('')+'</tbody></table>'+(rows.length>shown.length?'<p class="cr-note">Showing 100 of '+rows.length+'. Pick a state or type part of the name.</p>':''):'<p class="cr-note">No plans match.</p>');
 }
+function _ownPlanTag(p){return p.market==='medicare'?'Added by hand':'Off-market';}
 var _SILVER=[['','Regular'],['73','73'],['87','87'],['94','94']];
 // Each Silver version has its own benefits summary. When only the regular one is known, the link says so.
 function _planLinks(p){return [_webLink(p.benefits_url,'Benefits summary'+(p.silver&&p.benefits_for!==p.silver?' (regular Silver only)':'')),_webLink(p.brochure_url,'Brochure'),_webLink(p.formulary_url,'Drug list'),_webLink(p.network_url,'Find a doctor')].filter(Boolean).join('');}
@@ -6497,12 +6605,14 @@ function _carPlanSave(p,body){
 function _carPlanForm(c,p){
   var y=new Date().getFullYear(),years=[y+1,y,y-1].map(String);if(p&&years.indexOf(String(p.plan_year))<0)years.push(String(p.plan_year));
   var key=_newOpId(),pick=function(list){return [['','Pick one']].concat(list);};
-  openCarForm({title:p?'Change plan':'Add a plan',values:p||{plan_year:String(_car.year||(new Date().getMonth()>=9?y+1:y)),state:_car.st},
-    fields:[['plan_name','Plan name'],['plan_year','Year',years],['state','State','text','Leave blank for every state'],['plan_type','Type',pick(['PPO','HMO','EPO','POS'])],['metal_level','Level',pick(['Bronze','Silver','Gold','Platinum','Catastrophic'])],
+  openCarForm({title:p?'Change plan':'Add a plan',values:p?Object.assign({},p,{kind:p.medicare_kind||p.plan_type}):{plan_year:String(_car.year||(new Date().getMonth()>=9?y+1:y)),state:_car.st},
+    fields:[['plan_name','Plan name'],['plan_year','Year',years],['state','State','text','Leave blank for every state'],['kind','Type',pick(['PPO','HMO','EPO','POS',['Med Supp','Medigap (Med Supp)'],['MAPD','Medicare Advantage with drugs'],['MA','Medicare Advantage, no drugs'],['PDP','Medicare drug plan (PDP)']])],['metal_level','Level',pick(['Bronze','Silver','Gold','Platinum','Catastrophic'])],
       ['deductible','Deductible'],['moop','MOOP'],['benefits_url','Benefits summary link'],['brochure_url','Brochure link']],
     save:function(v){
       if(!v.plan_name)return 'Give the plan a name.';
-      return p?_carPlanSave(p,v):_carPost('/health-plan-catalog',Object.assign({create_key:key,carrier_id:c.id},v)).then(function(n){_car.year=String(n.plan_year);_carPlanPut(n);});
+      // One list of types; a Medicare one puts the plan with the Medicare plans.
+      var mk=/^(Med Supp|MAPD|MA|PDP)$/.test(v.kind);v.medicare_kind=mk?v.kind:'';v.plan_type=mk?'':v.kind;delete v.kind;
+      return p?_carPlanSave(p,v):_carPost('/health-plan-catalog',Object.assign({create_key:key,carrier_id:c.id},v)).then(function(n){_car.year=String(n.plan_year);_car.mk=n.market||'aca';_carPlanPut(n);});
     },
     remove:p?function(){return _carPost('/health-plan-catalog/'+p.id+'/delete',{expected_version:p.version}).then(function(){_car.plans.list=_car.plans.list.filter(function(x){return x.id!==p.id;});_carDraw();});}:null});
 }
@@ -6512,10 +6622,14 @@ function _openPlan(p){
   document.getElementById('planInfoTitle').textContent=p.plan_name;
   var own=p.variants&&['73','87','94'].some(function(v){return p.variants[v]&&p.variants[v].sbc;});
   var line=function(label,x){return '<tr><td>'+label+'</td><td class="num">'+_money0(x.deductible!=null?x.deductible:x.ded)+'</td><td class="num">'+_money0(x.moop)+'</td><td class="num">'+_money0(x.family_deductible!=null?x.family_deductible:x.fded)+'</td><td class="num">'+_money0(x.family_moop!=null?x.family_moop:x.fmoop)+'</td>'+(own?'<td>'+_webLink(x.sbc||x.benefits_url,'Open')+'</td>':'')+'</tr>';};
-  document.getElementById('planInfoBody').innerHTML='<p>'+escHtml([p.plan_year,p.state||'Every state',_planFacts(p),p.source==='own'?'Off-market':'Plan ID '+p.gov_plan_id].filter(Boolean).join(', '))+'</p>'+
+  var med=p.market==='medicare',fact=function(label,v){return v?'<tr><td>'+label+'</td><td>'+escHtml(v)+'</td></tr>':'';};
+  document.getElementById('planInfoBody').innerHTML='<p>'+escHtml([p.plan_year,p.state||'Every state',_planFacts(p),p.source==='own'?_ownPlanTag(p):'Plan ID '+p.gov_plan_id].filter(Boolean).join(', '))+'</p>'+
+    (p.sanctioned?'<div class="rv-warn">Medicare has this plan under a sanction. Check before using it.</div>':'')+
+    (med?'<table class="cr-table"><tbody>'+fact('Premium',_perMonth(p.premium))+fact('Deductible',_money0(p.deductible))+fact('Drug deductible',_money0(p.drug_deductible))+fact('MOOP, in network',_money0(p.moop))+fact('Star rating',_stars(p.star_rating))+
+      fact('Only for',p.snp==='D-SNP'?'People with both Medicare and Medicaid':p.snp?'People with: '+(p.snp_for||'a chronic condition'):'')+'</tbody></table><div class="cr-links">'+_planLinks(p)+'</div>':
     '<div class="cr-scroll"><table class="cr-table"><thead><tr><th></th><th class="num">Deductible</th><th class="num">MOOP</th><th class="num">Family deductible</th><th class="num">Family MOOP</th>'+(own?'<th>Benefits summary</th>':'')+'</tr></thead><tbody>'+
     line(p.variants?'Regular':'Amounts',p)+(p.variants?['73','87','94'].map(function(v){return p.variants[v]?line('Silver '+v,p.variants[v]):'';}).join(''):'')+'</tbody></table></div>'+
-    (p.drug_deductible!=null?'<p class="cr-note">Separate drug deductible: '+_money0(p.drug_deductible)+'</p>':'')+'<div class="cr-links">'+_planLinks(own?Object.assign({},p,{benefits_url:''}):p.variants?Object.assign({},p,{silver:'any'}):p)+'</div>';
+    (p.drug_deductible!=null?'<p class="cr-note">Separate drug deductible: '+_money0(p.drug_deductible)+'</p>':'')+'<div class="cr-links">'+_planLinks(own?Object.assign({},p,{benefits_url:''}):p.variants?Object.assign({},p,{silver:'any'}):p)+'</div>');
   document.getElementById('planInfoHide').textContent=p.hidden?'Show this plan again':'Hide this plan';
   document.getElementById('planInfoEdit').style.display=p.source==='own'?'':'none';
   m.style.display='flex';
@@ -6541,6 +6655,7 @@ document.addEventListener('click',function(e){
   else if(hit('data-car-hide'))_carSave(c,{hidden:!c.hidden}).catch(function(err){toast(_carErr(err),'error');});
   else if(hit('data-car-delete'))_carDelete(c);
   else if(hit('data-plans-retry')){_car.plans=null;_carDraw();}
+  else if((el=hit('data-plan-market'))){_car.mk=el.dataset.planMarket;_car.year=null;_carDraw();}
   else if((el=hit('data-plan-year'))){_car.year=el.dataset.planYear;_carDraw();}
   else if((el=hit('data-plan')))_openPlan(_car.plans.list.filter(function(p){return p.id===+el.dataset.plan;})[0]);
 });
@@ -6550,7 +6665,8 @@ document.addEventListener('input',function(e){
 });
 document.addEventListener('change',function(e){
   var t=e.target;
-  if(t.id==='carrierShowHidden'){_car.hidden=t.checked;_carDraw();}
+  if(t.id==='carrierSells'){_car.sells=t.value;_carDraw();}
+  else if(t.id==='carrierShowHidden'){_car.hidden=t.checked;_carDraw();}
   else if(t.id==='carPlanState'){_car.st=t.value;_carDraw();}
   else if(t.dataset&&t.dataset.looseSame!==undefined&&t.value)_carLooseSame(_carriersLoose[+t.dataset.looseSame],+t.value);
   else if(t.id==='f_planCarrier'||t.id==='f_agent'||t.id==='f_resSt')showAppointmentNote();
@@ -6558,16 +6674,17 @@ document.addEventListener('change',function(e){
 
 // ── On a client ──
 // A reminder only: it never stops a save. Quiet for a carrier with no appointments filled in.
-function appointmentNote(carrier,agent,state){
+function appointmentNote(carrier,agent,state,medicare){
   var c=_carrierByName(carrier),st=String(state||'').trim().toUpperCase(),who=String(agent||'').trim();
-  if(!c||!(c.appointments||[]).length||!who||!/^[A-Z]{2}$/.test(st))return '';
-  var ok=c.appointments.some(function(a){return a.status==='Active'&&a.state===st&&_rlo(a.agent)===_rlo(who);});
-  return ok?'':who+' has no active appointment with '+c.name+' in '+st+'.';
+  var mine=((c&&c.appointments)||[]).filter(function(a){return (a.market==='medicare')===!!medicare;});
+  if(!mine.length||!who||!/^[A-Z]{2}$/.test(st))return '';
+  var ok=mine.some(function(a){return a.status==='Active'&&a.state===st&&_rlo(a.agent)===_rlo(who);});
+  return ok?'':who+' has no active '+(medicare?'Medicare ':'')+'appointment with '+c.name+' in '+st+'.';
 }
 function showAppointmentNote(){
   var el=document.getElementById('appointmentNote');if(!el)return;
   var v=function(id){return (document.getElementById(id)||{}).value;};
-  el.textContent=appointmentNote(v('f_planCarrier'),v('f_agent'),v('f_resSt'));
+  el.textContent=appointmentNote(v('f_planCarrier'),v('f_agent'),v('f_resSt'),_isMedicare(v('f_planType')));
 }
 // The year whose plans to offer: the Plan year box, or a start date later than it.
 function _planLookupYear(){
@@ -6583,23 +6700,45 @@ function _planInfoOf(p){
 function _planPickNow(){var nm=document.getElementById('f_planName');return _planPick&&nm&&_rlo(nm.value)===_rlo(_planPick.info.name)?_planPick:null;}
 function _planInfoLine(info,id){
   if(!info)return '';
-  return [escHtml((info.source==='own'?'Off-market plan':'healthcare.gov plan')+(info.year?' for '+info.year:'')+(info.silver?', Silver '+info.silver:'')+(id?', ID '+id:''))].concat(_planLinks(info)||[]).join(' ');
+  var med=info.market==='medicare';
+  return [escHtml((med?info.source==='own'?'Medicare plan added by hand':'Medicare plan':info.source==='own'?'Off-market plan':'healthcare.gov plan')+(info.year?' for '+info.year:'')+(info.silver?', Silver '+info.silver:'')+
+    (med?[info.facts,info.drug_deductible!=null?'drug deductible '+_money0(info.drug_deductible):'',_stars(info.stars)].filter(Boolean).map(function(x){return ', '+x;}).join(''):'')+(id?', ID '+id:''))+(info.sanctioned?' <b>Under a Medicare sanction.</b>':'')].concat(_planLinks(info)||[]).join(' ');
 }
 function _showPlanPick(){
+  _medicareForm();
   var el=document.getElementById('planPicked');if(!el)return;
   var p=_planPickNow();el.innerHTML=p?_planInfoLine(p.info,p.id):'';
 }
+// What a client's plan keeps from the list, so removing an old year takes nothing from it.
+function _planInfoFrom(p,silver){
+  var x=silver&&p.variants&&p.variants[silver]||{};
+  var info={name:p.plan_name,year:p.plan_year,source:p.source,silver:silver||'',benefits_for:x.sbc?silver:'',benefits_url:x.sbc||p.benefits_url||'',brochure_url:p.brochure_url||'',formulary_url:p.formulary_url||'',network_url:p.network_url||''};
+  return p.market==='medicare'?Object.assign(info,{market:'medicare',facts:_planFacts(p),drug_deductible:p.drug_deductible,stars:p.star_rating,sanctioned:!!p.sanctioned}):info;
+}
+// A Medicare plan has one premium and no metal level or subsidy. Amounts from another plan don't stay behind.
+function _pickMedicare(p,was){
+  var el=function(id){return document.getElementById(id)||{};},type=el('f_planType'),other=_rlo(was)!==_rlo(p.plan_name);
+  if(type.options&&!_isMedicare(type.value))_setSelectValue(type,(Array.prototype.filter.call(type.options,function(o){return _isMedicare(o.value);})[0]||{value:'Medicare'}).value);
+  el('f_level').value='';el('f_subsidy').value='';
+  // The list has the drug deductible only. It is the plan's deductible just for a drug plan.
+  var ded=p.medicare_kind==='PDP'?p.drug_deductible:p.deductible;
+  if(ded!=null||other)el('f_deductible').value=_moneyText(ded);
+  if(p.moop==null&&other)el('f_comoop').value='';
+  if(p.premium!=null||other){el('f_totalPremium').value=_moneyText(p.premium);el('f_premium').value=_moneyText(p.premium);_premiumReset();try{calcTotalMonthly();}catch(e){}}
+}
 function pickPlan(p,silver){
+  var was=(document.getElementById('f_planName')||{}).value;
   var x=silver&&p.variants&&p.variants[silver]||{ded:p.deductible,moop:p.moop};
   var set=function(id,v){var el=document.getElementById(id);if(el&&v!=null&&v!=='')el.value=v;};
-  set('f_planName',p.plan_name);set('f_planCarrier',p.carrier);set('f_type',p.plan_type);set('f_level',p.metal_level);
+  set('f_planName',p.plan_name);set('f_planCarrier',p.carrier);set('f_type',p.medicare_kind||p.plan_type);set('f_level',p.metal_level);
   set('f_deductible',_moneyText(x.ded));set('f_comoop',_moneyText(x.moop));
-  if(p.source==='gov')set('f_planType','ACA/Marketplace');
-  _planPick={id:p.gov_plan_id||'',info:{name:p.plan_name,year:p.plan_year,source:p.source,silver:silver||'',benefits_for:x.sbc?silver:'',benefits_url:x.sbc||p.benefits_url||'',brochure_url:p.brochure_url||'',formulary_url:p.formulary_url||'',network_url:p.network_url||''}};
+  if(p.market==='medicare')_pickMedicare(p,was);
+  else if(p.source==='gov')set('f_planType','ACA/Marketplace');
+  _planPick={id:p.gov_plan_id||'',info:_planInfoFrom(p,silver)};
   markFormDirty();_showPlanPick();showAppointmentNote();
 }
 var _planFindTimer=null,_planFindSeq=0;
-function _hidePlanList(){_planFindSeq++;clearTimeout(_planFindTimer);var l=document.getElementById('planNameACList');if(l)l.style.display='none';}
+function _hidePlanList(){_planFindSeq++;clearTimeout(_planFindTimer);document.querySelectorAll('#planNameACList,[data-partd-list]').forEach(function(l){l.style.display='none';});}
 function _planListRow(list,html,pick){
   var d=document.createElement('div');d.innerHTML=html;
   d.onmousedown=function(e){if(e&&e.preventDefault)e.preventDefault();pick();};
@@ -6613,15 +6752,16 @@ function _askSilver(list,p){
     _planListRow(list,'<b>'+(s[0]?'Silver '+s[1]:'Regular Silver')+'</b><small>Deductible '+(_money0(x.ded)||'?')+', MOOP '+(_money0(x.moop)||'?')+'</small>',function(){pickPlan(p,s[0]);_hidePlanList();});
   });
 }
-function _drawPlanFinds(list,own,found,note){
-  list.innerHTML='';
+// o.pick: what picking does, when it isn't the health plan. o.plain: names every company uses, not another client's.
+function _drawPlanFinds(list,own,found,note,o){
+  o=o||{};list.innerHTML='';
   var gov={};found.forEach(function(p){gov[_rlo(p.plan_name)]=1;});
   found.forEach(function(p){
-    _planListRow(list,'<b>'+escHtml(p.plan_name)+'</b><small>'+escHtml([p.carrier,_planFacts(p),p.source==='own'?'Off-market':'',p.deductible!=null?'deductible '+_money0(p.deductible):''].filter(Boolean).join(', '))+'</small>',
-      function(){if(p.variants)_askSilver(list,p);else{pickPlan(p);_hidePlanList();}});
+    _planListRow(list,'<b>'+escHtml(p.plan_name)+'</b><small>'+escHtml([p.carrier,_planFacts(p),p.source==='own'?_ownPlanTag(p):'',p.premium!=null?_perMonth(p.premium)+' a month':'',p.deductible!=null?'deductible '+_money0(p.deductible):'',p.market==='medicare'?_stars(p.star_rating):'',p.sanctioned?'under a Medicare sanction':''].filter(Boolean).join(', '))+'</small>',
+      function(){if(o.pick){o.pick(p);_hidePlanList();}else if(p.variants)_askSilver(list,p);else{pickPlan(p);_hidePlanList();}});
   });
   own.filter(function(n){return !gov[_rlo(n)];}).forEach(function(n){
-    _planListRow(list,'<b>'+escHtml(n)+'</b>'+(found.length?'<small>On another client</small>':''),function(){document.getElementById('f_planName').value=n;_hidePlanList();markFormDirty();planCarrierMemory();_showPlanPick();});
+    _planListRow(list,'<b>'+escHtml(n)+'</b>'+(found.length&&!o.plain?'<small>On another client</small>':''),function(){document.getElementById('f_planName').value=n;_hidePlanList();markFormDirty();planCarrierMemory();_showPlanPick();});
   });
   if(note)list.insertAdjacentHTML('beforeend','<div class="pl-ask">'+escHtml(note)+'</div>');
   list.style.display=list.children.length?'block':'none';

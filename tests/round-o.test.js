@@ -219,3 +219,29 @@ test('member history names a Medicare change without a number', () => {
   const html = w._rvMemberHistory([{ first_name: 'Zzspouse', history: [{ changed_at: '2026-12-02T00:00:00Z', previous: { medicare_num_changed: true, medicare_a_eff: '2020-02-01', has_medicare: 'No' } }] }]);
   assert.match(html, /Medicare number changed; Medicare Part A was 02\/01\/2020; Medicare was No/);
 });
+
+test('someone on Medicare needs a Scope of Appointment, whatever else is on file; so does a spouse without their own client', () => {
+  const w = loadApp(); setup(w, V2);
+  const med = { line: 'Health', plan_name: 'Zz', coverage_type: 'Medicare' };
+  w.__rows = [{ id: 1, status: 'Active', consent_count: 1, soa_count: 0, plans: [med] }, { id: 2, status: 'Active', consent_count: 1, soa_count: 1, plans: [med] },
+    { id: 3, status: 'Active', consent_count: 1, soa_count: 0, has_medicare: 1 }, { id: 4, status: 'Active', consent_count: 1, soa_count: 0 },
+    { id: 5, status: 'Active', consent_count: 1, soa_count: 0, soa_members: '[{"member_id":9,"first_name":"Zzsam","last_name":"Zztest"}]' }];
+  w.eval('clients=__rows.map(dbRowToClient);_todos=[];');
+  const items = () => Array.from((w.dashboardGroups('2026-12-22').find((x) => x.key === 'consent') || { items: [] }).items);
+  assert.deepStrictEqual(items().map((i) => i.clientId), [1, 3, 5]);
+  assert.match(items()[2].detail, /^Zzsam Zztest: on Medicare, no Scope/);
+  w._consentCount(1, 1, { kind: 'Medicare' }); w._consentCount(3, 1, { kind: 'Marketplace' }); w._consentCount(5, 1, { kind: 'Medicare', member_id: '9' });
+  assert.deepStrictEqual(items().map((i) => i.clientId), [3]);
+});
+
+test('the client page says who has no Scope of Appointment, and starts on that kind', () => {
+  const w = loadApp(); setup(w, V2);
+  const at = (x) => { const el = w.document.createElement('div'); el.innerHTML = w._rvConsents(Object.assign(clone(V2), { members: [], consents: [] }, x)); return el; };
+  assert.match(at({ has_medicare: 1 }).textContent, /no signed Scope of Appointment on file: Zzann Zztest\./);
+  assert.strictEqual(at({ has_medicare: 1 }).querySelector('[name="kind"]').value, 'Medicare');
+  assert.strictEqual(at({}).querySelector('.rv-warn'), null);
+  assert.strictEqual(at({ has_medicare: 1, consents: [{ consent_id: 1, kind: 'Medicare', consent_date: '2026-12-01', stored_in: 'Other', member_id: null }] }).querySelector('.rv-warn'), null);
+  const spouse = { member_id: 32, first_name: 'Zzspouse', last_name: 'Zztest', has_medicare: true };
+  assert.match(at({ members: [spouse] }).textContent, /on file: Zzspouse Zztest\./);
+  assert.strictEqual(at({ members: [spouse], own_clients: [{ client_id: 90, member_id: 32 }] }).querySelector('.rv-warn'), null, 'it belongs on their own client');
+});
